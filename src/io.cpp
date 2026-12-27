@@ -1,0 +1,593 @@
+#include "score.h"
+#include <private/qzipreader_p.h>
+#include <private/qzipwriter_p.h>
+#include <filesystem>
+
+static QByteArray digest(QString file) {
+    QFile f(file);
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    if (!f.open(QIODevice::ReadOnly) || !h.addData(&f))
+        throw say("楽譜を読み込めません。", "The score could not be read.");
+    return h.result().toHex();
+}
+
+static void finish(QProcess &proc, Progress &prog, int timeout) {
+    QElapsedTimer timer;
+    timer.start();
+    while (proc.state() != QProcess::NotRunning) {
+        prog.check();
+        if (timer.elapsed() > timeout)
+            throw say("外部のソフトが時間内に応答しませんでした。",
+                      "An external program did not answer in time.");
+        proc.waitForFinished(100);
+    }
+    if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode())
+        throw say("%1が終了コード%2で停止しました。\n%3", "%1 stopped with exit code %2.\n%3")
+            .arg(QFileInfo(proc.program()).fileName())
+            .arg(proc.exitCode())
+            .arg(QString::fromUtf8(proc.readAllStandardError().right(700)));
+}
+
+void runTool(const QString &exe, const QStringList &args, Progress &prog, int timeout) {
+    prog.check();
+    QProcess proc;
+    proc.start(exe, args);
+    if (!proc.waitForStarted())
+        throw say("%1を起動できません。「設定」で指定した場所を確認してください。",
+                  "%1 could not be started. Check its location in Settings.")
+            .arg(QFileInfo(exe).fileName());
+    finish(proc, prog, timeout);
+}
+
+static void readWav(Assets &a) {
+    QFile f(a.audio);
+    if (!f.open(QIODevice::ReadOnly) || f.read(4) != "RIFF" || !f.seek(8) || f.read(4) != "WAVE")
+        throw say("楽譜から作った音声を読み込めません。",
+                  "The audio made from the score could not be read.");
+    int align = 0, rate = 0;
+    while (!f.atEnd()) {
+        auto name = f.read(4);
+        quint32 size = 0;
+        QDataStream in(&f);
+        in.setByteOrder(QDataStream::LittleEndian);
+        in >> size;
+        auto end = f.pos() + size;
+        if (end > f.size())
+            break;
+        if (name == "fmt " && size >= 16) {
+            quint16 tag, ch, block;
+            quint32 hz, bps;
+            in >> tag >> ch >> hz >> bps >> block;
+            if (hz < 8000 || hz > 384000 || !block || !ch)
+                break;
+            rate = int(hz);
+            align = block;
+        }
+        if (name == "data" && align) {
+            const qint64 samples = size / align;
+            a.duration = int((samples * 1000 + rate - 1) / rate);
+            if (a.duration > 0 && a.duration < 86400000)
+                return;
+            break;
+        }
+        if (!f.seek(end + (size & 1)))
+            break;
+    }
+    throw say("演奏時間を調べられません。", "The playing time could not be determined.");
+}
+
+// Removes plug-ins from every effect chain in the sound settings.
+static QJsonValue stripEffects(const QJsonValue &value, int &removed) {
+    if (value.isArray()) {
+        QJsonArray list;
+        for (const auto &item : value.toArray())
+            list.append(stripEffects(item, removed));
+        return list;
+    }
+    if (!value.isObject())
+        return value;
+    QJsonObject result;
+    const auto object = value.toObject();
+    for (auto it = object.begin(); it != object.end(); ++it) {
+        if (it.key() != "fxChain") {
+            result[it.key()] = stripEffects(it.value(), removed);
+            continue;
+        }
+        QJsonObject kept;
+        const auto chain = it.value().toObject();
+        for (auto fx = chain.begin(); fx != chain.end(); ++fx) {
+            if (QJsonValue(fx.value())["resourceMeta"]["type"].toString() == "vst_plugin")
+                ++removed;
+            else
+                kept[fx.key()] = fx.value();
+        }
+        result[it.key()] = kept;
+    }
+    return result;
+}
+
+QString withoutEffects(const QString &score, const QString &copy) {
+    const QString settings = "audiosettings.json";
+    QZipReader from(score);
+    int removed = 0;
+    const auto sound =
+        QJsonDocument::fromJson(from.isReadable() ? from.fileData(settings) : QByteArray());
+    const auto clean = stripEffects(sound.object(), removed).toObject();
+    if (!removed)
+        return score;
+    QZipWriter to(copy);
+    for (const auto &info : from.fileInfoList()) {
+        if (!info.isFile)
+            continue;
+        auto data = from.fileData(info.filePath);
+        // Qt looks names up in the local code page even when they are UTF-8.
+        if (data.size() != info.size)
+            data = from.fileData(QString::fromLocal8Bit(info.filePath.toUtf8()));
+        if (data.size() != info.size)
+            throw say("音声を作る準備に失敗しました。", "Preparing the audio failed.");
+        to.addFile(info.filePath, info.filePath == settings ? QJsonDocument(clean).toJson() : data);
+    }
+    to.close();
+    if (from.status() != QZipReader::NoError || to.status() != QZipWriter::NoError)
+        throw say("音声を作る準備に失敗しました。", "Preparing the audio failed.");
+    return copy;
+}
+
+namespace {
+// Lets the notation program turn a score into pictures, positions and sound.
+class Import {
+  public:
+    Import(Assets &assets, const Tools &t, Progress &p) : a(assets), tools(t), prog(p) {}
+    void readNotation();
+    void makeAudio();
+
+  private:
+    QString file(const QString &type) const { return dir.filePath("score." + type); }
+    QString write(const QString &type, const QByteArray &) const;
+    QString job(const QString &type, const QStringList &outputs) const;
+    void run(const QStringList &) const;
+    void exportNotation() const;
+    void render(bool basic);
+
+    Assets &a;
+    const Tools &tools;
+    Progress &prog;
+    const QDir dir{a.temp.path()};
+};
+
+QString Import::write(const QString &type, const QByteArray &bytes) const {
+    QFile f(file(type));
+    if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size())
+        throw say("楽譜を読み込む準備に失敗しました。", "Preparing to read the score failed.");
+    return f.fileName();
+}
+
+QString Import::job(const QString &type, const QStringList &outputs) const {
+    QJsonArray files;
+    for (const auto &output : outputs)
+        files.append(file(output));
+    const QJsonArray jobs{QJsonObject{{"in", a.source}, {"out", files}}};
+    return write(type, QJsonDocument(jobs).toJson());
+}
+
+void Import::run(const QStringList &args) const {
+    prog.check();
+    QProcess proc;
+    proc.setWorkingDirectory(dir.path());
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.remove("QT_QPA_PLATFORM");
+    env.remove("QT_PLUGIN_PATH");
+    proc.setProcessEnvironment(env);
+    proc.start(tools.engine, args);
+    if (!proc.waitForStarted())
+        throw say("楽譜作成ソフトを起動できません。「設定」で指定した場所を確認してください。",
+                  "The notation program could not be started. Check its location in Settings.");
+    finish(proc, prog, 1800000);
+}
+
+void Import::exportNotation() const {
+    // Only the distance between systems is widened. Measures, line breaks and
+    // the source file stay as they are, but marks no longer reach into the
+    // neighbouring system, which makes it possible to cut the page cleanly.
+    const auto style = write("mss", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                                    "<museScore version=\"4.70\"><Style>"
+                                    "<minSystemDistance>40</minSystemDistance>"
+                                    "<maxSystemDistance>40</maxSystemDistance>"
+                                    "<minSystemSpread>40</minSystemSpread>"
+                                    "<maxSystemSpread>40</maxSystemSpread>"
+                                    "</Style></museScore>");
+    try {
+        // The MusicXML file is only used for the measure numbers and the title.
+        run({"-S", style, "-r", "100", "-j", job("json", {"svg", "mpos", "musicxml"})});
+    } catch (const QString &) {
+        prog.check();
+        for (auto old : dir.entryList({"score-*.svg", "score.mpos", "score.musicxml"}, QDir::Files))
+            QFile::remove(dir.filePath(old));
+        run({"-r", "100", "-j", job("plain.json", {"svg", "mpos"})});
+    }
+}
+
+void Import::readNotation() {
+    prog.percent = 8;
+    prog.stage = Progress::Notation;
+    try {
+        exportNotation();
+    } catch (const QString &error) {
+        prog.check();
+        throw QString(
+            say("楽譜を画像に変換できませんでした。「設定」の楽譜作成ソフトを確認してください。\n",
+                "The score could not be converted. Check the notation program in Settings.\n")) +
+            error;
+    }
+    QMap<int, QString> pages;
+    for (auto name : dir.entryList({"score-*.svg"}, QDir::Files))
+        pages.insert(QFileInfo(name).baseName().section('-', -1).toInt(), dir.filePath(name));
+    for (int i = 1; i <= pages.size(); ++i)
+        if (!pages.contains(i))
+            throw badScore("page numbers");
+    prog.percent = 36;
+    prog.stage = Progress::Parsing;
+    a.credits = readCredits(file("musicxml"));
+    readPages(a, pages.values(), file("mpos"), readNumbers(file("musicxml")));
+}
+
+void Import::render(bool basic) {
+    // A failed renderer can leave a partially written WAV. Never reuse it.
+    a.audio = file(basic ? "basic.wav" : "wav");
+    prog.stage = basic ? Progress::BasicAudio : Progress::Audio;
+    QStringList args;
+    auto score = a.source;
+    if (basic) {
+        // The profile replaces the instruments but keeps the effects, and a
+        // VST effect can crash the engine.
+        args << "--sound-profile" << "MuseScore Basic";
+        score = withoutEffects(score, file("basic." + QFileInfo(score).suffix()));
+    }
+    run(args << "-o" << a.audio << score);
+    readWav(a);
+    if (a.beats.last() >= a.duration)
+        throw say("作った音声が曲の途中で終わっています。", "The audio ends before the last measure.");
+    a.basicAudio = basic;
+}
+
+void Import::makeAudio() {
+    prog.percent = 55;
+    QString failure; // of the sounds of the score
+    if (tools.sound == Tools::Original ||
+        (tools.sound == Tools::Automatic && !tools.basicScores.contains(a.hash))) {
+        try {
+            render(false);
+            return;
+        } catch (const QString &error) {
+            prog.check();
+            if (tools.sound == Tools::Original)
+                throw QString(say("楽譜の音源では音声を作れませんでした。「設定」の「楽譜の音声を作る音源"
+                                  "」で標準音源を選んでください。\n",
+                                  "The audio could not be made with the sounds of the score. Choose the "
+                                  "standard sounds in Settings.\n")) +
+                    error;
+            failure =
+                say("\n楽譜の音源を使ったときの結果\n", "\nWith the sounds of the score:\n") + error;
+        }
+    }
+    try {
+        render(true);
+    } catch (const QString &error) {
+        prog.check();
+        throw say("標準音源でも音声を作れませんでした。\n",
+                  "The audio could not be made with the standard sounds.\n") +
+            error + failure;
+    }
+}
+} // namespace
+
+Data importFile(const QString &name, const Tools &tools, Progress &prog) {
+    auto a = std::make_shared<Assets>();
+    QFileInfo src(name);
+    if (!QStringList{"msczchan", "mscz", "mscx"}.contains(src.suffix().toLower()))
+        throw say("対応していないファイル形式です。.mscz、.mscx、.msczchanのどれかを開いてください。",
+                  "This file type is not supported. Open a .mscz, .mscx or .msczchan file.");
+    a->source = src.absoluteFilePath();
+    a->hash = digest(a->source);
+    if (!a->temp.isValid())
+        throw say("作業用のフォルダーを作れません。ディスクの空き容量を確認してください。",
+                  "A temporary folder could not be created. Check the free disk space.");
+    Import import(*a, tools, prog);
+    import.readNotation();
+    import.makeAudio();
+    if (a->hash != digest(a->source))
+        throw say("読み込んでいるあいだに楽譜が変更されました。もう一度開いてください。",
+                  "The score was changed while it was being read. Please open it again.");
+    prog.percent = 100;
+    return a;
+}
+
+QString placeVideo(const QString &made, const QString &dest) {
+    std::error_code failed;
+    std::filesystem::rename(QFileInfo(made).filesystemFilePath(), QFileInfo(dest).filesystemFilePath(),
+                            failed);
+    if (!failed)
+        return dest;
+    const QFileInfo target(dest);
+    for (int n = 2; target.exists() && n < 100; ++n) {
+        const auto other = target.absoluteDir().filePath(
+            QString("%1 (%2).%3").arg(target.completeBaseName()).arg(n).arg(target.suffix()));
+        if (!QFileInfo::exists(other) && QFile::rename(made, other))
+            return other;
+    }
+    throw say("動画を保存できません。空き容量とファイル名を確認してください。",
+              "The video could not be saved. Check the free space and the file name.");
+}
+
+// Cuts replaced audio to the chosen part and delays it until the score starts.
+static QString soundFilter(const Plan &plan) {
+    const auto &edit = plan.edit;
+    const auto seconds = [](int ms) { return QString::number(ms / 1000., 'f', 3); };
+    QString filter;
+    int delay = plan.intro;
+    if (!edit.audioPath.isEmpty()) {
+        const int from = qMax(0, edit.audioStart), length = qMax(1, edit.audioEnd - from);
+        const int fade = qMin(200, length);
+        delay += qMax(0, -edit.audioStart);
+        filter = QString("atrim=start=%1:end=%2,asetpts=PTS-STARTPTS,afade=t=out:st=%3:d=%4,")
+                     .arg(seconds(from), seconds(from + length), seconds(length - fade), seconds(fade));
+    }
+    return filter + QString("adelay=%1:all=1,apad").arg(delay);
+}
+
+// The pictures come through the standard input, the sound from a file.
+static QStringList encoderArguments(const Plan &plan, const QString &sound, int frames,
+                                    const QString &target) {
+    const int fps = plan.edit.fps;
+    QStringList args{"-v", "error", "-n"};
+    args << "-f" << "rawvideo" << "-pixel_format" << "bgra" << "-video_size" << "1920x1080";
+    args << "-framerate" << QString::number(fps) << "-i" << "pipe:0" << "-i" << sound;
+    args << "-map" << "0:v:0" << "-map" << "1:a:0" << "-af" << soundFilter(plan);
+    args << "-c:v" << "libx264" << "-preset" << "veryfast" << "-crf" << "18" << "-pix_fmt" << "yuv420p";
+    args << "-c:a" << "aac" << "-b:a" << "192k" << "-movflags" << "+faststart";
+    args << "-t" << QString::number(double(frames) / fps, 'f', 6) << target;
+    return args;
+}
+
+QString exportVideo(const Assets &a, const Plan &plan, const QString &exe, const QString &dest,
+                    Progress &prog) {
+    const auto &edit = plan.edit;
+    const QString sound = edit.audioPath.isEmpty() ? a.audio : a.sounds.value(edit.audioPath);
+    if (!QFileInfo(sound).isFile())
+        throw say("差し替えた音声を読み込めません。音声を選び直してください。",
+                  "The replacement audio could not be read. Please choose it again.");
+    prog.stage = Progress::Encoding;
+    QFileInfo target(dest);
+    if (target.suffix().toLower() != "mp4" || target.isDir())
+        throw say("名前の最後が.mp4のファイルを指定してください。",
+                  "Choose a file name that ends in .mp4.");
+    if (target.exists() && target == QFileInfo(edit.audioPath))
+        throw say("差し替えに使っている音声のファイルには上書きできません。別の名前を指定してください。",
+                  "This file is the replacement audio and cannot be overwritten. Choose another name.");
+    QTemporaryDir dir(target.absoluteDir().filePath(".scorevideo-XXXXXX"));
+    if (!dir.isValid())
+        throw say("保存先のフォルダーに書き込めません。", "The folder cannot be written to.");
+    auto tmp = dir.filePath("video.mp4");
+    int fps = plan.edit.fps;
+    const int count = int((qint64(plan.duration) * fps + 999) / 1000);
+    QProcess proc;
+    proc.start(exe, encoderArguments(plan, sound, count, tmp));
+    if (!proc.waitForStarted())
+        throw say("FFmpegを起動できません。「設定」で指定した場所を確認してください。",
+                  "FFmpeg could not be started. Check its location in Settings.");
+    Renderer renderer(a);
+    QImage frame;
+    int previous = -2;
+    Pose lastPose;
+    bool wasChanging = false;
+    for (int i = 0; i < count; ++i) {
+        prog.check();
+        int ms = int(qint64(i) * 1000 / fps);
+        int idx = plan.index(ms);
+        auto pose = poseAt(plan, ms);
+        const bool changing = bool(plan.change(ms));
+        if (idx != previous || pose != lastPose || changing || wasChanging) {
+            frame = renderer.frame(plan, ms);
+            previous = idx;
+            lastPose = pose;
+            wasChanging = changing;
+        }
+        QElapsedTimer wait;
+        wait.start();
+        while (proc.bytesToWrite() > frame.sizeInBytes()) {
+            prog.check();
+            if (proc.state() == QProcess::NotRunning || wait.elapsed() > 30000)
+                throw say("FFmpegが途中で応答しなくなりました。\n", "FFmpeg stopped responding.\n") +
+                    QString::fromUtf8(proc.readAllStandardError().right(700));
+            proc.waitForBytesWritten(100);
+        }
+        if (proc.write(reinterpret_cast<const char *>(frame.constBits()), frame.sizeInBytes()) !=
+            frame.sizeInBytes())
+            throw say("FFmpegに画像を渡せませんでした。", "The pictures could not be sent to FFmpeg.");
+        prog.percent = i * 100 / count;
+    }
+    proc.closeWriteChannel();
+    finish(proc, prog, 180000);
+    prog.check();
+    if (QFileInfo(tmp).size() < 100)
+        throw say("動画を保存できません。空き容量とファイル名を確認してください。",
+                  "The video could not be saved. Check the free space and the file name.");
+    const auto placed = placeVideo(tmp, dest);
+    prog.percent = 100;
+    return placed;
+}
+
+static QJsonArray encodePose(Pose p) { return {p.zoom, p.x, p.y}; }
+
+static QJsonObject encodeCover(const Cover &c, const QString &figure, const QString &picture) {
+    return {{"named", c.named},        {"title", c.title},       {"subtitle", c.subtitle},
+            {"font", c.japanese},      {"latinFont", c.latin},   {"character", figure},
+            {"mesh", c.mesh},          {"background", picture},  {"firstSystem", c.first},
+            {"blur", c.blur},          {"textZoom", c.textZoom}, {"characterZoom", c.figureZoom},
+            {"characterX", c.figureX}, {"characterY", c.figureY}};
+}
+
+void saveProject(const Assets &a, const Edit &e, const QString &path) {
+    auto map = [](const auto &values) {
+        QJsonObject obj;
+        for (auto it = values.begin(); it != values.end(); ++it) {
+            auto key = QString::number(it.key());
+            if constexpr (std::is_same_v<std::decay_t<decltype(it.value())>, Pose>)
+                obj[key] = encodePose(it.value());
+            else
+                obj[key] = it.value();
+        }
+        return obj;
+    };
+    auto relative = [&](const QString &file) {
+        return file.isEmpty() ? QString() : QFileInfo(path).dir().relativeFilePath(file);
+    };
+    auto image = [&](const QString &file) {
+        const auto name = Gallery::toProject(file);
+        return name.isEmpty() ? relative(file) : name;
+    };
+    QJsonObject obj{{"schemaVersion", 2},
+                    {"source", relative(a.source)},
+                    {"sha256", a.hash},
+                    {"introMs", e.intro},
+                    {"cutPercent", e.boundary},
+                    {"margin", e.margin},
+                    {"systems", e.count},
+                    {"rehearsalFirst", e.markFirst},
+                    {"fadeMs", e.fade},
+                    {"fps", e.fps},
+                    {"base", encodePose(e.base)},
+                    {"groups", map(e.groups)},
+                    {"offsets", map(e.offsets)},
+                    {"poses", map(e.poses)},
+                    {"keys", map(e.keys)},
+                    {"motionMs", e.motion},
+                    {"titleZoom", e.titleZoom},
+                    {"audio", relative(e.audioPath)},
+                    {"audioStartMs", e.audioStart},
+                    {"audioEndMs", e.audioEnd},
+                    {"mask", image(e.maskPath)},
+                    {"reverse", e.reverse},
+                    {"fadeIn", e.fadeIn},
+                    {"fadeOut", e.fadeOut}};
+    if (const auto &c = e.cover; !(c == Cover{}))
+        obj["thumbnail"] = encodeCover(c, relative(c.figure), image(c.picture));
+    QSaveFile file(path);
+    auto bytes = QJsonDocument(obj).toJson();
+    if (!path.endsWith(".svchan", Qt::CaseInsensitive) || !file.open(QIODevice::WriteOnly) ||
+        file.write(bytes) != bytes.size() || !file.commit())
+        throw say("プロジェクトを保存できません。保存先を確認してください。",
+                  "The project could not be saved. Check the folder.");
+}
+
+static QString badProject() {
+    return say("プロジェクトの形式に対応していないか、設定の値が正しくありません。",
+               "The project has an unknown format or invalid settings.");
+}
+
+static int num(const QJsonValue &v, int low, int high) {
+    const int n = v.toInt(low - 1);
+    if (n < low || n > high)
+        throw badProject();
+    return n;
+}
+
+static Pose decodePose(const QJsonValue &v) {
+    const auto parts = v.toArray();
+    if (parts.size() != 3)
+        throw badProject();
+    return {num(parts[0], 50, 300), num(parts[1], -100, 100), num(parts[2], -100, 100)};
+}
+
+// The paths of the images are left as they are in the file.
+static Cover decodeCover(const QJsonObject &obj) {
+    Cover c;
+    c.named = obj["named"].toBool();
+    c.title = obj["title"].toString();
+    c.subtitle = obj["subtitle"].toString();
+    c.japanese = obj["font"].toString();
+    c.latin = obj["latinFont"].toString(c.japanese); // there used to be one font for both
+    c.figure = obj["character"].toString();
+    c.mesh = num(obj["mesh"], 0, int(meshes().size()) - 1);
+    c.picture = obj["background"].toString();
+    c.first = num(obj["firstSystem"], -1, 100000);
+    c.blur = num(obj["blur"], 0, 100);
+    c.textZoom = num(obj["textZoom"], 40, 160);
+    c.figureZoom = num(obj["characterZoom"], 20, 400);
+    c.figureX = num(obj["characterX"], -100, 100);
+    c.figureY = num(obj["characterY"], -100, 100);
+    return c;
+}
+
+Project loadProject(const QString &path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly) || f.size() > 4000000)
+        throw say("プロジェクトを読み込めません。", "The project could not be read.");
+    const auto obj = QJsonDocument::fromJson(f.readAll()).object();
+    Project p;
+    auto &e = p.edit;
+    // Version 1 is the .svc.json format without audio, title size and 3-4 systems.
+    const int version = obj.value("schemaVersion").toInt();
+    if (version != 1 && version != 2)
+        throw badProject();
+    // Paths are stored relative to the project file.
+    auto resolve = [&](const QString &name) {
+        return name.isEmpty() ? QString()
+                              : QDir::cleanPath(QFileInfo(path).absoluteDir().absoluteFilePath(name));
+    };
+    auto file = [&](const QString &key) { return resolve(obj.value(key).toString()); };
+    auto image = [&](Gallery::Kind kind, const QString &name) {
+        const auto ours = Gallery::fromProject(kind, name);
+        return ours.isEmpty() ? resolve(name) : ours;
+    };
+    p.source = file("source");
+    p.hash = obj.value("sha256").toString();
+    if (p.hash.size() != 64)
+        throw badProject();
+    e.intro = num(obj["introMs"], 0, 10000);
+    e.boundary = num(obj["cutPercent"], -1, 99);
+    e.count = num(obj["systems"], 0, 4);
+    e.fade = num(obj["fadeMs"], 0, 5000);
+    e.motion = num(obj["motionMs"], 0, 2000);
+    e.margin = num(obj["margin"], 0, 240);
+    e.fps = num(obj["fps"], 30, 60);
+    if (e.fps != 30 && e.fps != 60)
+        throw badProject();
+    e.base = decodePose(obj["base"]);
+    e.maskPath = image(Gallery::Transitions, obj.value("mask").toString());
+    e.reverse = obj.value("reverse").toBool();
+    // Projects from before these settings keep looking the way they did.
+    e.markFirst = obj.value("rehearsalFirst").toBool(false);
+    e.fadeIn = obj.value("fadeIn").toBool(false);
+    e.fadeOut = obj.value("fadeOut").toBool(false);
+    if (version > 1) {
+        const int day = 86400000;
+        e.titleZoom = num(obj["titleZoom"], 30, 300);
+        e.audioPath = file("audio");
+        e.audioStart = num(obj["audioStartMs"], -day, day);
+        e.audioEnd = num(obj["audioEndMs"], 0, day);
+    }
+    if (const auto cover = obj["thumbnail"].toObject(); !cover.isEmpty()) {
+        e.cover = decodeCover(cover);
+        e.cover.figure = resolve(e.cover.figure);
+        e.cover.picture = image(Gallery::Backgrounds, e.cover.picture);
+    }
+    for (QString key : {"groups", "offsets", "poses", "keys"}) {
+        auto values = obj.value(key).toObject();
+        for (auto it = values.begin(); it != values.end(); ++it) {
+            bool ok = false;
+            int index = it.key().toInt(&ok);
+            if (!ok || index < 0 || index >= 86400000)
+                throw badProject();
+            if (key == "groups")
+                e.groups[index] = num(it.value(), 1, 4);
+            else if (key == "offsets")
+                e.offsets[index] = num(it.value(), -10000, 10000);
+            else if (key == "poses")
+                e.poses[index] = decodePose(it.value());
+            else
+                e.keys[index] = decodePose(it.value());
+        }
+    }
+    return p;
+}

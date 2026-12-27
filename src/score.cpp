@@ -1,0 +1,508 @@
+#include "score.h"
+#include <QDomDocument>
+#include <cmath>
+#include <numeric>
+#include "layout.h"
+
+static QByteArray readSmall(QString name) {
+    QFile f(name);
+    if (!f.open(QIODevice::ReadOnly) || f.size() > 64000000)
+        throw say("楽譜の変換結果を読み込めません。%1", "The converted score could not be read. %1")
+            .arg(name);
+    auto bytes = f.readAll();
+    if (bytes.contains("<!DOCTYPE"))
+        throw badScore("DTD");
+    return bytes;
+}
+
+QList<int> readNumbers(const QString &file) {
+    QFile f(file);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    QXmlStreamReader xml(&f);
+    QList<int> numbers;
+    int hidden = 0; // measures drawn as part of a preceding multi-measure rest
+    bool skip = false;
+    while (!xml.atEnd()) {
+        xml.readNext();
+        if (xml.isEndElement() && xml.name() == u"part")
+            break; // every part has the same measures
+        if (!xml.isStartElement())
+            continue;
+        if (xml.name() == u"measure") {
+            skip = hidden > 0;
+            if (skip) {
+                --hidden;
+                continue;
+            }
+            // A pickup is number 0 and an uncounted measure is "X1". Neither is printed.
+            numbers.append(xml.attributes().value("number").toInt());
+        } else if (xml.name() == u"multiple-rest" && !skip) {
+            hidden = qMax(0, xml.readElementText().toInt() - 1);
+        }
+    }
+    return xml.hasError() ? QList<int>() : numbers;
+}
+
+Credits readCredits(const QString &file) {
+    QFile f(file);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    QXmlStreamReader xml(&f);
+    Credits credits;
+    // Everything of interest comes before the list of parts.
+    while (!xml.atEnd() &&
+           !(xml.readNext() == QXmlStreamReader::StartElement && xml.name() == u"part-list")) {
+        if (!xml.isStartElement())
+            continue;
+        if (xml.name() == u"work-title" || (xml.name() == u"movement-title" && credits.title.isEmpty()))
+            credits.title = xml.readElementText().simplified();
+        else if (xml.name() == u"creator" && xml.attributes().value("type") == u"composer")
+            credits.composer = xml.readElementText().simplified();
+    }
+    // What the notation programs write into a new score.
+    if (QStringList{"タイトル", "Title", "Untitled score", "無題のスコア"}.contains(credits.title))
+        credits.title.clear();
+    if (QStringList{"作曲者", "作曲者 / 編曲者", "Composer", "Composer / arranger"}.contains(
+            credits.composer))
+        credits.composer.clear();
+    return credits;
+}
+
+// How much a class adds to System::density.
+static int effort(const QString &cls) {
+    static const QHash<QString, int> values{{"Note", 4},   {"Accidental", 4},   {"Arpeggio", 3},
+                                            {"Stem", 2},   {"Beam", 2},         {"Hook", 2},
+                                            {"Tuplet", 2}, {"Articulation", 1}, {"LedgerLine", 1}};
+    return values.value(cls);
+}
+
+// The page position of the first point of an element.
+static QPointF startOf(const QDomElement &e) {
+    static const QRegularExpression number("[-+]?[0-9.]+(?:[eE][-+]?[0-9]+)?");
+    const auto read = [](const QString &text, int most) {
+        QList<double> values;
+        for (auto it = number.globalMatch(text.left(400)); it.hasNext() && values.size() < most;)
+            values.append(it.next().captured().toDouble());
+        return values;
+    };
+    const auto start = read(e.hasAttribute("points") ? e.attribute("points") : e.attribute("d"), 2);
+    if (start.size() < 2)
+        return {-1, -1};
+    const auto transform = e.attribute("transform");
+    const auto m = read(transform, 6);
+    if (transform.startsWith("matrix") && m.size() == 6)
+        return QTransform(m[0], m[1], m[2], m[3], m[4], m[5]).map(QPointF(start[0], start[1]));
+    if (transform.startsWith("translate") && !m.isEmpty())
+        return {start[0] + m[0], start[1] + m.value(1)};
+    return {start[0], start[1]};
+}
+
+// Reads the measures and the playing order. Returns the staves of every system.
+// A physical system may occur several times in the playing order.
+static QVector<QRectF> readPositions(Assets &a, const QString &file, int pages, QList<int> numbers) {
+    QXmlStreamReader xml(readSmall(file));
+    QHash<int, int> ids;
+    QVector<QRectF> staves;
+    QList<int> measures; // the system of every measure
+    while (!xml.atEnd()) {
+        xml.readNext();
+        if (!xml.isStartElement())
+            continue;
+        auto attr = xml.attributes();
+        auto number = [&](QString key) {
+            bool ok = false;
+            double v = attr.value(key).toDouble(&ok);
+            if (!ok || !std::isfinite(v) || v < 0 || v > 100000000)
+                throw badScore("position values");
+            return v;
+        };
+        if (xml.name() == u"element") {
+            int page = int(number("page"));
+            if (page >= pages)
+                throw badScore("missing page");
+            QRectF box(number("x"), number("y"), number("sx"), number("sy"));
+            if (!box.isValid())
+                throw badScore("measure size");
+            if (a.systems.empty() || a.systems.last().page != page ||
+                qAbs(staves.last().top() - box.top()) > 1) {
+                a.systems.append(System{page, {}, 0});
+                staves.append(box);
+            } else
+                staves.last() |= box;
+            ids.insert(int(number("id")), int(staves.size() - 1));
+            measures.append(int(staves.size() - 1));
+        } else if (xml.name() == u"event") {
+            int id = int(number("elid")), ms = int(number("position"));
+            if (!ids.contains(id) || (!a.beats.empty() && ms < a.beats.last()))
+                throw badScore("playing order");
+            a.beats.append(ms);
+            if (!a.runs.empty() && a.runs.last().ms == ms)
+                a.runs.last().system = ids[id];
+            else if (a.runs.empty() || a.runs.last().system != ids[id])
+                a.runs.append(Run{ids[id], a.runs.empty() ? 0 : ms});
+        }
+    }
+    if (xml.hasError() || a.runs.empty())
+        throw badScore("measure positions");
+    a.firstStaff = staves.first().top();
+    if (numbers.size() != measures.size()) {
+        numbers.resize(measures.size());
+        std::iota(numbers.begin(), numbers.end(), 1);
+    }
+    for (int i = 0; i < measures.size(); ++i)
+        if (auto &first = a.systems[measures[i]].measure; !first)
+            first = numbers[i];
+    return staves;
+}
+
+// In document order, so that the parts of one spanner stay neighbours.
+static QList<QDomElement> drawnElements(const QDomDocument &doc) {
+    QList<QDomElement> nodes;
+    static const QSet<QString> tags{"path", "text", "polyline", "image", "use"};
+    for (QDomNode node = doc.documentElement(); !node.isNull();) {
+        if (node.isElement() && tags.contains(node.nodeName()))
+            nodes.append(node.toElement());
+        if (!node.firstChild().isNull()) {
+            node = node.firstChild();
+            continue;
+        }
+        while (!node.isNull() && node.nextSibling().isNull())
+            node = node.parentNode();
+        node = node.nextSibling();
+    }
+    return nodes;
+}
+
+// Classes drawn as one connected shape. Everything else may be a word.
+static const QSet<QString> shapes{"",
+                                  "StaffLines",
+                                  "Note",
+                                  "Stem",
+                                  "Hook",
+                                  "Beam",
+                                  "LedgerLine",
+                                  "SlurSegment",
+                                  "TieSegment",
+                                  "LaissezVibSegment",
+                                  "BarLine",
+                                  "Bracket",
+                                  "Rest",
+                                  "Accidental",
+                                  "NoteDot",
+                                  "Clef",
+                                  "KeySig",
+                                  "TimeSig",
+                                  "Articulation",
+                                  "Arpeggio",
+                                  "Image",
+                                  "HairpinSegment",
+                                  "GlissandoSegment",
+                                  "Tuplet"};
+
+struct Named {
+    QString id, cls;
+    int order;
+    QRectF box;
+};
+
+// Joins the parts of one spanner. An octave line, for example, consists of its
+// text, hook and line.
+static QList<QLineF> joinSpanners(const QList<Named> &named, double unit) {
+    QList<QLineF> links;
+    auto nearest = [](const QRectF &box, QPointF point) {
+        return QPointF(qBound(box.left(), point.x(), box.right()),
+                       qBound(box.top(), point.y(), box.bottom()));
+    };
+    for (int n = 1; n < named.size(); ++n) {
+        for (int m = qMax(0, n - 3); m < n; ++m) {
+            const auto &one = named[m], &two = named[n];
+            if (one.cls != two.cls || two.order - one.order > 3 ||
+                !(one.cls.endsWith("Segment") || one.cls == "Tuplet"))
+                continue;
+            const auto from = nearest(one.box, two.box.center());
+            const auto to = nearest(two.box, from);
+            if (QLineF(from, to).length() < 2 * unit)
+                links.append(QLineF(from, to));
+        }
+    }
+    return links;
+}
+
+static void readPage(Assets &a, int p, QDomDocument &doc, const QVector<QRectF> &staves) {
+    const auto nodes = drawnElements(doc);
+    QList<Named> named;
+    QVector<QPointF> lines;
+    QList<QPair<double, int>> efforts; // height on the page, value
+    for (int n = 0; n < nodes.size(); ++n) {
+        auto e = nodes.at(n);
+        for (auto name : {"href", "xlink:href"}) {
+            auto link = e.attribute(name);
+            if (!link.isEmpty() && !link.startsWith('#') && !link.startsWith("data:image/"))
+                throw badScore("external image");
+        }
+        auto cls = e.attribute("class");
+        if (const int value = effort(cls))
+            efforts.append({startOf(e).y(), value});
+        if (!shapes.contains(cls) || cls == "Tuplet" || cls == "HairpinSegment") {
+            named.append({"svc" + QString::number(n), cls, n, {}});
+            e.setAttribute("id", named.last().id);
+        }
+        if (cls == "StaffLines") {
+            auto parts = e.attribute("points").split(QRegularExpression("[,\\s]+"), Qt::SkipEmptyParts);
+            if (parts.size() >= 2)
+                lines.append(QPointF(parts[0].toDouble(), parts[1].toDouble()));
+        }
+    }
+    auto svg = doc.toByteArray(-1);
+    QSvgRenderer renderer(svg);
+    QRectF page = renderer.viewBoxF();
+    if (!renderer.isValid() || !page.isValid() || renderer.animated())
+        throw badScore("SVG drawing");
+    a.pages.append(Page{svg, page});
+    double upper = page.bottom(), lower = page.top();
+    for (int i = 0; i < staves.size(); ++i) {
+        if (a.systems[i].page != p)
+            continue;
+        upper = qMin(upper, staves[i].top());
+        lower = qMax(lower, staves[i].bottom());
+    }
+    const auto nearestSystem = [&](double y) {
+        int owner = -1;
+        double best = 0;
+        for (int i = 0; i < staves.size(); ++i) {
+            if (a.systems[i].page != p)
+                continue;
+            const double distance = std::max({0., staves[i].top() - y, y - staves[i].bottom()});
+            if (owner < 0 || distance < best) {
+                owner = i;
+                best = distance;
+            }
+        }
+        return owner;
+    };
+    for (const auto &[y, value] : efforts)
+        if (const int owner = nearestSystem(y); owner >= 0)
+            a.systems[owner].density += value;
+    Marks marks;
+    for (auto &item : named) {
+        const auto rect =
+            renderer.transformForElement(item.id).mapRect(renderer.boundsOnElement(item.id));
+        item.box = rect;
+        if (item.cls == "RehearsalMark") {
+            const int owner = nearestSystem(rect.center().y());
+            if (owner >= 0)
+                a.systems[owner].rehearsal = true;
+        }
+        if (item.cls != "Text" || (rect.bottom() > upper && rect.top() < lower)) {
+            if (!shapes.contains(item.cls))
+                marks.words.append(rect);
+            continue;
+        }
+        marks.pageTexts.append(rect);
+        if (!p && rect.bottom() < a.firstStaff - 10)
+            a.headerEnd = qMax(a.headerEnd, rect.bottom());
+    }
+    for (int i = 0; i < staves.size(); ++i) {
+        auto &sys = a.systems[i];
+        if (sys.page != p)
+            continue;
+        auto s = staves[i];
+        if (!page.adjusted(-2, -2, 2, 2).contains(s))
+            throw badScore("measure coordinates");
+        double space = 0;
+        bool aligned = false;
+        for (auto pt : lines) {
+            double dy = pt.y() - s.top();
+            if (qAbs(dy) < 2)
+                aligned = true;
+            if (dy > 2 && dy < s.height() && (!space || dy < space))
+                space = dy;
+        }
+        if (!lines.empty() && !aligned)
+            throw badScore("staff coordinates");
+        sys.space = space > 0 ? space : s.height() / 4;
+        double pad =
+            qBound(0., qMin(s.left(), page.right() - s.right()) - 2 * sys.space, page.width() * .08);
+        sys.bounds = QRectF(page.left() + pad, s.top(), page.width() - 2 * pad, s.height());
+        sys.indent = s.left() - page.center().x();
+        sys.shortLine = s.width() < page.width() * .6;
+    }
+    double unit = 0;
+    for (auto &sys : a.systems)
+        if (sys.page == p)
+            unit = qMax(unit, sys.space);
+    marks.words.removeIf([&](const QRectF &r) { return r.height() > 6 * unit; });
+    marks.links = joinSpanners(named, unit);
+    assignInk(a, p, renderer, staves, marks);
+}
+
+void readPages(Assets &a, const QStringList &files, const QString &positions, QList<int> numbers) {
+    if (files.empty() || files.size() > 500)
+        throw badScore("page count");
+    const auto staves = readPositions(a, positions, int(files.size()), numbers);
+    qint64 total = 0;
+    for (int p = 0; p < files.size(); ++p) {
+        const auto bytes = readSmall(files[p]);
+        total += bytes.size();
+        if (total > 320000000)
+            throw badScore("size");
+        QDomDocument doc;
+        if (!doc.setContent(bytes))
+            throw badScore("SVG");
+        readPage(a, p, doc, staves);
+    }
+}
+
+int Plan::index(int ms) const {
+    if (ms < intro)
+        return -1;
+    auto it = std::upper_bound(scenes.begin(), scenes.end(), ms - intro,
+                               [](int t, const Scene &s) { return t < s.ms; });
+    return int(it - scenes.begin()) - 1;
+}
+
+Change Plan::change(int ms) const {
+    if (edit.fade <= 0 || scenes.empty())
+        return {};
+    const int i = index(ms), last = int(scenes.size()) - 1;
+    const int start = i < 0 ? 0 : sceneStart(i), end = i < 0 ? sceneStart(0) : sceneEnd(i);
+    const bool opens = i > 0 || edit.fadeIn, closes = i == last && edit.fadeOut;
+    // A short last screen shares its time between both transitions.
+    const int length = qMin(edit.fade, (end - start) / (opens && closes ? 2 : 1));
+    if (opens && ms < start + length)
+        return {start, length, start == 0 ? int(Change::Blank) : i - 1, i};
+    if (closes && ms >= end - length)
+        return {end - length, length, i, Change::Blank};
+    return {};
+}
+
+int Plan::adjacent(int ms, int direction) const {
+    int next = index(ms) + direction;
+    if (next < 0)
+        return 0;
+    if (next >= scenes.size())
+        return ms;
+    return sceneStart(next);
+}
+
+int Plan::soundAt(int ms) const {
+    const int score = ms - intro;
+    if (score < 0)
+        return -1;
+    if (edit.audioPath.isEmpty())
+        return score < scoreDuration ? score : -1;
+    const int position = score + edit.audioStart;
+    return position < 0 || position >= edit.audioEnd ? -1 : position;
+}
+
+int Plan::videoAt(int ms) const { return intro + ms - (edit.audioPath.isEmpty() ? 0 : edit.audioStart); }
+
+Plan arrange(const Assets &a, const Edit &e) {
+    Plan p;
+    p.edit = e;
+    p.cut = e.boundary < 0
+                ? (a.headerEnd > 0 ? a.headerEnd + qMin(65., (a.firstStaff - a.headerEnd) * .3) : 0)
+                : e.boundary * a.firstStaff / 100.;
+    p.intro = p.cut > 0 ? e.intro : 0;
+    p.scoreDuration = a.duration;
+    p.duration = p.intro + a.duration;
+    if (!e.audioPath.isEmpty())
+        p.duration = p.intro + qMax(a.duration, e.audioEnd - e.audioStart);
+    const double w = 1920 - 2 * e.margin, h = 1080 - 2 * e.margin;
+    QList<double> sizes;
+    for (auto &s : a.systems)
+        sizes.append(w * s.space / s.bounds.width());
+    std::sort(sizes.begin(), sizes.end());
+    double base = qMin(24., sizes[sizes.size() / 2]);
+    // A rehearsal mark whose section ends with its system.
+    auto shortSection = [&](int i) {
+        const auto &here = a.systems[a.runs[i].system];
+        if (!here.rehearsal || i + 1 == a.runs.size())
+            return here.rehearsal;
+        const int next = a.runs[i + 1].system;
+        return next != a.runs[i].system + 1 || a.systems[next].rehearsal;
+    };
+    for (int i = 0; i < a.runs.size();) {
+        auto first = a.runs[i].system;
+        auto s = a.systems[first];
+        int count = e.groups.value(i, e.count);
+        int used = 1;
+        double unit = std::min({base, w * s.space / s.bounds.width(), h * s.space / s.bounds.height()});
+        double height = s.bounds.height() / s.space;
+        const int limit = count == 0 ? 2 : qBound(1, count, 4);
+        while (used < limit && i + used < a.runs.size()) {
+            if (a.runs[i + used].system != first + used || e.groups.contains(i + used))
+                break;
+            const auto &next = a.systems[first + used];
+            // Screens joined by hand stay joined, and the automatic layout pairs
+            // two sections of one system each.
+            const bool pair = !count && used == 1 && shortSection(i) && shortSection(i + 1);
+            if (e.markFirst && next.rehearsal && !e.groups.contains(i) && !pair)
+                break;
+            height += next.bounds.height() / next.space;
+            double size =
+                std::min({unit, w * next.space / next.bounds.width(), (h - 48 * used) / height});
+            if (!count && size < qMax(base * .9, 12.))
+                break;
+            ++used;
+            unit = size;
+        }
+        int start = a.runs[i].ms;
+        if (i)
+            start = qBound(a.runs[i - 1].ms + 1, start + e.offsets.value(i),
+                           i + 1 < a.runs.size() ? a.runs[i + 1].ms - 1 : a.duration - 1);
+        if (!p.scenes.empty())
+            start = qMax(start, p.scenes.last().ms + 1);
+        int measure = 0;
+        for (int k = 0; k < used && !measure; ++k)
+            measure = a.systems[a.runs[i + k].system].measure;
+        p.scenes.append(Scene{i, used, start, unit, measure});
+        i += used;
+    }
+    return p;
+}
+
+Edit automaticAround(const Assets &a, const Plan &p, int scene) {
+    Edit result = p.edit;
+    if (scene < 0)
+        return result;
+    const auto manual = [&](int i) { return p.edit.groups.contains(p.scenes[i].first); };
+    // Screens split by hand belong together, so look back to where that began.
+    int start = scene;
+    while (start > 0 && manual(start) && manual(start - 1))
+        --start;
+    Edit clean = p.edit;
+    clean.groups.removeIf([&](auto it) { return it.key() >= p.scenes[start].first; });
+    // Everything the automatic layout would show together with this screen.
+    const int first = p.scenes[scene].first, end = first + p.scenes[scene].count;
+    int from = first, to = end;
+    for (const auto &s : arrange(a, clean).scenes)
+        if (s.first < end && s.first + s.count > first) {
+            from = qMin(from, s.first);
+            to = qMax(to, s.first + s.count);
+        }
+    const auto inside = [&](auto it) { return it.key() >= from && it.key() < to; };
+    result.groups.removeIf(inside);
+    result.offsets.removeIf(inside);
+    return result;
+}
+
+Pose poseAt(const Plan &p, int ms) {
+    int i = p.index(ms);
+    if (i < 0)
+        return {};
+    const auto &e = p.edit;
+    auto scene = p.scenes[i];
+    Pose pose = e.poses.value(scene.first, e.base);
+    int t = ms - p.intro;
+    for (auto it = e.keys.lowerBound(scene.ms); it != e.keys.end() && it.key() <= t; ++it) {
+        auto next = std::next(it);
+        int stop = next == e.keys.end() ? t : qMin(t, next.key());
+        double u = e.motion ? qMin(1., double(stop - it.key()) / e.motion) : 1.;
+        u = u * u * (3 - 2 * u);
+        auto mix = [u](int x, int y) { return qRound(x + (y - x) * u); };
+        pose = {mix(pose.zoom, it->zoom), mix(pose.x, it->x), mix(pose.y, it->y)};
+    }
+    return pose;
+}

@@ -1,0 +1,27 @@
+cmake_minimum_required(VERSION 3.22)
+project(ScoreVideoChan VERSION 0.1.0 LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(MSVC)
+  add_compile_options(/utf-8 /permissive- /W4 /EHsc)
+endif()
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Widgets Concurrent Svg Multimedia Network Xml)
+add_library(score STATIC src/score.cpp src/render.cpp src/io.cpp src/layout.cpp src/audio.cpp src/ffmpeg.cpp src/thumbnail.cpp src/gallery.cpp)
+target_link_libraries(score PUBLIC Qt6::Svg Qt6::Xml PRIVATE Qt6::Network Qt6::CorePrivate)
+target_include_directories(score PUBLIC src)
+add_executable(ScoreVideoChan WIN32 src/main.cpp src/editor.cpp src/editorfiles.cpp src/widgets.cpp src/picker.cpp src/thumbnaildialog.cpp src/app.rc)
+qt_add_resources(ScoreVideoChan "art" PREFIX "/" FILES src/app.ico)
+target_link_libraries(ScoreVideoChan PRIVATE score Qt6::Widgets Qt6::Concurrent Qt6::Multimedia)
+add_executable(score-test tests/check.cpp)
+target_link_libraries(score-test PRIVATE score Qt6::CorePrivate)
+# The font of the thumbnails and the transition images lie beside the program.
+add_custom_target(material
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets/fonts" "$<TARGET_FILE_DIR:ScoreVideoChan>/fonts"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/assets/transitions" "$<TARGET_FILE_DIR:ScoreVideoChan>/transitions")
+add_dependencies(ScoreVideoChan material)
+add_dependencies(score-test material)
+enable_testing()
+add_test(NAME core COMMAND score-test)
+install(TARGETS ScoreVideoChan RUNTIME DESTINATION .)
+install(DIRECTORY assets/fonts assets/transitions DESTINATION .)
+
