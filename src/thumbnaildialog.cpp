@@ -319,8 +319,9 @@ void ThumbnailDialog::addSetting(QFormLayout *form, const QString &text, QWidget
         offerUsual(widget, usual);
 }
 
-SpinBox *ThumbnailDialog::addSpin(Range range, int step, const QString &name, Number number) {
-    auto spin = new SpinBox(range, step, "%");
+SpinBox *ThumbnailDialog::addSpin(Range range, int step, const QString &name, Number number,
+                                  const QString &unit) {
+    auto spin = new SpinBox(range, step, unit);
     spin->setAccessibleName(name);
     spin->setKeyboardTracking(false); // a number counts when it is complete
     Cover first;
@@ -637,6 +638,16 @@ void ThumbnailDialog::addBackground(QVBoxLayout *layout) {
     const auto blurName = say("ぼかし", "Blur");
     auto blur = addSpin({0, 100}, 10, blurName, [](Cover &c) -> int & { return c.blur; });
     addSetting(form, blurName, blur, usualOf(blur));
+    const auto strengthName = say("楽譜の濃さ", "Strength of the score");
+    auto strength =
+        addSpin(notesStrength, 10, strengthName, [](Cover &c) -> int & { return c.strength; });
+    strength->setToolTip(say("下げると楽譜が背景に溶け込み、文字と図柄が目立ちます。",
+                             "The lower, the more the notes blend into the background, which brings out "
+                             "the texts and the picture."));
+    addSetting(form, strengthName, strength, usualOf(strength));
+    const auto tiltName = say("楽譜の傾き", "Slope of the score");
+    auto tilt = addSpin(notesTilt, 1, tiltName, [](Cover &c) -> int & { return c.tilt; }, "°");
+    addSetting(form, tiltName, tilt, usualOf(tilt));
 }
 
 void ThumbnailDialog::buildButtons(QVBoxLayout *layout) {

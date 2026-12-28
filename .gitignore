@@ -12,7 +12,10 @@
 !/assets/keyframe.webp
 !/assets/piano.webp
 !/assets/backgrounds.webp
+!/assets/backgrounds-all.webp
 !/assets/templates.webp
+!/assets/templates-all.webp
+!/assets/template-list.webp
 !/assets/transition.webp
 !/assets/transitions.webp
 !/assets/transitions/
@@ -20,6 +23,7 @@
 !/assets/thumbnail.webp
 !/assets/thumbnail-colors.webp
 !/assets/thumbnail-templates.webp
+!/assets/thumbnail-templates-all.webp
 !/assets/english.webp
 !/src/
 /src/*

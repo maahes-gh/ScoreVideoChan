@@ -1,5 +1,5 @@
 #pragma once
-#include "widgets.h"
+#include "templatelist.h"
 
 // Chooses the settings of a template, keeps the present ones as a new template,
 // deletes templates, or goes back to the usual settings. The button shows which
@@ -16,8 +16,8 @@ class TemplateBar : public QWidget {
 
   private:
     void read();
-    void fill();
-    void choose(const Templates::Look &);
+    void open();
+    void choose(const QString &key);
     void offerDefault(const QString &key, QPoint);
     void save();
     void remove();
@@ -30,5 +30,5 @@ class TemplateBar : public QWidget {
     QLabel *note = new QLabel;
     QPushButton *button, *saveButton = new QPushButton, *removeButton = new QPushButton,
                          *resetButton = new QPushButton;
-    QMenu *menu;
+    TemplateList *list;
 };

@@ -19,45 +19,19 @@ class MenuButton : public QPushButton {
         paintArrow(painter, this);
     }
 };
-
-// Right-clicking an entry asks what else to do with it instead of choosing it.
-class TemplateMenu : public QMenu {
-  public:
-    using QMenu::QMenu;
-    std::function<void(const QString &key, QPoint)> asked;
-
-  protected:
-    void mouseReleaseEvent(QMouseEvent *e) override {
-        if (e->button() == Qt::LeftButton)
-            QMenu::mouseReleaseEvent(e);
-    }
-    void contextMenuEvent(QContextMenuEvent *e) override {
-        const bool keyboard = e->reason() == QContextMenuEvent::Keyboard;
-        auto action = keyboard ? activeAction() : actionAt(e->pos());
-        if (action && !action->data().toString().isEmpty())
-            asked(action->data().toString(),
-                  keyboard ? mapToGlobal(actionGeometry(action).center()) : e->globalPos());
-    }
-};
 } // namespace
 
 TemplateBar::TemplateBar(Templates::Kind k)
-    : kind(k), presets(Templates::presets(k)), button(new MenuButton) {
-    auto list = new TemplateMenu(this);
+    : kind(k), presets(Templates::presets(k)), button(new MenuButton), list(new TemplateList(k, this)) {
+    list->picked = [this](const QString &key) { choose(key); };
     list->asked = [this](const QString &key, QPoint place) { offerDefault(key, place); };
-    menu = list;
     auto layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(8);
     button->setObjectName("menu");
     button->setAutoDefault(false);
     button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    button->setMenu(menu);
-    menu->setToolTipsVisible(true);
-    connect(menu, &QMenu::aboutToShow, this, [this] {
-        read(); // another window may have changed them
-        fill();
-    });
+    connect(button, &QPushButton::clicked, this, [this] { open(); });
     layout->addWidget(button);
     button->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(button, &QWidget::customContextMenuRequested, this, [this](QPoint place) {
@@ -132,29 +106,11 @@ void TemplateBar::tell(const QString &text) {
     told = settings();
 }
 
-void TemplateBar::fill() {
-    menu->clear();
-    const auto heading = [&](const QString &text) { menu->addAction(text)->setEnabled(false); };
-    const auto usual = Templates::chosen(kind);
-    const auto add = [&](const Templates::Look &look) {
-        // Behind the tab is the column for shortcuts.
-        const auto mark = look.key == usual ? say("\t既定", "\tDefault") : QString();
-        auto action = menu->addAction(QString(look.name).replace("&", "&&") + mark, this,
-                                      [this, look] { choose(look); });
-        action->setData(look.key);
-        action->setToolTip(look.about);
-        action->setCheckable(true);
-        action->setChecked(look.key == now);
-    };
-    heading(say("プリセット", "Presets"));
-    std::ranges::for_each(presets, add);
-    if (!own.isEmpty()) {
-        menu->addSeparator();
-        heading(say("保存したテンプレート", "Your templates"));
-        std::ranges::for_each(own, add);
-    }
-    menu->addSeparator();
-    heading(say("右クリックで既定に設定", "Right-click to set the default"));
+void TemplateBar::open() {
+    read(); // another window may have changed them
+    list->fill(presets + own);
+    list->mark(now, Templates::chosen(kind));
+    list->open(button);
 }
 
 // The default is used for every score that is opened without a project.
@@ -171,15 +127,18 @@ void TemplateBar::offerDefault(const QString &key, QPoint place) {
                          } catch (const QString &error) {
                              showWarning(window(), "ScoreVideoChan", error);
                          }
-                         if (menu->isVisible())
-                             fill();
+                         list->mark(now, Templates::chosen(kind));
                      });
     offer->popup(place);
 }
 
-void TemplateBar::choose(const Templates::Look &look) {
-    last = look.key;
-    chosen(Templates::apply(kind, settings(), look), look);
+void TemplateBar::choose(const QString &key) {
+    const auto all = presets + own;
+    const auto look = std::ranges::find(all, key, &Templates::Look::key);
+    if (look == all.end())
+        return;
+    last = key;
+    chosen(Templates::apply(kind, settings(), *look), *look);
 }
 
 // Asks for a name. One that is taken already replaces that template.

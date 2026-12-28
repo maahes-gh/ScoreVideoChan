@@ -464,6 +464,16 @@ static void checkThumbnail() {
     cover.first = 0;
     CHECK(thumbnail.draw(cover) != plain);
     cover.first = -1;
+    // The notes can be level, and they can disappear.
+    auto level = cover, bare = cover;
+    level.tilt = 0;
+    bare.strength = 0;
+    CHECK(thumbnail.draw(level) != plain);
+    const auto calm = thumbnail.draw(bare);
+    bare.first = 0;
+    bare.tilt = 0;
+    CHECK(calm != plain && thumbnail.draw(bare) == calm);
+    CHECK(thumbnail.draw(cover) == plain);
     // The title is at the upper left, or at the lower left if that is chosen. A
     // character changes nothing about it.
     auto none = cover;
@@ -959,9 +969,9 @@ static void checkTemplates() {
     // Presets: usable, different from each other, the first one is the usual look.
     for (auto kind : {Video, Thumbnails}) {
         const auto presets = Templates::presets(kind);
-        CHECK(presets.size() == 9 && presets.first().edit == Edit{});
+        CHECK(presets.size() == 72 && presets.first().edit == Edit{});
         for (const auto &preset : presets) {
-            CHECK(preset.preset && !preset.about.isEmpty());
+            CHECK(preset.preset && !preset.about.isEmpty() && !preset.group.isEmpty());
             CHECK(preset.edit.maskPath.isEmpty() || !readMask(preset.edit.maskPath).isNull());
             CHECK(decodeEdit(encodeEdit(preset.edit, dir.path()), dir.path()) == preset.edit);
             const auto used = Templates::apply(kind, both, preset);
@@ -973,7 +983,9 @@ static void checkTemplates() {
     }
 
     // A mood is with or without a piano, but the MIDI file belongs to the piece.
-    int pianos = 0;
+    int pianos = 0, dark = 0;
+    QStringList dazzling, bare; // none of them is
+    const auto simple = Templates::presets(Video).first().group;
     for (const auto &preset : Templates::presets(Video)) {
         const auto on = Templates::apply(Video, both, preset), off = Templates::apply(Video, {}, preset);
         auto expected = preset.edit.piano;
@@ -983,8 +995,45 @@ static void checkTemplates() {
         CHECK(on.piano == expected);
         CHECK(on.backdrop == preset.edit.backdrop);
         pianos += off.piano.on;
+        const auto &p = off.piano;
+        if (p.on && std::max({p.bar, p.beam, p.sparks, p.smoke}) > 35)
+            dazzling.append(preset.key);
+        if (preset.group != simple && (!p.on || qMax(p.bar, p.beam) < 20))
+            bare.append(preset.key); // its keys would look cut out
+        dark += !on.backdrop.blank() && gradients()[on.backdrop.mesh].dark;
     }
-    CHECK(pianos == 4);
+    CHECK(pianos == 66 && dazzling.isEmpty() && bare.isEmpty() && dark == 12);
+    // The notes on a thumbnail are slanted as usual, with few exceptions.
+    int level = 0;
+    for (const auto &preset : Templates::presets(Thumbnails)) {
+        CHECK(preset.edit.cover.tilt == 0 || preset.edit.cover.tilt == Cover{}.tilt);
+        level += preset.edit.cover.tilt == 0;
+    }
+    CHECK(Cover{}.tilt == 14 && level == 4);
+    // Every group is one block in the list, and the dark ones are the last.
+    QStringList blocks;
+    for (const auto &preset : Templates::presets(Video))
+        if (blocks.isEmpty() || blocks.last() != preset.group)
+            blocks.append(preset.group);
+    CHECK(blocks.size() == 6 && blocks.removeDuplicates() == 0);
+
+    // The samples: each shows its own template, whatever the size.
+    for (auto kind : {Video, Thumbnails}) {
+        QList<QImage> samples;
+        for (int i : {0, 1, 13, 30, 47, 71}) {
+            samples.append(Templates::sample(kind, Templates::presets(kind)[i], QSize(132, 74)));
+            CHECK(samples.last().size() == QSize(132, 74));
+            for (int k = 0; k + 1 < samples.size(); ++k)
+                CHECK(samples[k] != samples.last());
+        }
+    }
+    CHECK(countInk(Templates::sample(Video, Templates::presets(Video)[0], QSize(640, 360)), Qt::white) <
+          640 * 360 * .95); // there is a score on it
+    Templates::Look lost{"", "", {}};
+    lost.edit.backdrop.picture = dir.filePath("none.png");
+    lost.edit.cover.picture = lost.edit.backdrop.picture;
+    CHECK(fails([&] { Templates::sample(Video, lost, QSize(64, 36)); }));
+    CHECK(fails([&] { Templates::sample(Thumbnails, lost, QSize(64, 36)); }));
 
     // Both kinds have the same moods.
     const auto videos = Templates::presets(Video), pictures = Templates::presets(Thumbnails);
@@ -993,15 +1042,15 @@ static void checkTemplates() {
         CHECK(Templates::partner(videos[i])->key == videos[i].key);
     }
     english = true; // the key does not depend on the language
-    CHECK(Templates::find(Video, videos[1].key)->name == "Japanese");
+    CHECK(Templates::find(Video, videos[1].key)->name == "Practice");
     english = false;
     // The defaults for new scores
-    const auto one = videos[1], two = videos[2];
+    const auto one = *Templates::find(Video, "preset/japanese"), two = videos[2];
     CHECK(Templates::chosen(Video).isEmpty() && Templates::fresh() == Edit{});
     Templates::choose(Video, one.key);
     CHECK(Templates::chosen(Video) == one.key && Templates::chosen(Thumbnails).isEmpty());
     CHECK(Templates::fresh().maskPath == one.edit.maskPath &&
-          Templates::fresh().cover == pictures[1].edit.cover);
+          Templates::fresh().cover == Templates::find(Thumbnails, one.key)->edit.cover);
     Templates::choose(Thumbnails, pictures[3].key);
     CHECK(Templates::fresh().maskPath == one.edit.maskPath &&
           Templates::fresh().cover == pictures[3].edit.cover);
@@ -1026,6 +1075,10 @@ static void checkTemplates() {
     CHECK(Templates::plain({}) && Templates::plain(neat));
     neat.cover.blur = 13;
     CHECK(!Templates::plain(neat));
+    for (const auto &cover : Templates::formerCovers()) { // made by a template of before
+        neat.cover = cover;
+        CHECK(Templates::plain(neat));
+    }
 
     // One template used to be for both. The part for the thumbnail is taken over once.
     CHECK(QFile::remove(dir.filePath("own/thumbnails.json")));
@@ -1200,7 +1253,7 @@ static double contrast(const QColor &a, const QColor &b) {
 static void checkBackdrop() {
     QTemporaryDir dir;
     const QSize size(320, 180);
-    CHECK(gradients().size() == 14);
+    CHECK(gradients().size() == 82);
     const auto blank = groundOf({}, size);
     CHECK(!blank.tone.dark && blank.tone.ink == Qt::black &&
           countInk(blank.image, Qt::white) == 320 * 180);
@@ -1417,6 +1470,17 @@ static void checkPiano() {
         CHECK(added(some) > 0 && added(more) > added(some)); // it comes from the notes
     }
 
+    // Without the bar of light, the ground covers the place where the keys begin.
+    const auto step = [&](int bar) {
+        auto edit = e;
+        edit.piano.bar = bar;
+        edit.piano.beam = edit.piano.sparks = edit.piano.smoke = 0;
+        const auto image = first.frame(arrange(a, edit), 600, 1920);
+        const int x = int(23.3 * 1920 / 52); // on a white key
+        return contrast(image.pixelColor(x, 755), image.pixelColor(x, 757));
+    };
+    CHECK(step(0) < 1.25 && step(0) < step(60));
+
     // Other notes for the same edit are noticed.
     auto own = e;
     own.piano.midi = "own.mid";
@@ -1502,6 +1566,8 @@ int main(int argc, char **argv) {
         e.cover.mesh = 3;
         e.cover.first = 4;
         e.cover.blur = 40;
+        e.cover.strength = 200;
+        e.cover.tilt = 0;
         e.cover.titlePose = {90, 125, 0};
         e.cover.titleAlign = Cover::Right;
         e.cover.subtitlePose = {20, Cover::automatic, 1000};
@@ -1526,7 +1592,7 @@ int main(int argc, char **argv) {
         auto older = QJsonDocument::fromJson(written.readAll()).object();
         auto cover = older["thumbnail"].toObject();
         for (QString key : {"latinFont", "titlePlace", "subtitlePlace", "characterPose", "lowerLeft",
-                            "shadow", "characterFade"})
+                            "shadow", "characterFade", "notes"})
             cover.remove(key);
         cover["textZoom"] = 70;
         cover["characterZoom"] = 120;
@@ -1536,7 +1602,21 @@ int main(int argc, char **argv) {
         CHECK(written.seek(0) && written.resize(0) && written.write(QJsonDocument(older).toJson()) > 0);
         written.close();
         const auto old = loadProject(file).edit.cover;
+        // Without a thumbnail in the file it is the usual one, whose notes were darker.
+        auto untouched = older;
+        untouched.remove("thumbnail");
+        QFile again(file);
+        CHECK(again.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
+              again.write(QJsonDocument(untouched).toJson()) > 0);
+        again.close();
+        const auto before = loadProject(file).edit;
+        Cover darker;
+        darker.strength = 100;
+        CHECK(before.cover == darker && Templates::plain(before)); // still follows a template
+        saveProject(a, {}, file);
+        CHECK(loadProject(file).edit.cover == Cover{});
         // With a character the texts were smaller and at the lower left.
+        CHECK(old.strength == 100 && old.tilt == 14); // as they always were
         CHECK(old.latin == "Meiryo" && old.figurePose == Pose({120, -12, 7}) && old.low && !old.fade);
         CHECK(old.titlePose == Pose({55, Cover::automatic, Cover::automatic}) &&
               old.subtitlePose == Pose({49, Cover::automatic, Cover::automatic}));
@@ -1550,6 +1630,12 @@ int main(int argc, char **argv) {
                 refused = true;
             }
             CHECK(refused);
+        }
+        cover["mesh"] = 3;
+        for (const auto &bad : {QJsonArray{201, 14}, QJsonArray{100, 31}, QJsonArray{100, -1}}) {
+            cover["notes"] = bad;
+            older["thumbnail"] = cover;
+            CHECK(fails([&] { decodeEdit(older, a.temp.path()); }));
         }
         for (auto [part, key, bad] : {std::tuple{"backdrop", "mesh", -2},
                                       {"backdrop", "mesh", int(gradients().size())},

@@ -24,7 +24,75 @@ enum class Motif {
     Glass,
     Curtain,
     Grid,
-    Snow
+    Snow,
+    // Quiet ones, see paintScenery
+    Window,
+    Leaves,
+    Ribbon,
+    Hills,
+    Shapes,
+    Paper,
+    Keys,
+    Strings,
+    Record,
+    Sunset,
+    Lamp,
+    Tube,
+    Projector,
+    Wash,
+    Line,
+    Petals,
+    Rays,
+    Arcs,
+    Disc,
+    Slats,
+    Rings,
+    Steam,
+    Clouds,
+    Woods,
+    Shore,
+    Ripples,
+    Flakes,
+    Constellation,
+    // see vignettes.cpp
+    Swell,
+    Shell,
+    Bamboo,
+    Lavender,
+    Citrus,
+    Beads,
+    Plum,
+    Fluff,
+    Sprouts,
+    Hydrangea,
+    Chime,
+    Summer,
+    Cosmos,
+    Maple,
+    Pampas,
+    Crystals,
+    Ornaments,
+    Lake,
+    Meadow,
+    Town,
+    Rainbow,
+    Comb,
+    Guitar,
+    Pixels,
+    Swirl,
+    Storybook,
+    Letter,
+    Frame,
+    Books,
+    Clock,
+    Balloons,
+    Skyline,
+    Depths,
+    Fireflies,
+    Fireworks,
+    Veil,
+    Candle,
+    Planet
 };
 // A background made of colours that flow into each other.
 struct Mesh {
@@ -91,7 +159,7 @@ class Thumbnail {
     Renderer renderer;
     QImage notes, background, figure;
     QString figurePath, backgroundPath;
-    int notesFirst = -1, meshIndex = 0;
+    int notesFirst = -1, notesTilt = 0, meshIndex = 0;
     Tone tone{};
     Spots found{};
     Samples samples;

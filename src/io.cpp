@@ -430,7 +430,8 @@ static QJsonObject encodeCover(const Cover &c, const QString &figure, const QStr
             {"mesh", c.mesh},
             {"background", picture},
             {"firstSystem", c.first},
-            {"blur", c.blur}};
+            {"blur", c.blur},
+            {"notes", QJsonArray{c.strength, c.tilt}}};
 }
 
 static QString relativeTo(const QDir &dir, const QString &file) {
@@ -499,6 +500,8 @@ QJsonObject encodeEdit(const Edit &e, const QDir &dir) {
 void saveProject(const Assets &a, const Edit &e, const QString &path) {
     const auto dir = QFileInfo(path).dir();
     auto obj = encodeEdit(e, dir);
+    if (!obj.contains("thumbnail")) // tells it from a project with the usual one of before
+        obj["thumbnail"] = encodeCover(e.cover, {}, {});
     obj["source"] = relativeTo(dir, a.source);
     obj["sha256"] = a.hash;
     QSaveFile file(path);
@@ -576,6 +579,14 @@ static Cover decodeCover(const QJsonObject &obj) {
     c.picture = obj["background"].toString();
     c.first = num(obj["firstSystem"], -1, 100000);
     c.blur = num(obj["blur"], 0, 100);
+    const auto notes = obj["notes"];
+    if (notes.isUndefined()) { // from before they could be changed
+        c.strength = 100;
+        c.tilt = 14;
+    } else {
+        c.strength = num(notes[0], notesStrength.low, notesStrength.high);
+        c.tilt = num(notes[1], notesTilt.low, notesTilt.high);
+    }
     if (!obj.contains("titlePlace")) {
         decodeOldPlaces(obj, c);
         return c;
@@ -683,6 +694,8 @@ Project loadProject(const QString &path) {
     const auto dir = QFileInfo(path).absoluteDir();
     Project p{absoluteFrom(dir, obj["source"].toString()), obj["sha256"].toString(),
               decodeEdit(obj, dir)};
+    if (!obj.contains("thumbnail"))
+        p.edit.cover.strength = 100; // as it always was
     if (p.hash.size() != 64)
         throw badProject();
     return p;

@@ -37,7 +37,7 @@ class ThumbnailDialog : public QDialog {
     void addText(QFormLayout *, QLineEdit *, QString Cover::*);
     void addFont(QFormLayout *, const QString &label, QFontDatabase::WritingSystem, const QString &usual,
                  QString Cover::*);
-    SpinBox *addSpin(Range, int step, const QString &name, Number);
+    SpinBox *addSpin(Range, int step, const QString &name, Number, const QString &unit = "%");
     void addPlace(QFormLayout *, Thumbnail::Part, const QString &name, Range sizes);
     void addAlignment(QFormLayout *, Thumbnail::Part, const QString &name);
     // Two numbers that belong together

@@ -635,6 +635,7 @@ void Editor::applyTheme() {
         QPushButton#play:enabled:hover { border-color: @second; }
         QPushButton#play:focus { border-color: @ink; }
         QPushButton#menu::menu-indicator { image: none; }
+        QFrame#templates { background: @surface; border: 1px solid @line; }
         QMenu { background: @surface; color: @ink; border: 1px solid @line; padding: 5px; }
         QMenu::item { padding: 6px 28px 6px 30px; border-radius: 4px; }
         QMenu::item:selected { background: @chosen; }

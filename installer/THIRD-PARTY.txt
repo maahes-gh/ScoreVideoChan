@@ -42,6 +42,20 @@ Fonts of the thumbnails (in the folder fonts)
     https://github.com/clauseggers/Playfair-Display
   Limelight                Copyright (c) 2011 by Sorkin Type Co
     https://fonts.google.com/specimen/Limelight
+  LINE Seed JP Bold        Copyright LY Corporation
+    https://fonts.google.com/specimen/LINE+Seed+JP
+  IBM Plex Sans JP         Copyright 2017 IBM Corp.
+    https://fonts.google.com/specimen/IBM+Plex+Sans+JP
+  Zen Old Mincho Medium    Copyright 2021 The Zen Old Mincho Project Authors
+    https://github.com/googlefonts/zen-oldmincho
+  Questrial                Copyright 2011 The Questrial Project Authors
+    https://github.com/googlefonts/questrial
+  Tenor Sans               Copyright (c) 2011, Denis Masharov
+    https://fonts.google.com/specimen/Tenor+Sans
+  Marcellus                Copyright (c) 2012, Brian J. Bonislawsky DBA Astigmatic (AOETI)
+    https://fonts.google.com/specimen/Marcellus
+  Krona One                Copyright (c) 2011 by Sorkin Type Co
+    https://fonts.google.com/specimen/Krona+One
   License: SIL Open Font License 1.1 (fonts/OFL.txt)
   The files are unmodified copies from Google Fonts.
   Google Fontsのファイルをそのまま入れています。

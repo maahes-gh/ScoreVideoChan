@@ -7,6 +7,7 @@
 namespace {
 constexpr double reach = 330, spill = 64; // of the light, above and below the edge of the keys
 constexpr double lasting = 1.9;           // from the end of a note until its last trace is gone
+constexpr double settled = 34;            // below the edge of the keys, see settle
 constexpr double usual = 60;              // percent, the strength for which the effects are made
 constexpr int puffSize = 96, puffKinds = 4;
 constexpr double white = 1920 / 52., blackPart = .66; // width of a white key, length of a black one
@@ -81,7 +82,8 @@ Keyboard::Colour Keyboard::lightOf(const QColor &color) {
 }
 
 Keyboard::Keyboard(const Piano &p, const QList<Note> &n, Ground &ground)
-    : piano(p), notes(n), unit(ground.image.width() / 1920.), width(ground.image.width()) {
+    : piano(p), notes(n), unit(ground.image.width() / 1920.), bare(qMax(0., 1 - p.bar / usual)),
+      width(ground.image.width()) {
     auto &image = ground.image;
     top = qRound((1080 - p.rows()) * unit);
     from = qMax(0, top - qRound(reach * unit));
@@ -94,6 +96,7 @@ Keyboard::Keyboard(const Piano &p, const QList<Note> &n, Ground &ground)
     darken(ground);
     placeKeys();
     paintKeys(ground);
+    settle(ground);
     makePuffs();
 }
 
@@ -115,9 +118,11 @@ void Keyboard::mixColours(const Ground &ground) {
 // Light cannot be seen on white, so a pale ground gets darker towards the keys.
 void Keyboard::darken(Ground &ground) const {
     auto &image = ground.image;
+    // Without any light there is still the shade that every object throws.
     const double most =
-        qBound(0., std::max({piano.bar, piano.beam, piano.sparks, piano.smoke}) / usual, 1.);
-    const double shaded = most * (ground.tone.dark ? .4 : .62);
+        qBound(.3, std::max({piano.bar, piano.beam, piano.sparks, piano.smoke}) / usual, 1.);
+    // Weak light needs less than its share, which keeps pale colours clean.
+    const double shaded = std::pow(most, 1.4) * (ground.tone.dark ? .4 : .62);
     const QColor shade = ground.tone.shade;
     quint32 noise = 1; // hides steps between neighbouring shades
     for (int y = 0; y < top; ++y) {
@@ -170,7 +175,10 @@ void Keyboard::paintKeys(Ground &ground) const {
     painter.scale(unit, unit);
     painter.setClipRect(QRectF(0, edge, 1920, height));
     const auto cast = tintOf(ground.tone.dark ? ground.accent : ground.tone.paper);
-    const double body = ground.tone.dark ? .86 : .985, colour = ground.tone.dark ? .022 : .008;
+    // White light on a grey ground leaves the keys without a colour, too.
+    const bool grey = ground.tone.dark && piano.colour == 1 && tintOf(ground.tone.paper).chroma < .008;
+    const double body = ground.tone.dark ? .86 : .985;
+    const double colour = grey ? 0 : ground.tone.dark ? .022 : .008;
     const auto tinted = [&](double lightness, double more = 1) {
         return colourOf(Tint{lightness, colour * more, cast.hue});
     };
@@ -218,6 +226,23 @@ void Keyboard::paintKeys(Ground &ground) const {
         side.setColorAt(0, QColor(0, 0, 0, ground.tone.dark ? 110 : 52));
         side.setColorAt(1, Qt::transparent);
         painter.fillRect(QRectF(left ? 0 : 1300, edge, 620, height), side);
+    }
+}
+
+// The bar of light hides where the keys end. The weaker it is, the more of the ground
+// lies over their upper ends, or they would look cut out.
+void Keyboard::settle(Ground &ground) const {
+    auto &image = ground.image;
+    const int deep = qRound(settled * unit);
+    for (int y = 0; top > 0 && bare > 0 && y < deep; ++y) {
+        const double left = 1 - (y + .5) / deep;
+        const int share = qRound(256 * bare * .7 * left * left);
+        const auto above = reinterpret_cast<const QRgb *>(image.constScanLine(top - 1));
+        auto row = reinterpret_cast<QRgb *>(image.scanLine(top + y));
+        const auto mix = [share](int key, int wall) { return key + (wall - key) * share / 256; };
+        for (int x = 0; x < width; ++x)
+            row[x] = qRgb(mix(qRed(row[x]), qRed(above[x])), mix(qGreen(row[x]), qGreen(above[x])),
+                          mix(qBlue(row[x]), qBlue(above[x])));
     }
 }
 
@@ -272,7 +297,9 @@ void Keyboard::press(QImage &image, const QList<Sounding> &sounding) const {
         const auto paint = paints[hands[i]];
         const double end = key.shape.boundingRect().bottom();
         QLinearGradient fill(0, edge, 0, end);
-        fill.setColorAt(0, mixed(paint, Qt::white, key.black ? .45 : .8));
+        auto far = mixed(paint, Qt::white, key.black ? .45 : .8);
+        far.setAlphaF(float(1 - bare * .7)); // see settle
+        fill.setColorAt(0, far);
         fill.setColorAt(.35, mixed(paint, Qt::white, key.black ? .05 : .3));
         fill.setColorAt(1, mixed(paint, Qt::black, key.black ? .3 : .22));
         painter.setOpacity(down[i]);

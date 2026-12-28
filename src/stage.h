@@ -49,6 +49,7 @@ class Keyboard {
     void darken(Ground &) const;
     void placeKeys();
     void paintKeys(Ground &) const;
+    void settle(Ground &) const;
     void makePuffs();
     struct Key {
         QPainterPath shape;
@@ -75,6 +76,7 @@ class Keyboard {
     QList<Note> notes;
     int longest = 0;
     double unit;              // pixels of the picture in one of 1920
+    double bare;              // 0 with the usual bar of light, 1 without one
     int width, top, from, to; // the keys begin at top; light falls between from and to
     std::array<Key, 88> keys;
     QList<QColor> paints; // of the pressed keys, by hand

@@ -406,14 +406,14 @@ QImage readFigure(const QString &path) {
 }
 
 // The systems from first on, slanted, as black ink on a transparent layer.
-QImage Renderer::slanted(int first, QSize size) {
+QImage Renderer::slanted(int first, QSize size, double angle) {
     // The pages are white, so the darkness is taken as the ink afterwards.
     QImage layer(size, QImage::Format_ARGB32);
     layer.fill(Qt::white);
     const int all = int(data.systems.size());
     if (!all)
         return {};
-    constexpr double angle = 14, gap = 1.5; // gap in staff spaces
+    constexpr double gap = 1.5; // in staff spaces
     const double turn = angle * std::numbers::pi / 180;
     const double width = size.width() * std::cos(turn) + size.height() * std::sin(turn);
     const double height = size.height() * std::cos(turn) + size.width() * std::sin(turn);
@@ -456,9 +456,10 @@ QImage Renderer::slanted(int first, QSize size) {
 void Thumbnail::prepare(const Cover &cover) {
     const int first =
         cover.first >= 0 && cover.first < data->systems.size() ? cover.first : busiest(*data);
-    if (first != notesFirst) {
-        notes = renderer.slanted(first, size);
+    if (first != notesFirst || cover.tilt != notesTilt) {
+        notes = renderer.slanted(first, size, cover.tilt);
         notesFirst = first;
+        notesTilt = cover.tilt;
     }
     const bool other = cover.figure != figurePath;
     if (other) {
@@ -494,10 +495,12 @@ QImage Thumbnail::draw(const Cover &cover) {
     QImage image = background;
     QPainter painter(&image);
     painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
-    painter.setOpacity(tone.dark ? .5 : .4);
+    painter.setOpacity(qMin(1., (tone.dark ? .5 : .4) * cover.strength / 100));
     paintNotes(painter, notes, tone.ink, cover.blur / 100., around);
     const auto calm = tinted(around, tone.paper);
-    painter.setOpacity(tone.dark ? .5 : .72);
+    // Behind pale notes, the texts need less help.
+    const double help = qMin(1., .3 + .7 * cover.strength / 100);
+    painter.setOpacity((tone.dark ? .5 : .72) * help);
     painter.drawImage(0, 0, calm);
     painter.setOpacity(1);
     if (!figure.isNull()) {
@@ -512,11 +515,13 @@ QImage Thumbnail::draw(const Cover &cover) {
     }
     const auto text = textLayer(texts, tone.ink);
     // A tight and a wide glow lift the letters from the notes.
+    painter.setOpacity(figure.isNull() ? help : 1);
     for (double radius : {26., 9.}) {
         const auto halo = shadowOf(text, tone.paper, radius);
         painter.drawImage(0, 0, halo);
         painter.drawImage(0, 2, halo);
     }
+    painter.setOpacity(1);
     painter.drawImage(0, 0, text);
     return image;
 }

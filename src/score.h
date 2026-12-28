@@ -103,6 +103,8 @@ struct Range {
     int low, high;
 };
 inline constexpr Range scoreZoom{50, 300}, textZoom{20, 300}, figureZoom{20, 400};
+// How clear the notes behind a thumbnail are, in percent, and their slope in degrees.
+inline constexpr Range notesStrength{0, 200}, notesTilt{0, 30};
 // Settings of the thumbnail picture.
 struct Cover {
     bool named = false; // title and subtitle were entered; otherwise the score gives them
@@ -125,6 +127,7 @@ struct Cover {
     QString picture;                 // image used instead of the mesh, may be empty
     int first = -1;                  // first of the four systems, -1 finds the busiest
     int blur = 60;                   // percent, strongest behind the text
+    int strength = 60, tilt = 14;    // of the notes, see notesStrength and notesTilt
     bool operator==(const Cover &) const = default;
 };
 // What lies behind the score in the video.
@@ -143,7 +146,7 @@ struct Backdrop {
 struct Piano {
     static constexpr Range tall{12, 35};
     static constexpr int farthest = 600000;
-    static constexpr int colours = 10; // see glows
+    static constexpr int colours = 16; // see glows
     bool on = false;
     QString midi;  // used instead of the notes of the score, may be empty
     int shift = 0; // ms by which it plays later
@@ -273,7 +276,7 @@ class Renderer {
     ~Renderer();
     // A frame that looks like the last one is the same image.
     QImage frame(const Plan &, int ms, int width = 1920);
-    QImage slanted(int first, QSize);
+    QImage slanted(int first, QSize, double angle);
 };
 // Returns a copy of the score without VST effects, or the score itself if it
 // has none. Only the sound settings differ; the notation is taken over as it is.
@@ -338,9 +341,11 @@ struct Look {
     Edit edit;           // for thumbnails only its cover counts
     QString about = {};  // tells what it is good for
     bool preset = false; // comes with the program
+    QString group = {};  // heading in the list of presets
 };
-QList<Look> presets(Kind); // the first one has the usual settings
-QList<Look> own(Kind);     // those that can be used, by name
+QList<Look> presets(Kind);   // the first one has the usual settings
+QList<Cover> formerCovers(); // of the presets up to version 0.2.0
+QList<Look> own(Kind);       // those that can be used, by name
 Edit apply(Kind, const Edit &, const Look &);
 bool contains(Kind, const QString &name);           // also finds the others
 void save(Kind, const QString &name, const Edit &); // replaces one with the same name
@@ -355,4 +360,7 @@ Edit fresh(); // the settings of such a score
 // but the user's choice belongs to the user's choice.
 std::optional<Look> partner(const Look &video);
 bool plain(const Edit &); // the thumbnail looks as a template has made it
+// A small picture of what a template makes of an invented score. May be called in
+// any thread; throws if an image of the template is missing.
+QImage sample(Kind, const Look &, QSize);
 } // namespace Templates
