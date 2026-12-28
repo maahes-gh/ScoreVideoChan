@@ -18,6 +18,7 @@ int main(int argc, char **argv) {
     QApplication app(argc, argv);
     app.setOrganizationName("ScoreVideoChan");
     app.setApplicationName("ScoreVideoChan");
+    app.setApplicationVersion(VERSION);
     app.setStyle("Fusion");
     app.setWindowIcon(QIcon(":/src/app.ico"));
     chooseLanguage(QSettings());

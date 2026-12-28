@@ -1,4 +1,4 @@
-#include "score.h"
+#include "thumbnail.h"
 #include <QBuffer>
 #include <QCoreApplication>
 #include <QImageReader>
@@ -34,15 +34,16 @@ const QString prefix = "app:"; // no relative path begins like this
 
 QDir ours() { return QCoreApplication::applicationDirPath() + "/transitions"; }
 
-QDir theirs(Kind kind) {
-    const auto home = folder.isEmpty()
-                          ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
-                          : folder;
-    return home + (kind == Transitions ? "/transitions" : "/backgrounds");
-}
+QDir theirs(Kind kind) { return home() + (kind == Transitions ? "/transitions" : "/backgrounds"); }
 
 bool within(const QString &file, const QDir &dir) {
-    return !file.isEmpty() && QFileInfo(QFileInfo(file).absolutePath()) == QFileInfo(dir.absolutePath());
+    if (file.isEmpty())
+        return false;
+    // Qt takes any two folders that do not exist for the same one.
+    const QFileInfo parent(QFileInfo(file).absolutePath()), wanted(dir.absolutePath());
+    return parent.exists() || wanted.exists()
+               ? parent == wanted
+               : parent.filePath().compare(wanted.filePath(), Qt::CaseInsensitive) == 0;
 }
 
 // The file as it is, or a smaller version if it has more pixels than a video.
@@ -62,6 +63,11 @@ QByteArray contents(const QString &file, bool png) {
     return source.open(QIODevice::ReadOnly) ? source.readAll() : QByteArray();
 }
 } // namespace
+
+QString home() {
+    return folder.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+                            : folder;
+}
 
 QStringList files(Kind kind) {
     QStringList result;

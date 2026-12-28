@@ -1,4 +1,4 @@
-#include "score.h"
+#include "thumbnail.h"
 #include <QCoreApplication>
 #include <QFontDatabase>
 #include <QImageReader>
@@ -76,6 +76,16 @@ struct Lines {
     Fonts fonts;
 };
 
+// One line that was already cut to fit.
+std::unique_ptr<QTextLayout> layOut(const QString &text, const Fonts &fonts) {
+    auto layout = std::make_unique<QTextLayout>(text);
+    layout->setFormats(fonts.parts(text));
+    layout->beginLayout();
+    layout->createLine().setLineWidth(2 * W);
+    layout->endLayout();
+    return layout;
+}
+
 // Makes text as large as wanted, or smaller until it fits into the given width.
 Lines fit(const QString &text, Fonts fonts, int wanted, int width, int most) {
     const auto words = text.simplified();
@@ -84,7 +94,7 @@ Lines fit(const QString &text, Fonts fonts, int wanted, int width, int most) {
         return result;
     for (int lines = 1; lines <= most; ++lines) {
         // Rather a little smaller on one line than large on two.
-        const int smallest = lines == most ? 14 : wanted * 6 / 10;
+        const int smallest = lines == most ? qMin(14, wanted) : wanted * 6 / 10;
         for (int size = wanted; size >= smallest; size -= 2) {
             fonts.setSize(size);
             QTextLayout layout(words);
@@ -108,39 +118,98 @@ Lines fit(const QString &text, Fonts fonts, int wanted, int width, int most) {
     return result;
 }
 
-// Strongest behind the text, which is at the bottom beside a character (low)
-// and otherwise at the top left.
-QLinearGradient behindText(bool low, double strength, double middle, QColor color) {
-    QLinearGradient gradient(low ? QPointF(0, H) : QPointF(0, 0),
-                             low ? QPointF(0, H * .3) : QPointF(W * .42, H * 1.05));
-    for (auto [at, part] : {std::pair{0., 1.}, {.45, middle}, {1., 0.}}) {
-        color.setAlphaF(float(strength * part));
-        gradient.setColorAt(at, color);
+// What lies around the texts, so that notes and a character are calm there. It
+// ends so gently that no edge is seen.
+QImage aroundTexts(const Thumbnail::Spots &spots) {
+    QImage small(W / 8, H / 8, QImage::Format_ARGB32_Premultiplied);
+    for (int y = 0; y < small.height(); ++y) {
+        auto row = reinterpret_cast<QRgb *>(small.scanLine(y));
+        for (int x = 0; x < small.width(); ++x) {
+            const QPointF at(x * 8 + 4, y * 8 + 4);
+            double clear = 1;
+            for (auto part : {Thumbnail::Title, Thumbnail::Subtitle}) {
+                const auto &area = spots[part].area;
+                if (area.isEmpty())
+                    continue;
+                const double across = qMax(0., qMax(area.left() - at.x(), at.x() - area.right())) / 230;
+                const double down = qMax(0., qMax(area.top() - at.y(), at.y() - area.bottom())) / 150;
+                clear *= 1 - std::exp(-across * across - down * down);
+            }
+            row[x] = qRgba(0, 0, 0, qRound(255 * (1 - clear)));
+        }
     }
-    return gradient;
+    return small.scaled(W, H, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 }
 
-// Fades from calm, blurred notes behind the text to clear ones.
-void paintNotes(QPainter &painter, const QImage &notes, const QColor &ink, double blur, bool low) {
+// One colour in the shape of a mask.
+QImage tinted(QImage mask, const QColor &color) {
+    QPainter painter(&mask);
+    painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+    painter.fillRect(mask.rect(), color);
+    return mask;
+}
+
+// Fades from calm, blurred notes behind the texts to clear ones.
+void paintNotes(QPainter &painter, const QImage &notes, const QColor &ink, double blur,
+                const QImage &around) {
     auto clear = shadowOf(notes, ink, blur * 5), calm = shadowOf(notes, ink, blur * 44);
     for (auto [layer, mode] : {std::pair{&clear, QPainter::CompositionMode_DestinationOut},
                                {&calm, QPainter::CompositionMode_DestinationIn}}) {
         QPainter part(layer);
         part.setCompositionMode(mode);
-        part.fillRect(layer->rect(), behindText(low, 1, .9, Qt::black));
+        part.drawImage(0, 0, around);
     }
     painter.drawImage(0, 0, clear);
     painter.drawImage(0, 0, calm);
 }
 
+// Hides the feet: nearly nothing is left at the lower edge, everything higher up.
+void fadeBelow(QImage &layer, const QRectF &place, double strength, double height) {
+    const double bottom = qMin(place.bottom(), double(H)), top = qMax(place.top(), 0.);
+    if (strength <= 0 || height <= 0 || bottom <= top)
+        return;
+    QLinearGradient gradient(0, bottom, 0, bottom - (bottom - top) * height);
+    for (int step = 0; step <= 10; ++step) {
+        const double at = step / 10., soft = at * at * (3 - 2 * at);
+        gradient.setColorAt(at, QColor::fromRgbF(0, 0, 0, float(1 - strength * (1 - soft))));
+    }
+    QPainter painter(&layer);
+    painter.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+    painter.fillRect(layer.rect(), gradient);
+}
+
+// Falls away from the brightest part of the background and takes its colour.
+void paintShadow(QPainter &painter, const QImage &layer, const QRectF &place, const Cover &cover,
+                 const Tone &tone) {
+    if (cover.shadow <= 0)
+        return;
+    QPointF way = place.center() - QPointF(tone.light.x() * W, tone.light.y() * H);
+    way.setY(qMax(way.y(), H * .25)); // light from below would look eerie
+    way *= cover.shadowFar * 1.1 / std::hypot(way.x(), way.y());
+    painter.save();
+    painter.setCompositionMode(QPainter::CompositionMode_Multiply);
+    // A wide one tells the distance and a close one keeps the outline clear.
+    for (auto [part, blur, strength] : {std::tuple{1., 18 + cover.shadowFar * .5, 1.}, {.25, 9., .6}}) {
+        auto shadow = shadowOf(layer, tone.shade, blur);
+        QImage moved = emptyLayer();
+        QPainter cutter(&moved);
+        cutter.setRenderHint(QPainter::SmoothPixmapTransform);
+        cutter.drawImage(way * part, shadow);
+        cutter.setCompositionMode(QPainter::CompositionMode_DestinationOut);
+        cutter.drawImage(0, 0, layer); // must not shine through a faded character
+        cutter.end();
+        painter.setOpacity(strength * cover.shadow / 100.);
+        painter.drawImage(0, 0, moved);
+    }
+    painter.restore();
+}
+
 // About half as wide as the picture. A standing character is cut below.
-QImage figureLayer(const QImage &figure, const Cover &cover) {
-    const double scale =
-        qMax(H * .96 / figure.height(), W * .40 / figure.width()) * cover.figureZoom / 100.;
+QImage figureLayer(const QImage &figure, const Pose &pose, QRectF &place) {
+    const double scale = qMax(H * .96 / figure.height(), W * .40 / figure.width()) * pose.zoom / 100.;
     const QSizeF shown = QSizeF(figure.size()) * scale;
-    const QRectF place(W * (.63 + cover.figureX / 100.) - shown.width() / 2,
-                       qMax(H * .04, H - shown.height()) + H * cover.figureY / 100., shown.width(),
-                       shown.height());
+    place = QRectF(W * (Thumbnail::figureCentre + pose.x) / 100. - shown.width() / 2,
+                   qMax(H * .04, H - shown.height()) + H * pose.y / 100., shown.width(), shown.height());
     auto layer = emptyLayer();
     QPainter part(&layer);
     part.setRenderHint(QPainter::SmoothPixmapTransform);
@@ -152,36 +221,108 @@ QImage figureLayer(const QImage &figure, const Cover &cover) {
     return layer;
 }
 
-QImage textLayer(const Cover &cover, const QColor &ink, bool low) {
-    Fonts fonts{QFont(cover.japanese.isEmpty() ? japaneseFont : cover.japanese),
-                QFont(cover.latin.isEmpty() ? latinFont : cover.latin)};
-    for (auto *font : {&fonts.japanese, &fonts.latin}) {
-        font->setHintingPreference(QFont::PreferNoHinting);
-        font->setBold(true);
+// One line of a text and what its letters cover, seen from its left end and the
+// upper edge of the line. Fonts leave a different space beside each letter, so
+// only this makes texts of different sizes start at the same place.
+struct Line {
+    std::unique_ptr<QTextLayout> layout;
+    QRectF ink;
+};
+struct Text {
+    std::vector<Line> lines;
+    double ascent = 0, height = 0; // of one line
+    Thumbnail::Spot spot;
+};
+
+QRectF inkOf(const QTextLayout &layout) {
+    QRectF ink;
+    for (const auto &run : layout.glyphRuns()) {
+        const auto glyphs = run.glyphIndexes();
+        const auto places = run.positions();
+        for (int i = 0; i < glyphs.size(); ++i)
+            if (const auto box = run.rawFont().boundingRect(glyphs[i]); !box.isEmpty())
+                ink |= box.translated(places[i]);
     }
-    constexpr int margin = 60, width = W - 2 * margin;
-    const auto title = fit(cover.title, fonts, (low ? 88 : 112) * cover.textZoom / 100, width, 2);
-    const auto subtitle = fit(cover.subtitle, fonts, (low ? 44 : 62) * cover.textZoom / 100, width, 2);
+    return ink.isEmpty() ? layout.lineAt(0).naturalTextRect() : ink;
+}
+
+// Bold letters, unless the font has only one weight. Those are strong as they are.
+QFont strong(const QString &family) {
+    QFont font(family);
+    font.setHintingPreference(QFont::PreferNoHinting);
+    const auto styles = QFontDatabase::styles(family);
+    if (styles.isEmpty() || std::ranges::any_of(styles, [&](const QString &style) {
+            return QFontDatabase::weight(family, style) >= QFont::DemiBold;
+        }))
+        font.setBold(true);
+    return font;
+}
+
+Text setText(const QString &words, const Fonts &fonts, int usual, int zoom, int align) {
+    const int wanted = usual * zoom / 100;
+    const auto [parts, used] = fit(words, fonts, wanted, W - 2 * Thumbnail::margin, 2);
+    Text text{{}, used.ascent(), used.height(), {{}, zoom, align}};
+    if (parts.isEmpty())
+        return text;
+    double width = 0;
+    for (const auto &part : parts) {
+        auto layout = layOut(part, used);
+        auto ink = inkOf(*layout);
+        ink.translate(0, text.ascent - layout->lineAt(0).ascent());
+        width = qMax(width, ink.width());
+        text.lines.push_back({std::move(layout), ink});
+    }
+    const double top = text.lines.front().ink.top();
+    const double bottom = text.lines.back().ink.bottom() + text.height * double(parts.size() - 1);
+    text.spot.area = QRectF(0, 0, width, bottom - top);
+    if (const int size = used.japanese.pixelSize(); size < wanted)
+        text.spot.zoom = size * 100 / usual;
+    return text;
+}
+
+// Automatic texts lie one below the other. The place of one that was moved does
+// not depend on anything else, except that the whole text stays visible.
+std::array<Text, 2> placeTexts(const Cover &cover) {
+    const Fonts fonts{strong(cover.japanese.isEmpty() ? japaneseFont : cover.japanese),
+                      strong(cover.latin.isEmpty() ? latinFont : cover.latin)};
+    std::array<Text, 2> texts{
+        setText(cover.title, fonts, 112, cover.titlePose.zoom, cover.titleAlign),
+        setText(cover.subtitle, fonts, 62, cover.subtitlePose.zoom, cover.subtitleAlign)};
+    auto &title = texts[0].spot.area, &subtitle = texts[1].spot.area;
+    const double between = title.isEmpty() || subtitle.isEmpty() ? 0 : Thumbnail::between;
+    constexpr int margin = Thumbnail::margin;
+    double y = cover.low ? H - margin - (title.height() + between + subtitle.height()) : margin;
+    for (auto [text, pose] : {std::pair{&texts[0], &cover.titlePose}, {&texts[1], &cover.subtitlePose}}) {
+        auto &area = text->spot.area;
+        const double left = pose->x == Cover::automatic
+                                ? margin
+                                : W * pose->x / 1000. - area.width() * text->spot.align / 2;
+        const double top = pose->y == Cover::automatic ? y : H * pose->y / 1000.;
+        if (pose->x == Cover::automatic)
+            text->spot.align = Cover::Left;
+        y += area.height() + between;
+        area.moveTo(qMax(0., qMin(left, W - area.width())), qMax(0., qMin(top, H - area.height())));
+    }
+    return texts;
+}
+
+QImage textLayer(const std::array<Text, 2> &texts, const QColor &ink) {
     auto layer = emptyLayer();
-    QPainter part(&layer);
-    part.setRenderHint(QPainter::Antialiasing);
-    part.setPen(ink);
-    const double between = title.text.isEmpty() || subtitle.text.isEmpty() ? 0 : low ? 4 : 8;
-    const double height = title.text.size() * title.fonts.height() + between +
-                          subtitle.text.size() * subtitle.fonts.height();
-    double y = low ? H - 44 - height : 40;
-    for (const auto *lines : {&title, &subtitle}) {
-        for (const auto &text : lines->text) {
-            QTextLayout layout(text);
-            layout.setFormats(lines->fonts.parts(text));
-            layout.beginLayout();
-            auto line = layout.createLine();
-            line.setLineWidth(2 * W); // it was already cut to fit
-            layout.endLayout();
-            line.draw(&part, QPointF(margin, y + lines->fonts.ascent() - line.ascent()));
-            y += lines->fonts.height();
+    QPainter painter(&layer);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(ink);
+    for (const auto &text : texts) {
+        if (text.lines.empty())
+            continue;
+        const auto &area = text.spot.area;
+        double y = area.top() - text.lines.front().ink.top();
+        for (const auto &[layout, covered] : text.lines) {
+            const auto line = layout->lineAt(0);
+            const double x =
+                area.left() - covered.left() + (area.width() - covered.width()) * text.spot.align / 2;
+            line.draw(&painter, QPointF(x, y + text.ascent - line.ascent()));
+            y += text.height;
         }
-        y += between;
     }
     return layer;
 }
@@ -189,188 +330,19 @@ QImage textLayer(const Cover &cover, const QColor &ink, bool low) {
 
 const QString japaneseFont = "Shippori Mincho B1", latinFont = "Palatino Linotype";
 
-// The Japanese font comes with the program, the Western one with Windows.
-static void addFont() {
-    static const int added = QFontDatabase::addApplicationFont(QCoreApplication::applicationDirPath() +
-                                                               "/fonts/ShipporiMinchoB1-Bold.ttf");
+// These come with the program, except for the usual Western one, which is part of
+// Windows.
+static void addFonts() {
+    static const bool added = [] {
+        const QDir folder(QCoreApplication::applicationDirPath() + "/fonts");
+        for (const auto &file : folder.entryInfoList({"*.ttf"}, QDir::Files))
+            QFontDatabase::addApplicationFont(file.filePath());
+        return true;
+    }();
     Q_UNUSED(added)
 }
 
-Thumbnail::Thumbnail(Data d) : data(d), renderer(*d) { addFont(); }
-
-const QList<Mesh> &meshes() {
-    // Points are given in hundredths of the picture. Projects store the index,
-    // so new ones go to the end.
-    static const QList<Mesh> all{
-        {"夕焼け",
-         "Sunset",
-         true,
-         {{5, 5, 0xc4566a},
-          {55, 0, 0xd98b7b},
-          {100, 20, 0xc9a15a},
-          {20, 70, 0x6e3440},
-          {75, 100, 0x3d2620}}},
-        {"夜空",
-         "Night sky",
-         true,
-         {{0, 0, 0x16223f},
-          {60, 10, 0x3a4c78},
-          {100, 0, 0x9c8a5c},
-          {10, 100, 0x0e1424},
-          {85, 90, 0x342f4d}}},
-        {"海",
-         "Sea",
-         true,
-         {{0, 10, 0x0f5c78},
-          {55, 0, 0x2fa3a0},
-          {100, 15, 0x86c9b0},
-          {15, 100, 0x0a2c4a},
-          {80, 90, 0x14506e}}},
-        {"森",
-         "Forest",
-         true,
-         {{0, 0, 0x2c5b3f},
-          {60, 5, 0x7d9a4b},
-          {100, 25, 0xc7b768},
-          {10, 95, 0x12291f},
-          {80, 100, 0x24483c}}},
-        {"すみれ",
-         "Violet",
-         true,
-         {{0, 5, 0x5a3f8f},
-          {50, 0, 0xa66bb0},
-          {100, 15, 0xe39aa8},
-          {10, 100, 0x231a45},
-          {85, 95, 0x4a2f6b}}},
-        {"琥珀",
-         "Amber",
-         true,
-         {{0, 0, 0xb98d5b},
-          {55, 10, 0xd8b483},
-          {100, 15, 0xe0763c},
-          {15, 95, 0x2a1b14},
-          {80, 100, 0x4d2415}}},
-        {"桜",
-         "Cherry blossom",
-         false,
-         {{0, 5, 0xfbe3e6},
-          {50, 0, 0xfff6ee},
-          {100, 20, 0xf6c3cf},
-          {15, 100, 0xe7d9f2},
-          {85, 95, 0xf9d9c6}}},
-        {"朝の空",
-         "Morning sky",
-         false,
-         {{0, 0, 0xf4f8fd},
-          {55, 10, 0xffffff},
-          {100, 5, 0xcfe3f5},
-          {10, 100, 0xdde9ee},
-          {90, 95, 0xf8ecd4}}},
-        {"若葉",
-         "Fresh leaves",
-         false,
-         {{0, 5, 0xd9efc4},
-          {55, 0, 0xfbfbe6},
-          {100, 15, 0xa9d8a0},
-          {10, 100, 0xc6e6cf},
-          {88, 95, 0xf3efc0}}},
-        {"レモン",
-         "Lemon",
-         false,
-         {{0, 5, 0xfff3a8},
-          {55, 0, 0xfffdf0},
-          {100, 15, 0xffe07a},
-          {10, 100, 0xf4f3d0},
-          {88, 95, 0xffd9a6}}},
-        {"藤",
-         "Wisteria",
-         false,
-         {{0, 5, 0xddd3f5},
-          {55, 0, 0xf8f4ff},
-          {100, 15, 0xb9b4ea},
-          {10, 100, 0xcfe0f7},
-          {88, 95, 0xf0d3ea}}},
-        {"桃",
-         "Peach",
-         false,
-         {{0, 5, 0xffd9c2},
-          {55, 0, 0xfff3ea},
-          {100, 15, 0xffb59e},
-          {10, 100, 0xfde0e4},
-          {88, 95, 0xffe3ad}}},
-        {"ソーダ",
-         "Soda",
-         false,
-         {{0, 5, 0xbfeff0},
-          {55, 0, 0xf4fffd},
-          {100, 15, 0x86d3ea},
-          {10, 100, 0xcbe9fb},
-          {88, 95, 0xd2f5dc}}},
-        {"シャーベット",
-         "Sherbet",
-         false,
-         {{0, 5, 0xffcfe0},
-          {55, 0, 0xfff3c9},
-          {100, 15, 0xbfe6ff},
-          {10, 100, 0xd8f3d6},
-          {88, 95, 0xe3d2fb}}},
-        {"薔薇",
-         "Rose",
-         true,
-         {{0, 5, 0x8e2f4f},
-          {55, 0, 0xc9607d},
-          {100, 15, 0xe0a08f},
-          {10, 100, 0x2a0f1f},
-          {88, 95, 0x571c38}}},
-        {"オーロラ",
-         "Aurora",
-         true,
-         {{0, 5, 0x123a4a},
-          {55, 0, 0x2fa58a},
-          {100, 15, 0x8fd6a0},
-          {10, 100, 0x0f1433},
-          {88, 95, 0x5a3a8a}}},
-    };
-    return all;
-}
-
-// Every pixel is a mixture of the colours, weighted by the distance to their points.
-QImage Mesh::draw(QSize size) const {
-    QImage image(size, QImage::Format_RGB32);
-    struct Colour {
-        double x, y, part[3];
-    };
-    QVector<Colour> colours;
-    for (const auto &p : points) {
-        const QColor c(p.colour);
-        // Mixing light instead of colour numbers keeps the transitions clean.
-        colours.append({p.x / 100. * 16 / 9,
-                        p.y / 100.,
-                        {std::pow(c.redF(), 2.2), std::pow(c.greenF(), 2.2), std::pow(c.blueF(), 2.2)}});
-    }
-    QRandomGenerator noise(1);
-    for (int y = 0; y < size.height(); ++y) {
-        auto row = reinterpret_cast<QRgb *>(image.scanLine(y));
-        for (int x = 0; x < size.width(); ++x) {
-            const double u = (x + .5) / size.width() * 16 / 9, v = (y + .5) / size.height();
-            double sum[3]{}, total = 0;
-            for (const auto &c : colours) {
-                const double d = (u - c.x) * (u - c.x) + (v - c.y) * (v - c.y);
-                const double weight = std::exp(-d / .30);
-                total += weight;
-                for (int k = 0; k < 3; ++k)
-                    sum[k] += weight * c.part[k];
-            }
-            // A trace of noise hides the steps between neighbouring colours.
-            const double grain = noise.generateDouble();
-            int out[3];
-            for (int k = 0; k < 3; ++k)
-                out[k] = qBound(0, int(std::pow(sum[k] / total, 1 / 2.2) * 255 + grain), 255);
-            row[x] = qRgb(out[0], out[1], out[2]);
-        }
-    }
-    return image;
-}
+Thumbnail::Thumbnail(Data d) : data(d), renderer(*d) { addFonts(); }
 
 int busiest(const Assets &a, int count) {
     int best = 0;
@@ -402,14 +374,14 @@ static QImage readPicture(const QString &path, const QString &message) {
     return image.convertToFormat(QImage::Format_ARGB32_Premultiplied);
 }
 
-QImage readBackground(const QString &path) {
-    const auto image =
-        readPicture(path,
-                    say("背景の画像を読み込めません。\n", "The background image could not be read.\n"))
-            .scaled(Thumbnail::size, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
-    QImage result(Thumbnail::size, QImage::Format_RGB32);
+QImage readBackground(const QString &path, QSize size) {
+    const auto image = readPicture(path, say("背景の画像を読み込めません。\n",
+                                             "The background image could not be read.\n"))
+                           .scaled(size, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+    QImage result(size, QImage::Format_RGB32);
     result.fill(Qt::white);
-    QPainter(&result).drawImage((W - image.width()) / 2, (H - image.height()) / 2, image);
+    QPainter(&result).drawImage((size.width() - image.width()) / 2, (size.height() - image.height()) / 2,
+                                image);
     return result;
 }
 
@@ -480,55 +452,86 @@ QImage Renderer::slanted(int first, QSize size) {
     return layer.convertToFormat(QImage::Format_ARGB32_Premultiplied);
 }
 
-QImage Thumbnail::draw(const Cover &cover) {
+// Reads and draws again what has changed since the last picture.
+void Thumbnail::prepare(const Cover &cover) {
     const int first =
         cover.first >= 0 && cover.first < data->systems.size() ? cover.first : busiest(*data);
     if (first != notesFirst) {
         notes = renderer.slanted(first, size);
         notesFirst = first;
     }
-    if (cover.mesh != meshIndex || cover.picture != backgroundPath) {
-        if (cover.picture.isEmpty()) {
-            const auto &mesh = meshes()[qBound(0, cover.mesh, int(meshes().size()) - 1)];
-            background = mesh.draw(size);
-            dark = mesh.dark;
-        } else {
-            background = readBackground(cover.picture);
-            dark = qGray(background.scaled(1, 1, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
-                             .pixel(0, 0)) < 128;
-        }
-        meshIndex = cover.mesh;
-        backgroundPath = cover.picture;
-    }
-    if (cover.figure != figurePath) {
+    const bool other = cover.figure != figurePath;
+    if (other) {
         figure = cover.figure.isEmpty() ? QImage() : readFigure(cover.figure);
         figurePath = cover.figure;
+        for (int k = 0; k < 3; ++k)
+            samples[size_t(k)] = figure.isNull() ? QImage() : matching(figure, -1 - k).draw({128, 72});
     }
+    if (!background.isNull() && cover.mesh == meshIndex && cover.picture == backgroundPath &&
+        !(other && cover.mesh < 0))
+        return;
+    if (!cover.picture.isEmpty()) {
+        background = readBackground(cover.picture);
+        const auto whole = background.scaled(1, 1, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        tone = toneOf(background, tintOf(whole.pixelColor(0, 0)).light < .62);
+    } else {
+        const auto mesh =
+            cover.mesh < 0 && !figure.isNull()
+                ? matching(figure, cover.mesh)
+                : meshes().value(cover.mesh < 0 ? Cover{}.mesh : cover.mesh, meshes().first());
+        background = mesh.draw(size);
+        tone = toneOf(background, mesh.dark);
+    }
+    meshIndex = cover.mesh;
+    backgroundPath = cover.picture;
+}
+
+QImage Thumbnail::draw(const Cover &cover) {
+    prepare(cover);
+    const auto texts = placeTexts(cover);
+    found = {texts[0].spot, texts[1].spot, {}};
+    const auto around = aroundTexts(found);
     QImage image = background;
     QPainter painter(&image);
     painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
-    const QColor paper = dark ? Qt::black : Qt::white, ink = dark ? Qt::white : QColor("#241a20");
-    const bool low = !figure.isNull();
-    painter.setOpacity(dark ? .5 : .4);
-    paintNotes(painter, notes, ink, cover.blur / 100., low);
+    painter.setOpacity(tone.dark ? .5 : .4);
+    paintNotes(painter, notes, tone.ink, cover.blur / 100., around);
+    const auto calm = tinted(around, tone.paper);
+    painter.setOpacity(tone.dark ? .5 : .72);
+    painter.drawImage(0, 0, calm);
     painter.setOpacity(1);
-    painter.fillRect(image.rect(), behindText(low, .78, .62, paper));
-    if (low) {
-        const auto layer = figureLayer(figure, cover);
-        painter.setOpacity(.55);
-        painter.drawImage(QPoint(12, 10), shadowOf(layer, "#140c14", 20));
-        painter.setOpacity(1);
+    if (!figure.isNull()) {
+        auto layer = figureLayer(figure, cover.figurePose, found[Figure].area);
+        found[Figure].zoom = cover.figurePose.zoom;
+        fadeBelow(layer, found[Figure].area, cover.fade / 100., cover.fadeHeight / 100.);
+        paintShadow(painter, layer, found[Figure].area, cover, tone);
         painter.drawImage(0, 0, layer);
-        // The text may reach over the character.
-        painter.fillRect(image.rect(), behindText(low, .6, .4, paper));
+        painter.setOpacity(.16); // a text may reach over the character
+        painter.drawImage(0, 0, calm);
+        painter.setOpacity(1);
     }
-    const auto text = textLayer(cover, ink, low);
+    const auto text = textLayer(texts, tone.ink);
     // A tight and a wide glow lift the letters from the notes.
     for (double radius : {26., 9.}) {
-        const auto halo = shadowOf(text, paper, radius);
+        const auto halo = shadowOf(text, tone.paper, radius);
         painter.drawImage(0, 0, halo);
         painter.drawImage(0, 2, halo);
     }
     painter.drawImage(0, 0, text);
     return image;
+}
+
+Snap snapTo(const QList<Guide> &guides, double low, double length, int side, double reach) {
+    Snap best{qRound(low + length * side / 2), side, -1};
+    double nearest = reach;
+    for (int other : {side, (side + 1) % 3, (side + 2) % 3})
+        for (const auto &guide : guides) {
+            const double away = std::abs(low + length * other / 2 - guide.at);
+            // The same distance is no reason to take another side.
+            if ((guide.sides & 1 << other) && away <= (best.line < 0 ? reach : nearest - .01)) {
+                nearest = away;
+                best = {guide.at, other, guide.at};
+            }
+        }
+    return best;
 }

@@ -1,5 +1,4 @@
-#include "score.h"
-#include <QPainter>
+#include "stage.h"
 #include <QImageReader>
 
 QImage readMask(const QString &path) {
@@ -33,8 +32,8 @@ static void wipe(QImage &dest, const QImage &old, const QImage &mask, double t, 
                 dst[x] = src[x];
             else if (a != 256) {
                 auto mix = [a](int l, int r) { return (l * (256 - a) + r * a) >> 8; };
-                dst[x] = qRgb(mix(qRed(src[x]), qRed(dst[x])), mix(qGreen(src[x]), qGreen(dst[x])),
-                              mix(qBlue(src[x]), qBlue(dst[x])));
+                dst[x] = qRgba(mix(qRed(src[x]), qRed(dst[x])), mix(qGreen(src[x]), qGreen(dst[x])),
+                               mix(qBlue(src[x]), qBlue(dst[x])), mix(qAlpha(src[x]), qAlpha(dst[x])));
             }
         }
     }
@@ -109,16 +108,26 @@ static QList<TitleBlock> findTitle(const QImage &ink, const QRectF &area) {
     return blocks;
 }
 
+Renderer::Renderer(const Assets &a) : data(a) {}
+Renderer::~Renderer() = default;
+
 QSvgRenderer *Renderer::page(int n) {
-    if (!cache.contains(n))
-        cache.insert(n, new QSvgRenderer(data.pages[n].svg));
-    return cache.object(n);
+    const auto &all = data.pages[n];
+    const Layer wanted = all.pictures.isEmpty() ? All : shown;
+    const int key = n * 3 + wanted;
+    if (!cache.contains(key))
+        cache.insert(key, new QSvgRenderer(wanted == All     ? all.svg
+                                           : wanted == Notes ? all.notes
+                                                             : all.pictures));
+    return cache.object(key);
 }
 
 // Draws the source rectangle of a page into target. The mask covers maskArea in
 // page coordinates and hides everything that belongs elsewhere.
 void Renderer::region(QPainter &painter, int n, QRectF source, QRectF target, const QImage &hidden,
                       QRectF maskArea) {
+    if (shown == Pictures && data.pages[n].pictures.isEmpty())
+        return;
     auto *svg = page(n);
     svg->setViewBox(source);
     painter.save();
@@ -157,7 +166,9 @@ void Renderer::drawTitle(QPainter &painter, const Plan &p) {
         ink.fill(Qt::white);
         QPainter part(&ink);
         part.setRenderHint(QPainter::Antialiasing);
+        const auto before = std::exchange(shown, All);
         region(part, 0, area, QRectF(ink.rect()), data.titleMask, data.titleArea);
+        shown = before;
         part.end();
         title = findTitle(ink, area);
         titleCut = p.cut;
@@ -168,7 +179,7 @@ void Renderer::drawTitle(QPainter &painter, const Plan &p) {
     double height = 0;
     for (const auto &block : title)
         height = qMax(height, block.box.bottom() - title.first().box.top());
-    const double base = qMin(1792 / area.width(), 952 / height);
+    const double base = qMin(1792 / area.width(), (p.stage - 128) / height);
     // The point of a block that stays in place while its size changes.
     const auto anchor = [&](const TitleBlock &b) {
         const double at = b.align < 0 ? b.box.left() : b.align > 0 ? b.box.right() : b.box.center().x();
@@ -196,12 +207,12 @@ void Renderer::drawTitle(QPainter &painter, const Plan &p) {
         bottom = qMax(bottom, tops[i] + b.box.height() * scales[i]);
         sourceBottom = qMax(sourceBottom, b.box.bottom());
     }
-    const double fit = qMin(1., 1000 / bottom);
+    const double fit = qMin(1., (p.stage - 80) / bottom);
     for (int i = 0; i < title.size(); ++i) {
         const auto &b = title[i];
         const double scale = scales[i] * fit, width = b.box.width() * scale;
         const double x = qBound(64., anchor(b) - width * (b.align + 1) / 2, 1856 - width + .001);
-        const double y = 540 + (tops[i] - bottom / 2) * fit;
+        const double y = p.stage / 2. + (tops[i] - bottom / 2) * fit;
         for (const auto &line : b.lines)
             region(painter, 0, line,
                    QRectF(x + (line.x() - b.box.x()) * scale, y + (line.y() - b.box.y()) * scale,
@@ -220,7 +231,7 @@ void Renderer::drawScene(QPainter &painter, const Plan &p, int idx, int ms) {
         const auto &sys = data.systems[data.runs[s.first + k].system];
         total += sys.bounds.height() * s.scale / sys.space;
     }
-    double y = 540 - total * zoom / 2 + pose.y * 10.8;
+    double y = p.stage / 2. - total * zoom / 2 + pose.y * 10.8;
     const auto &top = data.systems[data.runs[s.first].system];
     for (int k = 0; k < s.count; ++k) {
         const auto &sys = data.systems[data.runs[s.first + k].system];
@@ -235,11 +246,12 @@ void Renderer::drawScene(QPainter &painter, const Plan &p, int idx, int ms) {
     }
 }
 
-QImage Renderer::scene(QSize size, const Plan &p, int idx, int ms) {
-    QImage image(size, QImage::Format_ARGB32);
-    image.fill(Qt::white);
+QImage Renderer::part(Layer wanted, QSize size, const Plan &p, int idx, int ms) {
+    QImage image(size, wanted == Pictures ? QImage::Format_ARGB32_Premultiplied : QImage::Format_ARGB32);
+    image.fill(wanted == Pictures ? Qt::transparent : Qt::white);
     if (idx == Change::Blank)
         return image;
+    shown = wanted;
     QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.scale(size.width() / 1920., size.height() / 1080.);
@@ -247,12 +259,28 @@ QImage Renderer::scene(QSize size, const Plan &p, int idx, int ms) {
         drawTitle(painter, p);
     else
         drawScene(painter, p, idx, ms);
+    shown = All;
     return image;
+}
+
+Sheet Renderer::scene(QSize size, const Plan &p, int idx, int ms) {
+    bool pictures = idx == Change::Title && !data.pages[0].pictures.isEmpty();
+    for (int k = 0; idx >= 0 && k < p.scenes[idx].count; ++k)
+        pictures |=
+            !data.pages[data.systems[data.runs[p.scenes[idx].first + k].system].page].pictures.isEmpty();
+    if (p.edit.plain() || !pictures)
+        return {part(All, size, p, idx, ms), {}};
+    return {part(Notes, size, p, idx, ms), part(Pictures, size, p, idx, ms)};
 }
 
 void Renderer::blend(QImage &image, const QImage &previous, const Edit &edit, double progress) {
     if (edit.maskPath.isEmpty()) {
         QPainter painter(&image);
+        if (image.format() == QImage::Format_ARGB32_Premultiplied) { // the parts add up
+            painter.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+            painter.fillRect(image.rect(), QColor(0, 0, 0, qRound(progress * 255)));
+            painter.setCompositionMode(QPainter::CompositionMode_Plus);
+        }
         painter.setOpacity(1. - progress);
         painter.drawImage(0, 0, previous);
         return;
@@ -265,20 +293,70 @@ void Renderer::blend(QImage &image, const QImage &previous, const Edit &edit, do
     wipe(image, previous, mask, progress, edit.reverse);
 }
 
+bool Renderer::drawSheet(QSize size, const Plan &plan, int ms) {
+    const auto change = plan.change(ms);
+    const std::array moment{size.width(), plan.index(ms), change ? ms : -1};
+    const auto pose = poseAt(plan, ms);
+    if (moment == sheetMoment && pose == sheetPose && plan.edit == sheetEdit)
+        return false;
+    sheetMoment = {}; // in case the transition cannot be drawn
+    if (!change) {
+        sheet = scene(size, plan, moment[1], ms);
+    } else {
+        if (outgoingStart != change.start || outgoing.notes.size() != size ||
+            !(outgoingEdit == plan.edit)) {
+            outgoing = scene(size, plan, change.from, qMax(0, change.start - 1));
+            outgoingStart = change.start;
+            outgoingEdit = plan.edit;
+        }
+        auto next = scene(size, plan, change.to, ms);
+        // The very last frame has to be blank, not almost blank.
+        const bool closing = change.to == Change::Blank;
+        const int length = closing ? qMax(1, change.length - 1000 / plan.edit.fps) : change.length;
+        const double progress = qMin(1., double(ms - change.start) / length);
+        blend(next.notes, outgoing.notes, plan.edit, progress);
+        if (!next.pictures.isNull() || !outgoing.pictures.isNull()) {
+            for (auto image : {&next.pictures, &outgoing.pictures})
+                if (image->isNull())
+                    *image = part(Pictures, size, plan, Change::Blank, ms);
+            blend(next.pictures, outgoing.pictures, plan.edit, progress);
+        }
+        sheet = next;
+    }
+    sheetMoment = moment;
+    sheetPose = pose;
+    sheetEdit = plan.edit;
+    return true;
+}
+
+bool Renderer::prepareGround(QSize size, const Edit &edit) {
+    const bool same = bare && bare->image.size() == size && groundEdit.backdrop == edit.backdrop;
+    const auto &notes = edit.piano.midi.isEmpty() ? data.notes : data.midis[edit.piano.midi];
+    if (same && groundEdit.piano == edit.piano && played.isSharedWith(notes))
+        return false;
+    if (!same)
+        bare = std::make_unique<Ground>(groundOf(edit.backdrop, size));
+    ground = std::make_unique<Ground>(*bare);
+    keyboard.reset();
+    if (edit.piano.on)
+        keyboard = std::make_unique<Keyboard>(edit.piano, notes, *ground);
+    played = notes;
+    groundEdit = edit;
+    return true;
+}
+
 QImage Renderer::frame(const Plan &plan, int ms, int width) {
     const QSize size(width, width * 9 / 16);
-    const auto change = plan.change(ms);
-    if (!change)
-        return scene(size, plan, plan.index(ms), ms);
-    if (outgoingStart != change.start || outgoing.size() != size || !(outgoingEdit == plan.edit)) {
-        outgoing = scene(size, plan, change.from, qMax(0, change.start - 1));
-        outgoingStart = change.start;
-        outgoingEdit = plan.edit;
+    const bool turned = drawSheet(size, plan, ms);
+    if (plan.edit.plain())
+        return sheet.notes;
+    if (prepareGround(size, plan.edit) || turned || stage.isNull()) {
+        stage = ground->image;
+        print(stage, sheet, ground->tone, 0, size.height());
     }
-    auto image = scene(size, plan, change.to, ms);
-    // The very last frame has to be blank, not almost blank.
-    const bool closing = change.to == Change::Blank;
-    const int length = closing ? qMax(1, change.length - 1000 / plan.edit.fps) : change.length;
-    blend(image, outgoing, plan.edit, qMin(1., double(ms - change.start) / length));
+    if (!keyboard)
+        return stage;
+    auto image = stage;
+    keyboard->paint(image, *ground, sheet, ms, ms - plan.intro);
     return image;
 }

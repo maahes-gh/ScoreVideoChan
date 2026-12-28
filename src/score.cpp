@@ -157,9 +157,10 @@ static QVector<QRectF> readPositions(Assets &a, const QString &file, int pages, 
 }
 
 // In document order, so that the parts of one spanner stay neighbours.
-static QList<QDomElement> drawnElements(const QDomDocument &doc) {
+static QList<QDomElement> drawnElements(const QDomDocument &doc,
+                                        const QSet<QString> &tags = {"path", "text", "polyline", "image",
+                                                                     "use"}) {
     QList<QDomElement> nodes;
-    static const QSet<QString> tags{"path", "text", "polyline", "image", "use"};
     for (QDomNode node = doc.documentElement(); !node.isNull();) {
         if (node.isElement() && tags.contains(node.nodeName()))
             nodes.append(node.toElement());
@@ -229,6 +230,13 @@ static QList<QLineF> joinSpanners(const QList<Named> &named, double unit) {
     return links;
 }
 
+static QByteArray without(const QDomDocument &doc, const QSet<QString> &tags) {
+    auto copy = doc.cloneNode().toDocument();
+    for (auto &element : drawnElements(copy, tags))
+        element.parentNode().removeChild(element);
+    return copy.toByteArray(-1);
+}
+
 static void readPage(Assets &a, int p, QDomDocument &doc, const QVector<QRectF> &staves) {
     const auto nodes = drawnElements(doc);
     QList<Named> named;
@@ -259,7 +267,12 @@ static void readPage(Assets &a, int p, QDomDocument &doc, const QVector<QRectF> 
     QRectF page = renderer.viewBoxF();
     if (!renderer.isValid() || !page.isValid() || renderer.animated())
         throw badScore("SVG drawing");
-    a.pages.append(Page{svg, page});
+    a.pages.append(Page{svg, page, {}, {}});
+    if (!drawnElements(doc, {"image"}).isEmpty()) {
+        a.pages.last().notes = without(doc, {"image"});
+        a.pages.last().pictures = without(
+            doc, {"path", "text", "polyline", "use", "polygon", "line", "rect", "circle", "ellipse"});
+    }
     double upper = page.bottom(), lower = page.top();
     for (int i = 0; i < staves.size(); ++i) {
         if (a.systems[i].page != p)
@@ -367,7 +380,7 @@ Change Plan::change(int ms) const {
         return {};
     const int i = index(ms), last = int(scenes.size()) - 1;
     const int start = i < 0 ? 0 : sceneStart(i), end = i < 0 ? sceneStart(0) : sceneEnd(i);
-    const bool opens = i > 0 || edit.fadeIn, closes = i == last && edit.fadeOut;
+    const bool opens = start > 0 || edit.fadeIn, closes = i == last && edit.fadeOut;
     // A short last screen shares its time between both transitions.
     const int length = qMin(edit.fade, (end - start) / (opens && closes ? 2 : 1));
     if (opens && ms < start + length)
@@ -398,6 +411,10 @@ int Plan::soundAt(int ms) const {
 
 int Plan::videoAt(int ms) const { return intro + ms - (edit.audioPath.isEmpty() ? 0 : edit.audioStart); }
 
+// The least space between the lines of a staff, in a picture with 1080 rows, for
+// two systems above a piano.
+constexpr double smallest = 8;
+
 Plan arrange(const Assets &a, const Edit &e) {
     Plan p;
     p.edit = e;
@@ -409,7 +426,10 @@ Plan arrange(const Assets &a, const Edit &e) {
     p.duration = p.intro + a.duration;
     if (!e.audioPath.isEmpty())
         p.duration = p.intro + qMax(a.duration, e.audioEnd - e.audioStart);
-    const double w = 1920 - 2 * e.margin, h = 1080 - 2 * e.margin;
+    if (e.piano.on)
+        p.stage -= e.piano.rows();
+    const double w = 1920 - 2 * e.margin, h = p.stage - 2 * e.margin;
+    const double whole = 1080 - 2 * e.margin; // without a piano
     QList<double> sizes;
     for (auto &s : a.systems)
         sizes.append(w * s.space / s.bounds.width());
@@ -430,6 +450,7 @@ Plan arrange(const Assets &a, const Edit &e) {
         int used = 1;
         double unit = std::min({base, w * s.space / s.bounds.width(), h * s.space / s.bounds.height()});
         double height = s.bounds.height() / s.space;
+        const double wide = std::min(base, w * s.space / s.bounds.width());
         const int limit = count == 0 ? 2 : qBound(1, count, 4);
         while (used < limit && i + used < a.runs.size()) {
             if (a.runs[i + used].system != first + used || e.groups.contains(i + used))
@@ -443,8 +464,14 @@ Plan arrange(const Assets &a, const Edit &e) {
             height += next.bounds.height() / next.space;
             double size =
                 std::min({unit, w * next.space / next.bounds.width(), (h - 48 * used) / height});
-            if (!count && size < qMax(base * .9, 12.))
-                break;
+            // The piano takes room, but the same systems stay together above it
+            // for as long as they can be read.
+            if (!count) {
+                const double usual =
+                    std::min({wide, w * next.space / next.bounds.width(), (whole - 48 * used) / height});
+                if (usual < qMax(base * .9, 12.) || size < smallest)
+                    break;
+            }
             ++used;
             unit = size;
         }

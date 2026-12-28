@@ -1,5 +1,7 @@
 #pragma once
 #include "picker.h"
+#include "templatebar.h"
+#include "updates.h"
 #include <QAudioOutput>
 #include <QMediaPlayer>
 #include <QSystemTrayIcon>
@@ -39,22 +41,29 @@ class Editor : public QWidget {
     void buildHeader(QVBoxLayout *);
     void buildPlayback(QVBoxLayout *);
     void buildPanel();
+    void buildTemplates();
     void buildArrangement();
+    void buildScreen();
     void buildPlacement();
+    void buildBackdrop();
+    void buildPiano();
     void buildTransition();
     void buildTitle();
     void buildAudio();
     void connectTimeline();
     QPushButton *addButton(QBoxLayout *, const QString &, std::function<void()>, const QString &tip = {});
     QPushButton *addIcon(QBoxLayout *, const QString &shape, const QString &tip, std::function<void()>);
+    QHBoxLayout *addIconGroup(QBoxLayout *);
     void setShape(QPushButton *, const QString &shape);
     QHBoxLayout *addRow();
-    void addHeading(const QString &);
-    QSpinBox *addSpin(const QString &, int low, int high, int step, const QString &unit,
-                      std::function<void(int)>);
-    QSpinBox *addField(const QString &, int low, int high, int step, const QString &unit, int Edit::*);
-    QDoubleSpinBox *addSeconds(const QString &, double low, const QString &tip, int Edit::*);
+    Section *addSection(const QString &title, const QString &key); // what follows goes there
+    void addSetting(const QString &label, QWidget *input, const Usual &);
+    SpinBox *addSpin(const QString &, Range, int step, const QString &unit, std::function<void(int)>);
+    template <class T> using Place = std::function<T &(Edit &)>; // where a setting is kept
+    SpinBox *addField(const QString &, Range, int step, const QString &unit, const Place<int> &);
+    // The first item is the usual one.
     QComboBox *addChoice(const QString &, const QStringList &, std::function<void(int)>);
+    void addSwitch(QCheckBox *, const Place<bool> &);
     void applyTheme();
 
     // Settings, files and background work
@@ -65,6 +74,11 @@ class Editor : public QWidget {
     bool setLanguage(const QString &code);
     Editor *rebuild();
     void openWaiting();
+    // The program itself
+    void about();
+    void startUpdates();
+    void follow(std::shared_ptr<Updates>);
+    void showUpdate();
     void chooseScore();
     void warn(const QString &);
     bool ask(const QString &title, const QString &question, const QString &yes);
@@ -84,6 +98,8 @@ class Editor : public QWidget {
     void makeThumbnail();
     QString saveThumbnail(const QImage &, const Cover &);
     void replaceAudio(const QString &file, bool reuse);
+    void useMidi(const QString &file);
+    void applyTemplate(Edit next, const Templates::Look &);
     bool missingFfmpeg(const QString &purpose, std::function<void()> retry);
     QWidget *front();
     QWidget *ffmpegRow(QLineEdit *path);
@@ -112,10 +128,15 @@ class Editor : public QWidget {
     void remember();
     void history(bool back);
     void changePose(Pose, bool record = true);
+    Pose shownPose() const { return {zoom->value(), dx->value(), dy->value()}; }
+    Pose usualPose() const; // for what is chosen in the list "適用先"
     void splitScene();
     void joinScenes();
     void chooseTransition(const QString &key);
-    void forgetMask(const QString &file);
+    void chooseBackdrop(const QString &key);
+    void forgetImages();
+    Edit unedited() const; // as if the score had just been opened, but with the thumbnail
+    void reset();
     void tryTransition();
     void moveBoundary(Timeline::Handle, int scene, int delta, bool free);
     int sceneFirst() const;
@@ -124,6 +145,8 @@ class Editor : public QWidget {
     void refresh();
     void refreshSound();
     void refreshTransition();
+    void refreshBackdrop();
+    void refreshPiano();
     void updatePlay();
     void updateVolume();
     void timeUpdate();
@@ -132,10 +155,12 @@ class Editor : public QWidget {
     Data data;
     Edit edit, saved;
     QList<Edit> undo, redo;
-    QString waiting; // opened after the first settings
-    QString project; // path of the .svchan file, empty until saved
-    QString video;   // last exported file, offered again next time
-    QString picture; // last saved thumbnail
+    std::shared_ptr<Updates> updates;   // goes on when another window takes over
+    std::function<void()> aboutChanged; // while the window about the program is open
+    QString waiting;                    // opened after the first settings
+    QString project;                    // path of the .svchan file, empty until saved
+    QString video;                      // last exported file, offered again next time
+    QString picture;                    // last saved thumbnail
     QSystemTrayIcon *tray = nullptr;
     Plan plan;
     int pos = 0;
@@ -160,21 +185,30 @@ class Editor : public QWidget {
     Timeline *timeline = new Timeline;
     QScrollArea *scroll = new QScrollArea;
     QWidget *panel = new QWidget; // inside scroll
-    QFormLayout *form = nullptr;
-    QLabel *wordmark = new QLabel, *name = new QLabel, *stamp = new QLabel, *section = new QLabel;
+    QFormLayout *form = nullptr;  // of the section that is being built
+    QList<FieldLabel *> labels;
+    Section *here = nullptr;
+    QLabel *wordmark = new QLabel, *name = new QLabel, *stamp = new QLabel;
     QLabel *soundStatus = new QLabel, *audioName = new QLabel, *audioNote = new QLabel;
-    Picker *transitions;
-    QPushButton *saveButton, *thumbnailButton, *exportButton, *play, *mute, *undoButton, *redoButton,
-        *zoomIn, *zoomOut;
+    Picker *transitions, *backdrops;
+    TemplateBar *templates;
+    QPushButton *saveButton, *thumbnailButton, *exportButton, *updateButton, *play, *mute, *undoButton,
+        *redoButton, *zoomIn, *zoomOut;
     VolumeSlider *volume = new VolumeSlider;
-    QPushButton *autoButton, *audioAlign, *audioReset, *removeKey;
+    QPushButton *splitButton, *joinButton, *autoButton, *audioAlign, *audioReset, *removeKey;
     QHash<QPushButton *, QString> shapes; // of the buttons with an icon
-    QSpinBox *intro, *boundary, *titleZoom, *margin, *offset, *zoom, *dx, *dy, *motion, *fade;
-    QDoubleSpinBox *audioStart, *audioEnd;
-    QComboBox *count, *mode, *fps;
+    SpinBox *intro, *boundary, *titleZoom, *margin, *offset, *zoom, *dx, *dy, *motion, *fade;
+    SecondsBox *audioStart = new SecondsBox;
+    QComboBox *count, *mode, *fps, *noteColour, *lightColour;
+    SpinBox *blur, *strength;
+    QCheckBox *pianoBox = new CheckBox(say("鍵盤を表示する", "Show a keyboard"));
+    QFormLayout *pianoForm = nullptr;
+    QLabel *midiName = new QLabel;
+    QPushButton *midiReset;
+    SpinBox *shift, *tall, *barLight, *beam, *sparks, *smoke;
     QCheckBox *markBox =
-        new QCheckBox(say("リハーサルマークを1段目に置く", "Rehearsal marks start a screen"));
-    QCheckBox *reverseBox = new QCheckBox(say("反転", "Invert"));
-    QCheckBox *fadeInBox = new QCheckBox(say("最初にも使う", "At the start")),
-              *fadeOutBox = new QCheckBox(say("最後にも使う", "At the end"));
+        new CheckBox(recommended(say("リハーサルマークを1段目に置く", "Rehearsal marks start a screen")));
+    QCheckBox *reverseBox = new CheckBox(say("反転", "Invert"));
+    QCheckBox *fadeInBox = new CheckBox(recommended(say("動画の最初にも使う", "Also at the very start"))),
+              *fadeOutBox = new CheckBox(recommended(say("動画の最後にも使う", "Also at the very end")));
 };

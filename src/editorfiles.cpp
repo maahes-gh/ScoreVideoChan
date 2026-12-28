@@ -11,10 +11,10 @@ void Editor::startup(const QString &file) {
     settings.setValue("firstRunDone", true);
     settings.sync();
     waiting = file;
-    if (first)
-        setup();
-    else
-        openWaiting();
+    if (first) // the newest version was just installed
+        return setup();
+    openWaiting();
+    startUpdates();
 }
 
 void Editor::openWaiting() { open(std::exchange(waiting, {})); }
@@ -36,6 +36,7 @@ void chooseLanguage(const QSettings &settings) {
 Editor *Editor::rebuild() {
     auto next = new Editor;
     next->waiting = waiting;
+    next->follow(updates);
     next->setAttribute(Qt::WA_DeleteOnClose);
     next->setGeometry(geometry());
     if (data) {
@@ -55,15 +56,22 @@ Editor *Editor::rebuild() {
     return next;
 }
 
+// Where the programs are found without a choice.
+static QString usualEngine() {
+    return QDir::fromNativeSeparators(qEnvironmentVariable("ProgramFiles")) +
+           "/MuseScore 4/bin/MuseScore4.exe";
+}
+
+static QString usualFfmpeg() { return QStandardPaths::findExecutable("ffmpeg"); }
+
 Tools Editor::tools(bool chan) const {
     auto engine = settings.value(chan ? "musechan" : "musescore").toString();
     if (engine.isEmpty())
-        engine = QDir::fromNativeSeparators(qEnvironmentVariable("ProgramFiles")) +
-                 "/MuseScore 4/bin/MuseScore4.exe";
+        engine = usualEngine();
     const int sound = qBound(0, settings.value("sound", 0).toInt(), 2);
     auto ffmpeg = settings.value("ffmpeg").toString();
     if (!QFileInfo(ffmpeg).isFile())
-        ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        ffmpeg = usualFfmpeg();
     return {engine, ffmpeg, static_cast<Tools::Sound>(sound),
             settings.value("basicScores").toStringList()};
 }
@@ -137,12 +145,16 @@ void Editor::fetchFfmpeg(std::function<void()> done) {
 }
 
 // A line for the path of a program, with a button that looks for it.
-static QLineEdit *addProgram(QVBoxLayout *layout, const QString &title, const QString &path) {
+static QLineEdit *addProgram(QVBoxLayout *layout, const QString &title, const QString &path,
+                             const QString &usual) {
     layout->addWidget(new QLabel(title));
     auto row = new QHBoxLayout;
     layout->addLayout(row);
     auto input = new QLineEdit(path);
     row->addWidget(input);
+    offerUsual(input, {[usual] { return QFileInfo(usual).fileName(); },
+                       [=] { return usual.isEmpty() || input->text() == usual; },
+                       [=] { input->setText(usual); }});
     auto button = new QPushButton(say("選ぶ", "Browse"));
     button->setAutoDefault(false);
     row->addWidget(button);
@@ -212,10 +224,16 @@ void Editor::setup(Preferences shown) {
     auto choices = new QFormLayout;
     layout->addLayout(choices);
     auto theme = new ComboBox;
-    theme->addItems({say("ライトモード", "Light"), say("ダークモード", "Dark")});
+    theme->addItems({say("ライトモード", "Light"), recommended(say("ダークモード", "Dark"))});
     theme->setCurrentIndex(dark ? 1 : 0);
     connect(theme, &QComboBox::currentIndexChanged, &dialog, [this](int n) { setDark(n == 1); });
     choices->addRow(say("外観", "Appearance"), theme);
+    const auto offer = [](QComboBox *box, int usual) {
+        offerUsual(box,
+                   {[=] { return box->itemText(usual).remove(recommended({})); },
+                    [=] { return box->currentIndex() == usual; }, [=] { box->setCurrentIndex(usual); }});
+    };
+    offer(theme, 1);
     auto language = new ComboBox;
     language->addItem(say("自動 (Windowsの表示言語)", "Automatic (Windows language)"), "");
     language->addItem("日本語", "ja");
@@ -226,6 +244,7 @@ void Editor::setup(Preferences shown) {
             dialog.done(reopen);
     });
     choices->addRow("言語 / Language", language);
+    offer(language, 0);
     auto sound = new ComboBox;
     sound->addItems(
         {say("自動 (失敗したら標準音源で作り直す)", "Automatic (standard sounds if it fails)"),
@@ -233,6 +252,7 @@ void Editor::setup(Preferences shown) {
          say("標準音源 (MuseScore Basic)", "Standard sounds (MuseScore Basic)")});
     sound->setCurrentIndex(shown.sound);
     choices->addRow(say("楽譜の音声を作る音源", "Sounds for the score"), sound);
+    offer(sound, 0);
     auto heading = new QLabel(say("使用するソフト", "Programs"));
     heading->setObjectName("heading");
     layout->addSpacing(8);
@@ -245,20 +265,16 @@ void Editor::setup(Preferences shown) {
     auto regular = addProgram(
         layout,
         say("MuseScore StudioかMuseChan (.mscz、.mscx)", "MuseScore Studio or MuseChan (.mscz, .mscx)"),
-        shown.regular);
-    auto fork = addProgram(layout, "MuseChan  (.msczchan)", shown.fork);
-    auto ffmpeg = addProgram(layout, "FFmpeg  (ffmpeg.exe)", shown.ffmpeg);
+        shown.regular, usualEngine());
+    auto fork = addProgram(layout, "MuseChan  (.msczchan)", shown.fork, {});
+    auto ffmpeg = addProgram(layout, "FFmpeg  (ffmpeg.exe)", shown.ffmpeg, usualFfmpeg());
     layout->addWidget(ffmpegRow(ffmpeg));
-    auto buttons = new QHBoxLayout;
     layout->addStretch();
-    layout->addLayout(buttons);
-    buttons->addStretch();
-    auto cancel = new QPushButton(say("キャンセル", "Cancel")), ok = new QPushButton(say("保存", "Save"));
-    cancel->setAutoDefault(false);
-    setPrimary(ok);
-    buttons->addWidget(cancel);
-    buttons->addWidget(ok);
-    connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+    auto ok = addCancelAndSave(dialog, layout);
+    auto info = new QPushButton(say("このソフトについて", "About this program"));
+    info->setAutoDefault(false);
+    static_cast<QHBoxLayout *>(layout->itemAt(layout->count() - 1)->layout())->insertWidget(0, info);
+    connect(info, &QPushButton::clicked, &dialog, [this] { about(); });
     connect(ok, &QPushButton::clicked, &dialog, [&] {
         for (auto box : {regular, fork, ffmpeg})
             if (!box->text().isEmpty() && !QFileInfo(box->text()).isAbsolute()) {
@@ -494,20 +510,32 @@ bool Editor::locateFiles(Project &opened) {
     if (!locate(opened.source, say("移動した楽譜を選ぶ", "Find the moved score"),
                 say("楽譜 (*.mscz *.msczchan *.mscx)", "Scores (*.mscz *.msczchan *.mscx)")))
         return false;
-    const auto mask = e.maskPath;
-    if (!mask.isEmpty() &&
-        locate(e.maskPath, say("移動したトランジション画像を選ぶ", "Find the moved transition image"),
-               imageFilter())) {
+    const auto find = [this](Gallery::Kind kind, QString &file, const QString &title, auto read,
+                             const QString &otherwise) {
+        const auto before = file;
+        if (before.isEmpty() || !locate(file, title, imageFilter()))
+            return;
         try {
-            if (e.maskPath != mask) // other projects find it by its name from now on
-                e.maskPath = Gallery::add(Gallery::Transitions, e.maskPath);
-            readMask(e.maskPath);
+            if (file != before) // other projects find it by its name from now on
+                file = Gallery::add(kind, file);
+            read(file);
         } catch (const QString &error) {
-            warn(error +
-                 say("\nトランジションをフェードに戻します。", "\nThe transition goes back to a fade."));
-            e.maskPath.clear();
+            warn(error + otherwise);
+            file.clear();
         }
-    }
+    };
+    find(Gallery::Transitions, e.maskPath,
+         say("移動したトランジション画像を選ぶ", "Find the moved transition image"), readMask,
+         say("\nトランジションをフェードに戻します。", "\nThe transition goes back to a fade."));
+    find(
+        Gallery::Backgrounds, e.backdrop.picture,
+        say("移動した背景画像を選ぶ", "Find the moved background image"),
+        [](const QString &file) { readBackground(file); },
+        say("\n背景を白い紙に戻します。", "\nThe background goes back to white paper."));
+    if (!e.piano.midi.isEmpty() &&
+        !locate(e.piano.midi, say("移動したMIDIを選ぶ", "Find the moved MIDI file"),
+                typeFilter(say("MIDIファイル", "MIDI files"), midiTypes)))
+        e.piano.shift = 0;
     if (!e.audioPath.isEmpty() &&
         !locate(e.audioPath, say("移動した音声を選ぶ", "Find the moved audio"), audioFilter()))
         e.audioStart = e.audioEnd = 0;
@@ -515,6 +543,30 @@ bool Editor::locateFiles(Project &opened) {
         if (!allowed(*file))
             file->clear();
     return true;
+}
+
+// The images of a template may have been deleted, moved or damaged since. Returns
+// their names. Those that were used before are not the fault of the template.
+static QString dropMissing(Edit &e, const Edit &before = {}) {
+    QStringList missing;
+    const auto check = [&](QString &file, const QString &old, auto read) {
+        if (file.isEmpty() || file == old)
+            return;
+        try {
+            read(file);
+        } catch (const QString &) {
+            missing.append(QFileInfo(std::exchange(file, {})).fileName());
+        }
+    };
+    const auto exists = [](const QString &file) {
+        if (!QFileInfo::exists(file))
+            throw file;
+    };
+    check(e.maskPath, before.maskPath, readMask);
+    check(e.backdrop.picture, before.backdrop.picture, exists);
+    check(e.cover.figure, before.cover.figure, exists);
+    check(e.cover.picture, before.cover.picture, exists);
+    return missing.join('\n');
 }
 
 void Editor::open(QString file) {
@@ -559,10 +611,17 @@ void Editor::open(QString file) {
                         "Choose the MuseScore Studio or MuseChan program in Settings."));
         return;
     }
-    auto audioError = std::make_shared<QString>();
+    auto audioError = std::make_shared<QString>(), midiError = std::make_shared<QString>();
     task(
         [=](Progress &job) {
             auto result = importFile(file, apps, job);
+            if (const auto &midi = opened.edit.piano.midi; !midi.isEmpty()) {
+                try {
+                    result->midis[midi] = readMidi(midi);
+                } catch (const QString &error) {
+                    *midiError = error;
+                }
+            }
             const auto &sound = opened.edit.audioPath;
             if (!sound.isEmpty()) {
                 try {
@@ -589,14 +648,25 @@ void Editor::open(QString file) {
                     remembered.prepend(result->hash);
                 settings.setValue("basicScores", remembered.mid(0, 64));
             }
-            auto e = opened.edit;
+            auto e = isProject ? opened.edit : Templates::fresh();
+            if (!isProject)
+                dropMissing(e);
             if (!audioError->isEmpty()) {
                 e.audioPath.clear();
                 e.audioStart = e.audioEnd = 0;
             }
+            if (!midiError->isEmpty()) {
+                e.piano.midi.clear();
+                e.piano.shift = 0;
+            }
             showData(result, e, path);
-            relinked = moved || !audioError->isEmpty();
+            relinked = moved || !audioError->isEmpty() || !midiError->isEmpty();
             refresh();
+            if (!midiError->isEmpty())
+                warn(say("選んだMIDIを使えないため、楽譜から作ったMIDIに戻しました。\n",
+                         "The chosen MIDI file cannot be used. The one made from the score is used "
+                         "instead.\n") +
+                     *midiError);
             if (!audioError->isEmpty())
                 warn(say("差し替えた音声を使えないため、楽譜から作った音声に戻しました。\n",
                          "The replacement audio cannot be used. The audio made from the score is used "
@@ -620,6 +690,7 @@ void Editor::showData(Data result, const Edit &e, const QString &path) {
     redo.clear();
     pos = 0;
     plan = arrange(*data, edit);
+    timeline->letGo();
     timeline->plan = &plan;
     timeline->fit();
     refresh();
@@ -675,14 +746,7 @@ void Editor::makeThumbnail() {
     auto cover = dialog.cover();
     if (!cover.named) // the texts still come from the score
         cover.title = edit.cover.title, cover.subtitle = edit.cover.subtitle;
-    // A background may have been deleted. No step back may lead to it.
-    const auto forget = [](Edit &e) {
-        if (!QFileInfo::exists(e.cover.picture))
-            e.cover.picture.clear();
-    };
-    std::ranges::for_each(undo, forget);
-    std::ranges::for_each(redo, forget);
-    forget(edit);
+    forgetImages();
     change([&](Edit &e) { e.cover = cover; });
 }
 
@@ -709,6 +773,55 @@ QString Editor::saveThumbnail(const QImage &image, const Cover &cover) {
     return say("保存しました。\n", "Saved.\n") + QFileInfo(file).fileName();
 }
 
+// A thumbnail goes with the video, unless someone has worked on it.
+void Editor::applyTemplate(Edit next, const Templates::Look &look) {
+    QString told;
+    if (const auto partner = Templates::partner(look)) {
+        const auto both = Templates::apply(Templates::Thumbnails, next, *partner);
+        const bool free = Templates::plain(edit);
+        if (!(both.cover == next.cover))
+            told = free ? say("サムネイルも「%1」にしました。", "The thumbnail now has “%1” as well.")
+                              .arg(partner->name)
+                        : say("サムネイルは手で調整してあるので、変えていません。",
+                              "The thumbnail was adjusted by hand, so it stays as it is.");
+        if (free)
+            next = both;
+    }
+    const auto missing = dropMissing(next, edit);
+    apply(next);
+    templates->tell(told);
+    if (!missing.isEmpty())
+        warn(say("「%1」の画像を読み込めないため、その画像を使わずに適用しました。\n",
+                 "An image of “%1” could not be read, so it was applied without it.\n")
+                 .arg(look.name) +
+             missing);
+}
+
+void Editor::useMidi(const QString &path) {
+    if (!data || busy || path.isEmpty())
+        return;
+    const auto file = QFileInfo(path).absoluteFilePath();
+    settings.setValue("midiFolder", QFileInfo(file).absolutePath());
+    QList<Note> notes;
+    try {
+        notes = readMidi(file);
+        if (notes.isEmpty())
+            throw say("このMIDIには、鍵盤で鳴らせる音がありません。\n",
+                      "This MIDI file has no notes for the keyboard.\n") +
+                file;
+    } catch (const QString &error) {
+        warn(error);
+        return;
+    }
+    previewPool.waitForDone(); // it may be reading them
+    data->midis[file] = notes;
+    change([&](Edit &e) {
+        e.piano.on = true;
+        e.piano.midi = file;
+        e.piano.shift = matchNotes(data->notes, notes);
+    });
+}
+
 void Editor::replaceAudio(const QString &path, bool reuse) {
     if (!data || busy || path.isEmpty())
         return;
@@ -731,8 +844,8 @@ void Editor::replaceAudio(const QString &path, bool reuse) {
         [=, this](Data) {
             data->sounds[file] = *decoded;
             audioNote->setText(
-                match->matched ? say("音量の変化から、開始位置と終了位置を合わせました。",
-                                     "Start and end were aligned by loudness.")
+                match->matched ? say("音量の変化から、開始位置を合わせました。",
+                                     "The start was aligned by loudness.")
                                : say("自動では合わせられませんでした。「開始位置」を調整してください。",
                                      "Automatic alignment did not work. Please adjust Start."));
             change([&](Edit &e) {

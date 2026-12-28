@@ -19,23 +19,17 @@ Picker::Picker(Gallery::Kind k, const QList<Swatch> &before) : kind(k), fixed(be
     auto layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(8);
-    if (kind == Gallery::Transitions) {
-        list = new ComboBox;
-        list->setIconSize(QSize(48, 27));
-        list->setMaxVisibleItems(12);
-        list->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-        list->setAccessibleName(say("トランジション", "Transition"));
-        connect(list, &QComboBox::activated, this, [this] {
-            const auto key = list->currentData().toString();
-            select(key);
-            picked(key);
-        });
-        layout->addWidget(list);
-    } else {
-        grid = new QGridLayout;
-        grid->setSpacing(6);
-        layout->addLayout(grid);
-    }
+    const bool moves = kind == Gallery::Transitions;
+    list->setIconSize(moves ? QSize(48, 27) : QSize(56, 32));
+    list->setMaxVisibleItems(14);
+    list->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    list->setAccessibleName(moves ? say("トランジション", "Transition") : say("背景", "Background"));
+    connect(list, &QComboBox::activated, this, [this] {
+        const auto key = list->currentData().toString();
+        select(key);
+        picked(key);
+    });
+    layout->addWidget(list);
     layout->addLayout(row);
     row->setSpacing(6);
     auto addButton = new QPushButton(say("追加", "Add"));
@@ -59,32 +53,28 @@ void Picker::fill() {
     filled = true;
     auto all = fixed;
     for (const auto &file : files)
-        all.append({file, Gallery::name(file), smallPicture(kind, file)});
-    if (list) {
-        list->clear();
-        for (const auto &[key, name, picture] : all)
-            list->addItem(QPixmap::fromImage(picture), name, key);
-        return;
-    }
-    qDeleteAll(buttons);
-    buttons.clear();
+        all.append(
+            {file, Gallery::name(file), smallPicture(kind, file), Gallery::added(file) ? 100 : 50});
+    list->clear();
     for (int i = 0; i < all.size(); ++i) {
-        const auto &[key, name, picture] = all[i];
-        auto button = new QToolButton;
-        button->setObjectName("swatch");
-        button->setCheckable(true);
-        button->setIconSize(QSize(64, 36));
-        button->setIcon(QPixmap::fromImage(picture));
-        button->setToolTip(name);
-        button->setAccessibleName(name);
-        button->setFocusPolicy(Qt::TabFocus);
-        connect(button, &QToolButton::clicked, this, [this, key = key] {
-            select(key);
-            picked(key);
-        });
-        grid->addWidget(button, i / 4, i % 4);
-        buttons[key] = button;
+        const auto &[key, name, picture, group] = all[i];
+        if (i && group != all[i - 1].group)
+            list->insertSeparator(list->count());
+        auto shown = picture;
+        if (shown.isNull()) {
+            shown = QImage(128, 72, QImage::Format_RGB32);
+            shown.fill(Qt::gray);
+        }
+        list->addItem(QPixmap::fromImage(shown), name, key);
+        if (picture.isNull())
+            static_cast<QStandardItemModel *>(list->model())->item(list->count() - 1)->setEnabled(false);
     }
+}
+
+void Picker::setFixed(const QList<Swatch> &swatches) {
+    fixed = swatches;
+    filled = false;
+    select(current);
 }
 
 void Picker::select(const QString &key) {
@@ -97,11 +87,14 @@ void Picker::select(const QString &key) {
         files = now;
         fill();
     }
-    if (list)
-        list->setCurrentIndex(list->findData(key));
-    for (auto it = buttons.begin(); it != buttons.end(); ++it)
-        it.value()->setChecked(it.key() == key);
+    list->setCurrentIndex(list->findData(key));
     removeButton->setEnabled(Gallery::added(key));
+}
+
+void Picker::offer(const Usual &usual) {
+    for (QWidget *widget :
+         std::initializer_list<QWidget *>{this, list}) // the list keeps clicks for itself
+        offerUsual(widget, usual);
 }
 
 void Picker::add() {
@@ -139,9 +132,9 @@ void Picker::remove() {
     const auto file = current;
     if (!confirm(window(), say("画像の削除", "Delete image"),
                  say("「%1」を一覧から削除しますか?\n追加元の画像は消えません。"
-                     "この画像を使ったプロジェクトでは、選び直しが必要になります。",
-                     "Take “%1” off the list?\nThe original image stays. Projects that use it will need "
-                     "another one.")
+                     "この画像を使ったプロジェクトやテンプレートでは、選び直しが必要になります。",
+                     "Take “%1” off the list?\nThe original image stays. Projects and templates that use "
+                     "it will need another one.")
                      .arg(Gallery::name(file)),
                  say("削除", "Delete")))
         return;

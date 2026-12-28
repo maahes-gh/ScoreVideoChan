@@ -31,7 +31,24 @@ QIcon lineIcon(const QString &name, const QColor &normal, const QColor &disabled
                   "<path d='M15.5 9a4.5 4.5 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11' fill='none' stroke='C' "
                   "stroke-width='1.8'/>"},
         {"muted", "<path d='M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z' fill='C' stroke='C' stroke-width='1.4'/>"
-                  "<path d='m16 9.5 5 5M21 9.5l-5 5' stroke='C' stroke-width='1.8'/>"}};
+                  "<path d='m16 9.5 5 5M21 9.5l-5 5' stroke='C' stroke-width='1.8'/>"},
+        // A cut through a screen, two halves that meet, and a magic wand.
+        {"split", "<path d='M12 4v16' stroke='C' stroke-width='2' stroke-dasharray='.1 3.9'/>"
+                  "<path d='M8.5 12H3M5.8 8.8 2.6 12l3.2 3.2M15.5 12H21m-2.8-3.2 3.2 3.2-3.2 3.2' "
+                  "fill='none' stroke='C' stroke-width='2'/>"},
+        {"join", "<path d='M12 5v14' stroke='C' stroke-width='2'/>"
+                 "<path d='M2.5 12H8M5.6 8.8 8.8 12l-3.2 3.2M21.5 12H16m2.4-3.2L15.2 12l3.2 3.2' "
+                 "fill='none' stroke='C' stroke-width='2'/>"},
+        {"auto", "<path d='m4 20 9.5-9.5' stroke='C' stroke-width='2.6'/>"
+                 "<path d='M16.5 3.2l1.1 3.2 3.2 1.1-3.2 1.1-1.1 3.2-1.1-3.2-3.2-1.1 3.2-1.1z' "
+                 "fill='C' stroke='C' stroke-width='.6'/>"
+                 "<path d='M7 4v4M5 6h4M19 15v4M17 17h4' stroke='C' stroke-width='1.6'/>"},
+        {"left", "<path d='M4 6h16M4 12h9M4 18h13' stroke='C' stroke-width='2.2'/>"},
+        {"centre", "<path d='M4 6h16M7.5 12h9M5.5 18h13' stroke='C' stroke-width='2.2'/>"},
+        {"right", "<path d='M4 6h16M11 12h9M7 18h13' stroke='C' stroke-width='2.2'/>"},
+        {"guides", "<path d='M4 5h16v14H4z' fill='none' stroke='C' stroke-width='1.8'/>"
+                   "<path d='M9.3 5v14M14.7 5v14M4 9.7h16M4 14.3h16' stroke='C' stroke-width='1.2' "
+                   "stroke-dasharray='.1 2.4'/>"}};
     QIcon icon;
     for (auto mode : {QIcon::Normal, QIcon::Disabled}) {
         const auto color = (mode == QIcon::Normal ? normal : disabled).name().toLatin1();
@@ -46,6 +63,24 @@ QIcon lineIcon(const QString &name, const QColor &normal, const QColor &disabled
         icon.addPixmap(pixmap, mode);
     }
     return icon;
+}
+
+void setShape(QPushButton *button, const QString &shape) {
+    const auto colors = QApplication::palette();
+    button->setIcon(
+        lineIcon(shape, colors.color(QPalette::WindowText), colors.color(QPalette::PlaceholderText)));
+}
+
+QPushButton *iconButton(const QString &shape, const QString &tip) {
+    auto button = new QPushButton;
+    button->setObjectName("icon");
+    button->setAutoDefault(false);
+    button->setIconSize(QSize(22, 22));
+    button->setFixedSize(38, 38);
+    button->setToolTip(tip);
+    button->setAccessibleName(tip);
+    setShape(button, shape);
+    return button;
 }
 
 // "*.png", "*.jpg", ...
@@ -67,21 +102,95 @@ QString audioFilter() {
 
 QString imageFilter() { return typeFilter(say("画像", "Images"), imageTypes); }
 
-QSpinBox *spinBox(int low, int high, int step, const QString &unit) {
-    auto box = new QSpinBox;
-    box->setButtonSymbols(QAbstractSpinBox::PlusMinus);
-    box->setRange(low, high);
-    box->setSingleStep(step);
-    box->setSuffix(unit);
-    return box;
+namespace {
+class UsualOffer : public QObject {
+  public:
+    UsualOffer(QWidget *widget, const Usual &u) : QObject(widget), usual(u) {
+        widget->installEventFilter(this);
+    }
+
+  protected:
+    bool eventFilter(QObject *object, QEvent *event) override {
+        auto widget = static_cast<QWidget *>(object);
+        if (event->type() == QEvent::ContextMenu) {
+            offer(widget, static_cast<QContextMenuEvent *>(event)->globalPos());
+            return true;
+        }
+        if (event->type() != QEvent::ToolTip || usual.quiet)
+            return false;
+        const auto value = usual.value();
+        const auto line = value.isEmpty()
+                              ? say("右クリックで初期値に戻せます。", "Right-click to use the default.")
+                              : say("初期値は%1です。右クリックで戻せます。",
+                                    "The default is %1. Right-click to use it.")
+                                    .arg(value);
+        const auto tip = widget->toolTip();
+        QToolTip::showText(static_cast<QHelpEvent *>(event)->globalPos(),
+                           tip.isEmpty() ? line : tip + "\n" + line, widget);
+        return true;
+    }
+
+  private:
+    void offer(QWidget *widget, QPoint place) {
+        auto menu = new QMenu(widget);
+        menu->setAttribute(Qt::WA_DeleteOnClose);
+        const auto value = usual.value();
+        const auto words = usual.action.isEmpty() ? say("初期値に戻す", "Use default") : usual.action;
+        auto back = menu->addAction(value.isEmpty() ? words : words + " (" + value + ")", this,
+                                    [this] { usual.set(); });
+        back->setEnabled(!usual.now());
+        auto input = qobject_cast<QLineEdit *>(widget);
+        if (auto spin = qobject_cast<QAbstractSpinBox *>(widget))
+            input = spin->findChild<QLineEdit *>();
+        if (input) {
+            menu->addSeparator();
+            auto rest = input->createStandardContextMenu();
+            connect(menu, &QObject::destroyed, rest, &QObject::deleteLater);
+            // These would only be about the text and not about the settings.
+            for (auto action : rest->actions())
+                if (action->objectName() != "edit-undo" && action->objectName() != "edit-redo" &&
+                    !(action->isSeparator() && menu->actions().last()->isSeparator()))
+                    menu->addAction(action);
+        }
+        menu->popup(place);
+    }
+    Usual usual;
+};
+} // namespace
+
+void offerUsual(QWidget *widget, const Usual &usual) { new UsualOffer(widget, usual); }
+
+bool isHistoryKey(QEvent *event) {
+    if (event->type() != QEvent::ShortcutOverride)
+        return false;
+    auto key = static_cast<QKeyEvent *>(event);
+    return key->matches(QKeySequence::Undo) || key->matches(QKeySequence::Redo);
 }
 
-// Qt's own default button changes with the focus, so another button would turn
-// gold as soon as it is pressed. The name stays with one button.
-void setPrimary(QPushButton *button) {
-    button->setObjectName("primary");
+void setKey(QPushButton *button, QKeySequence::StandardKey key, QWidget *window) {
+    auto shortcut = new QShortcut(key, window);
+    QObject::connect(shortcut, &QShortcut::activated, button, &QPushButton::click);
+}
+
+// Qt's own default button changes with the focus, so another button would be
+// filled as soon as it is pressed. The name stays with one button.
+void setPrimary(QPushButton *button, const QString &name) {
+    button->setObjectName(name);
     button->style()->polish(button); // a button of a message box already has its style
     button->setDefault(true);
+}
+
+QPushButton *addCancelAndSave(QDialog &dialog, QVBoxLayout *layout) {
+    auto row = new QHBoxLayout;
+    layout->addLayout(row);
+    row->addStretch();
+    auto cancel = new QPushButton(say("キャンセル", "Cancel")), ok = new QPushButton(say("保存", "Save"));
+    cancel->setAutoDefault(false);
+    setPrimary(ok);
+    row->addWidget(cancel);
+    row->addWidget(ok);
+    QObject::connect(cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
+    return ok;
 }
 
 void showBox(QMessageBox &box, QPushButton *primary) {
@@ -100,6 +209,121 @@ bool confirm(QWidget *parent, const QString &title, const QString &question, con
     auto accept = box.addButton(yes, QMessageBox::AcceptRole);
     showBox(box, box.addButton(say("キャンセル", "Cancel"), QMessageBox::RejectRole));
     return box.clickedButton() == accept;
+}
+
+namespace {
+// Text and an arrow that points down while the section is open.
+class Heading : public QPushButton {
+  protected:
+    QSize sizeHint() const override { return {fontMetrics().horizontalAdvance(text()) + 28, 30}; }
+    void paintEvent(QPaintEvent *) override {
+        QStylePainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const auto gold = palette().color(QPalette::Link);
+        auto arrow = palette().color(QPalette::WindowText);
+        arrow.setAlpha(underMouse() || hasFocus() ? 255 : 120);
+        painter.setPen(QPen(arrow, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.save();
+        painter.translate(6, height() / 2.);
+        painter.rotate(isChecked() ? 0 : -90);
+        painter.drawPolyline(QPolygonF({{-4, -2}, {0, 2}, {4, -2}}));
+        painter.restore();
+        painter.setPen(gold);
+        painter.drawText(rect().adjusted(18, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, text());
+        if (hasFocus()) {
+            painter.setPen(QPen(palette().color(QPalette::WindowText), 1));
+            painter.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), 5, 5);
+        }
+    }
+};
+} // namespace
+
+Section::Section(const QString &title, const QString &key) : form(new QFormLayout), heading(new Heading) {
+    auto layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(2);
+    layout->addWidget(heading);
+    layout->addWidget(body);
+    auto inside = new QVBoxLayout(body);
+    inside->setContentsMargins(0, 2, 0, 8);
+    inside->setSpacing(8);
+    inside->addLayout(form);
+    form->setVerticalSpacing(8);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    heading->setObjectName("section");
+    heading->setAutoDefault(false);
+    heading->setCheckable(true);
+    heading->setFocusPolicy(Qt::TabFocus);
+    heading->setCursor(Qt::PointingHandCursor);
+    heading->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setTitle(title);
+    const bool open = !QSettings().value("folded/" + key).toBool();
+    heading->setChecked(open);
+    show(open);
+    connect(heading, &QPushButton::toggled, this, [this, key](bool on) {
+        if (on) // only what differs from the first state is stored
+            QSettings().remove("folded/" + key);
+        else
+            QSettings().setValue("folded/" + key, true);
+        show(on);
+    });
+}
+
+void Section::setTitle(const QString &title) {
+    if (heading->text() == title)
+        return;
+    heading->setText(title);
+    heading->setAccessibleName(title);
+}
+
+void Section::show(bool open) {
+    body->setVisible(open);
+    heading->setToolTip(open ? say("クリックでこの欄をたたみます。", "Click to fold this section.")
+                             : say("クリックでこの欄を開きます。", "Click to open this section."));
+}
+
+FieldLabel::FieldLabel(const QString &text, std::function<bool()> u) : QLabel(text), usual(std::move(u)) {
+    setObjectName("field");
+    setMinimumHeight(33); // in the middle of the line, beside the input
+    check();
+}
+
+void FieldLabel::check() {
+    const bool now = usual && !usual();
+    if (now == changed)
+        return;
+    changed = now;
+    setAccessibleDescription(now ? say("初期値から変更しています", "Differs from the default")
+                                 : QString());
+    update();
+}
+
+QSize FieldLabel::sizeHint() const { return QLabel::sizeHint() + QSize(11, 0); }
+
+void FieldLabel::align(QWidget *panel) {
+    int widest = 0;
+    QList<FieldLabel *> labels;
+    for (auto label : panel->findChildren<QLabel *>("field"))
+        if (auto field = dynamic_cast<FieldLabel *>(label)) {
+            field->ensurePolished();
+            widest = qMax(widest, field->sizeHint().width());
+            labels.append(field);
+        }
+    for (auto label : labels)
+        label->setMinimumWidth(widest);
+}
+
+void FieldLabel::paintEvent(QPaintEvent *e) {
+    QLabel::paintEvent(e);
+    if (!changed)
+        return;
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(palette().color(QPalette::Link));
+    painter.drawEllipse(QPointF(fontMetrics().horizontalAdvance(text()) + 6.5, height() / 2. - 4), 2.6,
+                        2.6);
 }
 
 Timeline::Timeline(QWidget *parent) : QWidget(parent) {
@@ -191,10 +415,55 @@ void Timeline::pick(QPointF point) {
     seek(ms);
 }
 
+// Moving a boundary by accident is easy and hard to notice, so it needs a key.
+void Timeline::setMovable(bool on) {
+    if (on == movable || grabbed != Handle::None || scrubbing)
+        return;
+    movable = on;
+    point();
+}
+
+void Timeline::letGo() {
+    grabbed = pointed = Handle::None;
+    ghost = item = -1;
+    update();
+}
+
+// Shows what a press at the place of the pointer would do.
+void Timeline::point() {
+    pointed = plan && underMouse() ? handleAt(pointer, item) : Handle::None;
+    setCursor(movable && pointed != Handle::None ? Qt::SizeHorCursor : Qt::PointingHandCursor);
+    QString tip;
+    if (pointed != Handle::None) {
+        tip =
+            say("境界は、Ctrlを押しながらドラッグすると動かせます。\nAltも押すと、小節の始まりに吸着しま"
+                "せん。",
+                "Hold Ctrl and drag to move this boundary.\nWith Alt as well, it does not stick to the "
+                "measures.");
+    } else if (plan && inRow(pointer.y())) {
+        const int i = plan->index(timeAt(pointer.x()));
+        tip = i < 0 ? say("タイトル", "Title") : describe(plan->scenes[i]);
+        if (i >= 0 && edited(i))
+            tip += say("\n分け方、時刻、大きさのどれかを手で変えています。",
+                       "\nIts division, time or size was changed by hand.");
+    }
+    setToolTip(tip);
+    update();
+}
+
+bool Timeline::edited(int scene) const {
+    const auto &e = plan->edit;
+    const int first = plan->scenes[scene].first;
+    return e.groups.contains(first) || e.offsets.contains(first) || e.poses.contains(first);
+}
+
 void Timeline::mousePressEvent(QMouseEvent *e) {
     if (!plan || e->button() != Qt::LeftButton)
         return;
-    grabbed = handleAt(e->pos(), item);
+    pointer = e->pos();
+    setMovable(e->modifiers().testFlag(Qt::ControlModifier));
+    if (movable)
+        grabbed = handleAt(e->pos(), item);
     anchor = e->pos().x();
     if (grabbed != Handle::None)
         return;
@@ -204,22 +473,21 @@ void Timeline::mousePressEvent(QMouseEvent *e) {
 }
 
 void Timeline::mouseMoveEvent(QMouseEvent *e) {
+    pointer = e->pos();
     if (scrubbing) {
         pick(e->position());
     } else if (grabbed != Handle::None) {
         ghost = qBound(left, e->pos().x(), width() - right);
         update();
     } else if (!e->buttons()) {
-        int unused = 0;
-        setCursor(handleAt(e->pos(), unused) == Handle::None ? Qt::PointingHandCursor
-                                                             : Qt::SizeHorCursor);
-        QString tip;
-        if (plan && inRow(e->pos().y())) {
-            const int i = plan->index(timeAt(e->pos().x()));
-            tip = i < 0 ? say("タイトル", "Title") : describe(plan->scenes[i]);
-        }
-        setToolTip(tip);
+        movable = e->modifiers().testFlag(Qt::ControlModifier);
+        point();
     }
+}
+
+void Timeline::leaveEvent(QEvent *) {
+    pointed = Handle::None;
+    update();
 }
 
 void Timeline::mouseReleaseEvent(QMouseEvent *e) {
@@ -227,7 +495,6 @@ void Timeline::mouseReleaseEvent(QMouseEvent *e) {
         return;
     const auto kind = std::exchange(grabbed, Handle::None);
     ghost = -1;
-    update();
     if (std::exchange(scrubbing, false)) {
         scrub(false);
     } else if (kind != Handle::None && plan) {
@@ -237,6 +504,9 @@ void Timeline::mouseReleaseEvent(QMouseEvent *e) {
         else
             commit(kind, item, qRound(moved / pixels(1)), e->modifiers().testFlag(Qt::AltModifier));
     }
+    pointer = e->pos();
+    movable = e->modifiers().testFlag(Qt::ControlModifier);
+    point();
 }
 
 // The wheel moves along the piece. With Ctrl it zooms at the pointer.
@@ -292,20 +562,51 @@ void Timeline::paintBlock(QPainter &p, int from, int to, const QColor &fill, con
     }
 }
 
+// What can be dragged, and where it would go.
+void Timeline::paintHandles(QPainter &p) const {
+    const auto ink = palette().color(QPalette::WindowText);
+    if (movable && ghost < 0) {
+        auto faint = ink;
+        faint.setAlpha(120);
+        const auto handle = [&](int ms, bool strong) {
+            p.fillRect(x(ms) - (strong ? 2 : 1), row - (strong ? 4 : 0), strong ? 3 : 1,
+                       rowHeight + (strong ? 8 : 0), strong ? ink : faint);
+        };
+        if (plan->intro && !plan->scenes.empty())
+            handle(plan->intro, pointed == Handle::Intro);
+        for (int i = 1; i < plan->scenes.size(); ++i)
+            handle(plan->sceneStart(i), pointed == Handle::Scene && item == i);
+    }
+    if (ghost < 0)
+        return;
+    p.fillRect(ghost - 1, row - 4, 3, rowHeight + 8, ink);
+    const auto text = timeText(qMax(0, boundary(grabbed, item) + qRound((ghost - anchor) / pixels(1))));
+    const int width = p.fontMetrics().horizontalAdvance(text) + 14;
+    const QRect box(qBound(left, ghost - width / 2, left + span() - width), 0, width, 20);
+    p.setPen(Qt::NoPen);
+    p.setBrush(ink);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.drawRoundedRect(box, 4, 4);
+    p.setPen(palette().color(QPalette::Window));
+    p.drawText(box, Qt::AlignCenter, text);
+}
+
 void Timeline::paintEvent(QPaintEvent *) {
     if (!plan)
         return;
     QPainter p(this);
-    const auto text = palette().color(QPalette::WindowText), gold = palette().color(QPalette::Highlight);
+    // On the timeline a gold block tells where the music is now.
+    const auto text = palette().color(QPalette::WindowText), gold = palette().color(QPalette::Accent);
     paintTimes(p);
     p.setClipRect(left - 5, 0, span() + 10, height());
     const int current = plan->index(pos);
     auto block = [&](int i, int from, int to, const QColor &fill, const QString &label) {
-        paintBlock(p, x(from), x(to), i == current ? gold : fill,
-                   i == current ? palette().color(QPalette::HighlightedText) : text, label);
+        paintBlock(p, x(from), x(to), i == current ? gold : fill, i == current ? QColor("#19140e") : text,
+                   label);
     };
-    if (plan->intro)
-        block(-1, 0, plan->intro, QColor(100, 125, 180, 130), say("タイトル", "Title"));
+    const bool dark = palette().color(QPalette::Window).lightness() < 128;
+    if (plan->intro) // another colour, because there is no music yet
+        block(-1, 0, plan->intro, dark ? "#3b4470" : "#c5cfee", say("タイトル", "Title"));
     // Every screen shows the number of its first measure.
     for (int i = 0; i < plan->scenes.size(); ++i) {
         const int measure = plan->scenes[i].measure;
@@ -314,38 +615,49 @@ void Timeline::paintEvent(QPaintEvent *) {
     }
     p.setRenderHint(QPainter::Antialiasing);
     p.setPen(Qt::NoPen);
-    p.setBrush(gold);
+    for (int i = 0; i < plan->scenes.size(); ++i) // the same dot as beside a setting
+        if (const int from = x(plan->sceneStart(i)), to = x(plan->sceneEnd(i));
+            edited(i) && to - from > 9) {
+            p.setBrush(i == current ? QColor("#19140e") : palette().color(QPalette::Link));
+            p.drawEllipse(QPointF(from + 5, row + 5), 2.3, 2.3);
+        }
     for (auto it = plan->edit.keys.begin(); it != plan->edit.keys.end(); ++it) {
         const int at = x(it.key() + plan->intro), top = row + rowHeight + 3;
+        const bool here = it.key() + plan->intro == pos;
+        p.setPen(here ? QPen(text, 1) : QPen(Qt::NoPen));
+        p.setBrush(here ? gold : palette().color(QPalette::PlaceholderText));
         p.drawPolygon(QPolygon({{at, top}, {at + 5, top + 8}, {at - 5, top + 8}}));
     }
     p.setRenderHint(QPainter::Antialiasing, false);
     p.fillRect(x(pos), row - 4, 2, rowHeight + 8, text);
-    if (ghost >= 0)
-        p.fillRect(ghost, row - 4, 2, rowHeight + 8, gold);
+    paintHandles(p);
 }
 
 void Canvas::show(const QImage &image) {
+    if (frame.isNull())
+        unsetCursor();
     frame = image;
-    unsetCursor();
     update();
 }
 
 int Canvas::pixelWidth() const { return qBound(640, qRound(area().width() * devicePixelRatioF()), 1920); }
 
+QRect Canvas::target() const {
+    const auto s = area();
+    return {QPoint((width() - s.width()) / 2, (height() - s.height()) / 2), s};
+}
+
 void Canvas::paintEvent(QPaintEvent *) {
     QPainter painter(this);
-    const auto s = area();
-    const QRect target(QPoint((width() - s.width()) / 2, (height() - s.height()) / 2), s);
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
     if (frame.isNull())
         painter.drawText(
-            target, Qt::AlignCenter,
+            target(), Qt::AlignCenter,
             say("楽譜をここにドロップするか、クリックして選ぶ\n\n.msczchan     .mscz     .mscx     "
                 ".svchan",
                 "Drop a score here or click to choose one\n\n.msczchan     .mscz     .mscx     .svchan"));
     else
-        painter.drawImage(target, frame);
+        painter.drawImage(target(), frame);
 }
 
 void Canvas::resizeEvent(QResizeEvent *) { resized(); }
@@ -371,6 +683,187 @@ void Canvas::mouseReleaseEvent(QMouseEvent *e) {
         clicked();
 }
 
+PartCanvas::PartCanvas() {
+    resized = [] {};
+    setMouseTracking(true);
+    setToolTip(
+        say("文字と立ち絵はドラッグで動かせます。選んでから角をドラッグすると大きさが、矢印キーで位置が"
+            "少しずつ変わります。\nドラッグ中にAltを押すと、ガイドに吸着しません。",
+            "Drag the texts and the character to move them. Click one, then drag its corners to change "
+            "the size or press the arrow keys to move it a little.\nHold Alt while dragging to pass the "
+            "guides."));
+}
+
+void PartCanvas::show(const QImage &image, const Thumbnail::Spots &found) {
+    spots = found;
+    Canvas::show(image);
+}
+
+QRectF PartCanvas::frame(Part part) const {
+    if (part == Part::Parts || empty())
+        return {};
+    const auto seen = spots[part].area & QRectF({0, 0}, Thumbnail::size);
+    if (seen.isEmpty())
+        return {};
+    const auto place = target();
+    const double scale = double(place.width()) / Thumbnail::size.width();
+    return QRectF(place.topLeft() + seen.topLeft() * scale, seen.size() * scale);
+}
+
+// On the side that moves when the size changes.
+std::array<QPointF, 2> PartCanvas::corners(Part part) const {
+    const auto box = frame(part);
+    if (spots[part].align == Cover::Right)
+        return {box.topLeft(), box.bottomLeft()};
+    return {box.topRight(), box.bottomRight()};
+}
+
+int PartCanvas::cornerAt(QPointF at) const {
+    constexpr double reach = 10;
+    if (!frame(chosen).isNull())
+        for (int i = 0; const auto &corner : corners(chosen)) {
+            if (QLineF(corner, at).length() < reach)
+                return i;
+            ++i;
+        }
+    return -1;
+}
+
+PartCanvas::Part PartCanvas::partAt(QPointF at) const {
+    for (auto part : {Part::Title, Part::Subtitle, Part::Figure})
+        if (frame(part).contains(at))
+            return part;
+    return Part::Parts;
+}
+
+// Shows what a click at this place would take.
+void PartCanvas::point(QPointF at) {
+    const int corner = cornerAt(at);
+    hovered = corner < 0 ? partAt(at) : chosen;
+    if (corner >= 0)
+        setCursor((corner == 1) != (spots[chosen].align == Cover::Right) ? Qt::SizeFDiagCursor
+                                                                         : Qt::SizeBDiagCursor);
+    else if (hovered != Part::Parts)
+        setCursor(Qt::SizeAllCursor);
+    else
+        unsetCursor();
+    update();
+}
+
+void PartCanvas::setLines(int x, int y) {
+    lines = {x, y};
+    update();
+}
+
+// Quarters of the picture, and the guides that hold the part right now.
+void PartCanvas::paintGuides(QPainter &painter) const {
+    const auto place = QRectF(target());
+    const auto line = [&](bool upright, int at, bool strong) {
+        const auto from = upright ? QPointF(place.left() + place.width() * at / 1000, place.top())
+                                  : QPointF(place.left(), place.top() + place.height() * at / 1000);
+        const auto to = from + (upright ? QPointF(0, place.height()) : QPointF(place.width(), 0));
+        painter.setPen(QPen(QColor(0, 0, 0, strong ? 130 : 45), strong ? 4 : 2.4));
+        painter.drawLine(from, to);
+        painter.setPen(QPen(QColor(255, 255, 255, strong ? 255 : 120), strong ? 2 : 1));
+        painter.drawLine(from, to);
+    };
+    for (int at : {250, 500, 750}) {
+        line(true, at, false);
+        line(false, at, false);
+    }
+    if (lines.x() >= 0)
+        line(true, lines.x(), true);
+    if (lines.y() >= 0)
+        line(false, lines.y(), true);
+}
+
+void PartCanvas::paintEvent(QPaintEvent *e) {
+    Canvas::paintEvent(e);
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    if (action == Moving && guides)
+        paintGuides(painter);
+    // A dark line below the bright one, to be seen on every background.
+    const auto outline = [&](const QRectF &box, double width) {
+        painter.setPen(QPen(QColor(0, 0, 0, 120), width + 2));
+        painter.drawRect(box);
+        painter.setPen(QPen(Qt::white, width));
+        painter.drawRect(box);
+    };
+    painter.setBrush(Qt::NoBrush);
+    if (hovered != chosen && !frame(hovered).isNull())
+        outline(frame(hovered), 1);
+    if (frame(chosen).isNull())
+        return;
+    outline(frame(chosen), 1.5);
+    painter.setBrush(Qt::white);
+    for (const auto &corner : corners(chosen))
+        outline(QRectF(corner - QPointF(4.5, 4.5), QSizeF(9, 9)), 1.5);
+}
+
+void PartCanvas::mousePressEvent(QMouseEvent *e) {
+    if (e->button() != Qt::LeftButton)
+        return;
+    const bool corner = cornerAt(e->position()) >= 0;
+    if (!corner)
+        chosen = partAt(e->position());
+    update();
+    if (chosen == Part::Parts)
+        return;
+    action = corner ? Sizing : Pressed;
+    origin = e->position();
+    grabbed(chosen);
+}
+
+void PartCanvas::mouseMoveEvent(QMouseEvent *e) {
+    const auto way = e->position() - origin;
+    if (action == Pressed && way.manhattanLength() >= QApplication::startDragDistance())
+        action = Moving;
+    if (action == Moving) {
+        const double scale = double(Thumbnail::size.width()) / target().width();
+        const bool hold = guides && !e->modifiers().testFlag(Qt::AltModifier);
+        moved(chosen, way * scale, hold ? 8 * scale : -1);
+    } else if (action == Sizing) {
+        sized(chosen, way.x() * Thumbnail::size.width() / target().width());
+    } else if (action == Idle) {
+        point(e->position());
+    }
+}
+
+void PartCanvas::mouseReleaseEvent(QMouseEvent *e) {
+    if (e->button() != Qt::LeftButton)
+        return;
+    lines = {-1, -1};
+    if (std::exchange(action, Idle) != Idle)
+        released();
+    point(e->position());
+}
+
+void PartCanvas::keyPressEvent(QKeyEvent *e) {
+    static const QHash<int, QPoint> ways{
+        {Qt::Key_Left, {-1, 0}}, {Qt::Key_Right, {1, 0}}, {Qt::Key_Up, {0, -1}}, {Qt::Key_Down, {0, 1}}};
+    const auto way = ways.value(e->key());
+    if (way.isNull() || frame(chosen).isNull() || action != Idle) {
+        Canvas::keyPressEvent(e);
+        return;
+    }
+    nudged(chosen, way * (e->modifiers().testFlag(Qt::ShiftModifier) ? 10 : 1));
+}
+
+void PartCanvas::contextMenuEvent(QContextMenuEvent *e) {
+    const auto part = partAt(e->pos());
+    if (part == Part::Parts || action != Idle) // the menu would swallow the end of a drag
+        return;
+    chosen = part;
+    update();
+    menu(part, e->globalPos());
+}
+
+void PartCanvas::leaveEvent(QEvent *) {
+    hovered = Part::Parts;
+    update();
+}
+
 VolumeSlider::VolumeSlider() : QSlider(Qt::Horizontal) {
     setRange(0, 100);
     setPageStep(10);
@@ -387,24 +880,193 @@ void VolumeSlider::mousePressEvent(QMouseEvent *e) {
     QSlider::mousePressEvent(e); // the handle is below the pointer now and can be dragged
 }
 
-// Draws a box with an arrow that has the colour of the text.
-template <class Box, class Init> static void paintBox(Box *box, Init init) {
+// Draws a number box with arrows that have the colour of the text. An arrow is
+// pale at the end of the range and stronger below the pointer.
+static void paintSteps(QAbstractSpinBox *box, const QStyleOptionSpinBox &option) {
     QStylePainter painter(box);
-    QStyleOptionComboBox option;
-    init(&option);
-    painter.drawComplexControl(QStyle::CC_ComboBox, option);
-    painter.drawControl(QStyle::CE_ComboBoxLabel, option);
+    painter.drawComplexControl(QStyle::CC_SpinBox, option);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const auto pointer = box->mapFromGlobal(QCursor::pos());
+    for (bool up : {true, false}) {
+        const auto area = box->style()->subControlRect(
+            QStyle::CC_SpinBox, &option, up ? QStyle::SC_SpinBoxUp : QStyle::SC_SpinBoxDown, box);
+        const bool usable =
+            box->isEnabled() && option.stepEnabled.testFlag(up ? QAbstractSpinBox::StepUpEnabled
+                                                               : QAbstractSpinBox::StepDownEnabled);
+        auto ink = box->palette().color(usable ? QPalette::WindowText : QPalette::PlaceholderText);
+        ink.setAlpha(!usable ? 110 : box->underMouse() && area.contains(pointer) ? 255 : 170);
+        painter.setPen(QPen(ink, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        const QPointF middle = QRectF(area).center() + QPointF(0, up ? 1.5 : -1.5);
+        const double rise = up ? -1.75 : 1.75;
+        painter.drawPolyline(QPolygonF(
+            {middle + QPointF(-3.5, -rise), middle + QPointF(0, rise), middle + QPointF(3.5, -rise)}));
+    }
+}
+
+SpinBox::SpinBox(Range range, int step, const QString &unit) {
+    setRange(range.low, range.high);
+    setSingleStep(step);
+    setSuffix(unit);
+    connect(this, &QSpinBox::editingFinished, this, [this] { lineEdit()->setModified(false); });
+}
+
+void SpinBox::setTenths() { tenths = true; }
+
+void SpinBox::stepBy(int steps) {
+    if (value() == minimum() && !specialValueText().isEmpty() && origin && steps)
+        setValue(qBound(minimum() + 1, origin() + steps * singleStep(), maximum()));
+    else
+        QSpinBox::stepBy(steps);
+}
+
+QString SpinBox::textFromValue(int value) const {
+    if (!tenths)
+        return QSpinBox::textFromValue(value);
+    const auto text = QString::number(value / 10., 'f', 1);
+    return text.endsWith(".0") ? text.chopped(2) : text;
+}
+
+QString SpinBox::number(QString text) const {
+    if (!prefix().isEmpty() && text.startsWith(prefix()))
+        text.remove(0, prefix().size());
+    if (!suffix().isEmpty() && text.endsWith(suffix()))
+        text.chop(suffix().size());
+    return text.trimmed();
+}
+
+int SpinBox::valueFromText(const QString &text) const {
+    if (!tenths)
+        return QSpinBox::valueFromText(text);
+    return text == specialValueText() ? minimum() : qRound(number(text).toDouble() * 10);
+}
+
+QValidator::State SpinBox::validate(QString &text, int &at) const {
+    if (!tenths)
+        return QSpinBox::validate(text, at);
+    if (!specialValueText().isEmpty() && text == specialValueText())
+        return QValidator::Acceptable;
+    static const QRegularExpression form("^\\d{0,3}(\\.\\d?)?$");
+    const auto typed = number(text);
+    if (!form.match(typed).hasMatch())
+        return QValidator::Invalid;
+    const int value = qRound(typed.toDouble() * 10);
+    return typed.isEmpty() || typed == "." || value > maximum() ? QValidator::Intermediate
+                                                                : QValidator::Acceptable;
+}
+
+QString SpinBox::words(int value) const {
+    return value == minimum() && !specialValueText().isEmpty()
+               ? specialValueText()
+               : prefix() + textFromValue(value) + suffix();
+}
+
+void SpinBox::setUsual(int value, const QString &word) {
+    first = value;
+    if (!hint) {
+        hint = new QLabel(lineEdit());
+        hint->setObjectName("hint");
+        hint->setAttribute(Qt::WA_TransparentForMouseEvents);
+        connect(lineEdit(), &QLineEdit::textChanged, this, [this] { place(); });
+        connect(this, &QSpinBox::valueChanged, this, [this] { place(); }); // the text tells nothing then
+    }
+    hint->setText("(" + word + ")");
+    place();
+}
+
+// Right behind the number. A special text says enough by itself.
+void SpinBox::place() {
+    if (!hint)
+        return;
+    const auto text = lineEdit()->text();
+    const int left = lineEdit()->fontMetrics().horizontalAdvance(text) + 7;
+    const auto size = hint->sizeHint();
+    hint->setGeometry(left, 0, size.width(), lineEdit()->height());
+    hint->setVisible(value() == first && text == words(first) && text != specialValueText() &&
+                     left + size.width() <= lineEdit()->width());
+}
+
+void SpinBox::paintEvent(QPaintEvent *) {
+    QStyleOptionSpinBox option;
+    initStyleOption(&option);
+    paintSteps(this, option);
+}
+
+void SecondsBox::paintEvent(QPaintEvent *) {
+    QStyleOptionSpinBox option;
+    initStyleOption(&option);
+    paintSteps(this, option);
+}
+
+void SpinBox::resizeEvent(QResizeEvent *e) {
+    QSpinBox::resizeEvent(e);
+    place();
+}
+
+void SpinBox::showEvent(QShowEvent *e) {
+    QSpinBox::showEvent(e);
+    place(); // the style sheet may have changed the font
+}
+
+void CheckBox::paintEvent(QPaintEvent *) {
+    QStylePainter painter(this);
+    QStyleOptionButton option;
+    initStyleOption(&option);
+    const auto ink = palette().color(isEnabled() ? QPalette::WindowText : QPalette::PlaceholderText);
+    auto line = ink;
+    if (!isChecked() && !hasFocus())
+        line.setAlpha(underMouse() ? 200 : 110);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const QRectF box(1, height() / 2. - 8, 16, 16);
+    painter.setPen(QPen(line, 1.4));
+    painter.setBrush(isChecked() ? QBrush(ink) : QBrush(Qt::NoBrush));
+    painter.drawRoundedRect(box, 4, 4);
+    if (isChecked()) {
+        painter.setPen(
+            QPen(palette().color(QPalette::Window), 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.translate(box.center());
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPolyline(QPolygonF({{-3.8, .2}, {-1.2, 2.8}, {3.8, -2.8}}));
+        painter.resetTransform();
+    }
+    if (hasFocus()) {
+        painter.setPen(QPen(ink, 1));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRoundedRect(
+            box.adjusted(-2.5, -2.5, 2.5, 2.5) & QRectF(rect()).adjusted(.5, .5, 0, 0), 5, 5);
+    }
+    painter.setPen(ink);
+    painter.drawText(style()->subElementRect(QStyle::SE_CheckBoxContents, &option, this),
+                     Qt::AlignLeft | Qt::AlignVCenter, text());
+}
+
+void paintArrow(QPainter &painter, const QWidget *box) {
+    painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
     painter.translate(box->width() - 16, box->height() / 2);
     const auto role = box->isEnabled() ? QPalette::WindowText : QPalette::PlaceholderText;
     painter.setPen(QPen(box->palette().color(role), 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     painter.drawPolyline(QPolygonF({{-4, -2}, {0, 2}, {4, -2}}));
+    painter.restore();
+}
+
+// Draws a box with an arrow that has the colour of the text.
+static void paintBox(QComboBox *box, const QStyleOptionComboBox &option) {
+    QStylePainter painter(box);
+    painter.drawComplexControl(QStyle::CC_ComboBox, option);
+    painter.drawControl(QStyle::CE_ComboBoxLabel, option);
+    paintArrow(painter, box);
 }
 
 void ComboBox::paintEvent(QPaintEvent *) {
-    paintBox(this, [this](QStyleOptionComboBox *option) { initStyleOption(option); });
+    QStyleOptionComboBox option;
+    initStyleOption(&option);
+    paintBox(this, option);
 }
 
 void FontBox::paintEvent(QPaintEvent *) {
-    paintBox(this, [this](QStyleOptionComboBox *option) { initStyleOption(option); });
+    QStyleOptionComboBox option;
+    initStyleOption(&option);
+    if (currentText() == usual)
+        option.currentText = recommended(usual);
+    paintBox(this, option);
 }

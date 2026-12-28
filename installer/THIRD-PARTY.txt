@@ -25,10 +25,26 @@ FFmpeg libraries that come with Qt Multimedia
   音声の再生に使います。動画の書き出しに使うffmpeg.exeは含まれていません。手持ちのものを
   選ぶか、上のサイトのビルド(GPLv3)をアプリからダウンロードできます。
 
-Shippori Mincho B1 Bold (fonts/ShipporiMinchoB1-Bold.ttf)
-  Copyright 2021 The Shippori Mincho Project Authors
+Fonts of the thumbnails (in the folder fonts)
+  Shippori Mincho B1 Bold  Copyright 2021 The Shippori Mincho Project Authors
+    https://github.com/fontdasu/ShipporiMincho
+  Zen Antique              Copyright 2021 The Zen Antique Project Authors
+    https://github.com/googlefonts/zen-antique
+  Kaisei Decol Bold        Copyright 2020 The Kaisei Project Authors
+    https://github.com/Font-Kai/Kaisei
+  Mochiy Pop One           Copyright 2020 The Mochiypop Project Authors
+    https://github.com/fontdasu/Mochiypop
+  Dela Gothic One          Copyright 2020 The Dela Gothic Project Authors
+    https://github.com/syakuzen/DelaGothic
+  Zen Kaku Gothic New Black  Copyright 2022 The Zen Kaku Gothic Project Authors
+    https://github.com/googlefonts/zen-kakugothic
+  Playfair Display         Copyright 2017 The Playfair Display Project Authors
+    https://github.com/clauseggers/Playfair-Display
+  Limelight                Copyright (c) 2011 by Sorkin Type Co
+    https://fonts.google.com/specimen/Limelight
   License: SIL Open Font License 1.1 (fonts/OFL.txt)
-  Source:  https://github.com/fontdasu/ShipporiMincho
+  The files are unmodified copies from Google Fonts.
+  Google Fontsのファイルをそのまま入れています。
 
 Microsoft Visual C++ Runtime, Direct3D compiler (D3Dcompiler_47.dll)
   Copyright (c) Microsoft Corporation. Distributed under the Microsoft Visual

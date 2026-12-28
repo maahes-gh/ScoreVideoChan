@@ -1,4 +1,4 @@
-#include "score.h"
+#include "stage.h"
 #include <private/qzipreader_p.h>
 #include <private/qzipwriter_p.h>
 #include <filesystem>
@@ -197,11 +197,13 @@ void Import::exportNotation() const {
                                     "<maxSystemSpread>40</maxSystemSpread>"
                                     "</Style></museScore>");
     try {
-        // The MusicXML file is only used for the measure numbers and the title.
-        run({"-S", style, "-r", "100", "-j", job("json", {"svg", "mpos", "musicxml"})});
+        // The MusicXML file is only used for the measure numbers and the title, the
+        // MIDI file only for the piano.
+        run({"-S", style, "-r", "100", "-j", job("json", {"svg", "mpos", "musicxml", "mid"})});
     } catch (const QString &) {
         prog.check();
-        for (auto old : dir.entryList({"score-*.svg", "score.mpos", "score.musicxml"}, QDir::Files))
+        for (auto old :
+             dir.entryList({"score-*.svg", "score.mpos", "score.musicxml", "score.mid"}, QDir::Files))
             QFile::remove(dir.filePath(old));
         run({"-r", "100", "-j", job("plain.json", {"svg", "mpos"})});
     }
@@ -229,6 +231,10 @@ void Import::readNotation() {
     prog.stage = Progress::Parsing;
     a.credits = readCredits(file("musicxml"));
     readPages(a, pages.values(), file("mpos"), readNumbers(file("musicxml")));
+    try {
+        a.notes = readMidi(file("mid"));
+    } catch (const QString &) { // everything but the piano works without it
+    }
 }
 
 void Import::render(bool basic) {
@@ -376,22 +382,9 @@ QString exportVideo(const Assets &a, const Plan &plan, const QString &exe, const
         throw say("FFmpegを起動できません。「設定」で指定した場所を確認してください。",
                   "FFmpeg could not be started. Check its location in Settings.");
     Renderer renderer(a);
-    QImage frame;
-    int previous = -2;
-    Pose lastPose;
-    bool wasChanging = false;
     for (int i = 0; i < count; ++i) {
         prog.check();
-        int ms = int(qint64(i) * 1000 / fps);
-        int idx = plan.index(ms);
-        auto pose = poseAt(plan, ms);
-        const bool changing = bool(plan.change(ms));
-        if (idx != previous || pose != lastPose || changing || wasChanging) {
-            frame = renderer.frame(plan, ms);
-            previous = idx;
-            lastPose = pose;
-            wasChanging = changing;
-        }
+        const auto frame = renderer.frame(plan, int(qint64(i) * 1000 / fps));
         QElapsedTimer wait;
         wait.start();
         while (proc.bytesToWrite() > frame.sizeInBytes()) {
@@ -419,15 +412,36 @@ QString exportVideo(const Assets &a, const Plan &plan, const QString &exe, const
 
 static QJsonArray encodePose(Pose p) { return {p.zoom, p.x, p.y}; }
 
+static QJsonArray encodePlace(Pose p, int align) { return {p.zoom, p.x, p.y, align}; }
+
 static QJsonObject encodeCover(const Cover &c, const QString &figure, const QString &picture) {
-    return {{"named", c.named},        {"title", c.title},       {"subtitle", c.subtitle},
-            {"font", c.japanese},      {"latinFont", c.latin},   {"character", figure},
-            {"mesh", c.mesh},          {"background", picture},  {"firstSystem", c.first},
-            {"blur", c.blur},          {"textZoom", c.textZoom}, {"characterZoom", c.figureZoom},
-            {"characterX", c.figureX}, {"characterY", c.figureY}};
+    return {{"named", c.named},
+            {"title", c.title},
+            {"subtitle", c.subtitle},
+            {"titlePlace", encodePlace(c.titlePose, c.titleAlign)},
+            {"subtitlePlace", encodePlace(c.subtitlePose, c.subtitleAlign)},
+            {"lowerLeft", c.low},
+            {"font", c.japanese},
+            {"latinFont", c.latin},
+            {"character", figure},
+            {"characterPose", encodePose(c.figurePose)},
+            {"shadow", QJsonArray{c.shadow, c.shadowFar}},
+            {"characterFade", QJsonArray{c.fade, c.fadeHeight}},
+            {"mesh", c.mesh},
+            {"background", picture},
+            {"firstSystem", c.first},
+            {"blur", c.blur}};
 }
 
-void saveProject(const Assets &a, const Edit &e, const QString &path) {
+static QString relativeTo(const QDir &dir, const QString &file) {
+    return file.isEmpty() ? QString() : dir.relativeFilePath(file);
+}
+
+static QString absoluteFrom(const QDir &dir, const QString &name) {
+    return name.isEmpty() ? QString() : QDir::cleanPath(dir.absoluteFilePath(name));
+}
+
+QJsonObject encodeEdit(const Edit &e, const QDir &dir) {
     auto map = [](const auto &values) {
         QJsonObject obj;
         for (auto it = values.begin(); it != values.end(); ++it) {
@@ -439,16 +453,11 @@ void saveProject(const Assets &a, const Edit &e, const QString &path) {
         }
         return obj;
     };
-    auto relative = [&](const QString &file) {
-        return file.isEmpty() ? QString() : QFileInfo(path).dir().relativeFilePath(file);
-    };
     auto image = [&](const QString &file) {
         const auto name = Gallery::toProject(file);
-        return name.isEmpty() ? relative(file) : name;
+        return name.isEmpty() ? relativeTo(dir, file) : name;
     };
     QJsonObject obj{{"schemaVersion", 2},
-                    {"source", relative(a.source)},
-                    {"sha256", a.hash},
                     {"introMs", e.intro},
                     {"cutPercent", e.boundary},
                     {"margin", e.margin},
@@ -463,15 +472,35 @@ void saveProject(const Assets &a, const Edit &e, const QString &path) {
                     {"keys", map(e.keys)},
                     {"motionMs", e.motion},
                     {"titleZoom", e.titleZoom},
-                    {"audio", relative(e.audioPath)},
+                    {"audio", relativeTo(dir, e.audioPath)},
                     {"audioStartMs", e.audioStart},
                     {"audioEndMs", e.audioEnd},
                     {"mask", image(e.maskPath)},
                     {"reverse", e.reverse},
                     {"fadeIn", e.fadeIn},
                     {"fadeOut", e.fadeOut}};
+    if (const auto &b = e.backdrop; !(b == Backdrop{}))
+        obj["backdrop"] = QJsonObject{{"mesh", b.mesh},
+                                      {"picture", image(b.picture)},
+                                      {"blur", b.blur},
+                                      {"strength", b.strength},
+                                      {"ink", b.ink}};
+    if (const auto &p = e.piano; !(p == Piano{}))
+        obj["piano"] = QJsonObject{{"shown", p.on},      {"midi", relativeTo(dir, p.midi)},
+                                   {"shiftMs", p.shift}, {"height", p.height},
+                                   {"colour", p.colour}, {"bar", p.bar},
+                                   {"beams", p.beam},    {"sparks", p.sparks},
+                                   {"smoke", p.smoke}};
     if (const auto &c = e.cover; !(c == Cover{}))
-        obj["thumbnail"] = encodeCover(c, relative(c.figure), image(c.picture));
+        obj["thumbnail"] = encodeCover(c, relativeTo(dir, c.figure), image(c.picture));
+    return obj;
+}
+
+void saveProject(const Assets &a, const Edit &e, const QString &path) {
+    const auto dir = QFileInfo(path).dir();
+    auto obj = encodeEdit(e, dir);
+    obj["source"] = relativeTo(dir, a.source);
+    obj["sha256"] = a.hash;
     QSaveFile file(path);
     auto bytes = QJsonDocument(obj).toJson();
     if (!path.endsWith(".svchan", Qt::CaseInsensitive) || !file.open(QIODevice::WriteOnly) ||
@@ -492,11 +521,46 @@ static int num(const QJsonValue &v, int low, int high) {
     return n;
 }
 
-static Pose decodePose(const QJsonValue &v) {
+static Pose decodePose(const QJsonValue &v, Range zoom = scoreZoom, int lowest = -100) {
     const auto parts = v.toArray();
     if (parts.size() != 3)
         throw badProject();
-    return {num(parts[0], 50, 300), num(parts[1], -100, 100), num(parts[2], -100, 100)};
+    return {num(parts[0], zoom.low, zoom.high), num(parts[1], lowest, 100), num(parts[2], lowest, 100)};
+}
+
+// Two numbers from 0 to 100
+static void decodePair(const QJsonValue &v, int &first, int &second) {
+    first = num(v[0], 0, 100);
+    second = num(v[1], 0, 100);
+}
+
+// The texts used to have places in whole percent, and with a character they were
+// smaller and at the lower left. There was no fade towards its feet.
+static void decodeOldPlaces(const QJsonObject &obj, Cover &c) {
+    c.fade = 0;
+    c.low = !c.figure.isEmpty();
+    if (obj.contains("textZoom")) { // the first version, with one size for both texts
+        c.titlePose.zoom = c.subtitlePose.zoom = num(obj["textZoom"], textZoom.low, textZoom.high);
+        c.figurePose = decodePose(QJsonArray{obj["characterZoom"], obj["characterX"], obj["characterY"]},
+                                  figureZoom);
+    } else {
+        c.titlePose = decodePose(obj["titlePose"], textZoom, Cover::automatic);
+        c.subtitlePose = decodePose(obj["subtitlePose"], textZoom, Cover::automatic);
+        c.figurePose = decodePose(obj["characterPose"], figureZoom);
+    }
+    c.figurePose.x = qMax(-100, c.figurePose.x - 7); // it used to stand further to the left
+    for (auto [pose, percent] : {std::pair{&c.titlePose, 79}, {&c.subtitlePose, 71}}) {
+        if (c.low)
+            pose->zoom = qMax(textZoom.low, pose->zoom * percent / 100);
+        for (int *at : {&pose->x, &pose->y})
+            *at *= *at == Cover::automatic ? 1 : 10;
+    }
+}
+
+static Pose decodePlace(const QJsonValue &v, int &align) {
+    align = num(v[3], Cover::Left, Cover::Right);
+    return {num(v[0], textZoom.low, textZoom.high), num(v[1], Cover::automatic, 1000),
+            num(v[2], Cover::automatic, 1000)};
 }
 
 // The paths of the images are left as they are in the file.
@@ -508,42 +572,53 @@ static Cover decodeCover(const QJsonObject &obj) {
     c.japanese = obj["font"].toString();
     c.latin = obj["latinFont"].toString(c.japanese); // there used to be one font for both
     c.figure = obj["character"].toString();
-    c.mesh = num(obj["mesh"], 0, int(meshes().size()) - 1);
+    c.mesh = num(obj["mesh"], Analogous, int(meshes().size()) - 1);
     c.picture = obj["background"].toString();
     c.first = num(obj["firstSystem"], -1, 100000);
     c.blur = num(obj["blur"], 0, 100);
-    c.textZoom = num(obj["textZoom"], 40, 160);
-    c.figureZoom = num(obj["characterZoom"], 20, 400);
-    c.figureX = num(obj["characterX"], -100, 100);
-    c.figureY = num(obj["characterY"], -100, 100);
+    if (!obj.contains("titlePlace")) {
+        decodeOldPlaces(obj, c);
+        return c;
+    }
+    c.titlePose = decodePlace(obj["titlePlace"], c.titleAlign);
+    c.subtitlePose = decodePlace(obj["subtitlePlace"], c.subtitleAlign);
+    c.low = obj["lowerLeft"].toBool();
+    c.figurePose = decodePose(obj["characterPose"], figureZoom);
+    decodePair(obj["shadow"], c.shadow, c.shadowFar);
+    decodePair(obj["characterFade"], c.fade, c.fadeHeight);
     return c;
 }
 
-Project loadProject(const QString &path) {
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly) || f.size() > 4000000)
-        throw say("プロジェクトを読み込めません。", "The project could not be read.");
-    const auto obj = QJsonDocument::fromJson(f.readAll()).object();
-    Project p;
-    auto &e = p.edit;
+static Backdrop decodeBackdrop(const QJsonObject &obj) {
+    return {num(obj["mesh"], Backdrop::paper, int(gradients().size()) - 1), obj["picture"].toString(),
+            num(obj["blur"], 0, 100), num(obj["strength"], 0, 100),
+            num(obj["ink"], Backdrop::Automatic, Backdrop::White)};
+}
+
+static Piano decodePiano(const QJsonObject &obj) {
+    const auto percent = [&](const char *name) { return num(obj[name], 0, 100); };
+    return {obj["shown"].toBool(),
+            obj["midi"].toString(),
+            num(obj["shiftMs"], -Piano::farthest, Piano::farthest),
+            num(obj["height"], Piano::tall.low, Piano::tall.high),
+            num(obj["colour"], 0, Piano::colours - 1),
+            percent("bar"),
+            percent("beams"),
+            percent("sparks"),
+            percent("smoke")};
+}
+
+Edit decodeEdit(const QJsonObject &obj, const QDir &dir) {
+    Edit e;
     // Version 1 is the .svc.json format without audio, title size and 3-4 systems.
     const int version = obj.value("schemaVersion").toInt();
     if (version != 1 && version != 2)
         throw badProject();
-    // Paths are stored relative to the project file.
-    auto resolve = [&](const QString &name) {
-        return name.isEmpty() ? QString()
-                              : QDir::cleanPath(QFileInfo(path).absoluteDir().absoluteFilePath(name));
-    };
-    auto file = [&](const QString &key) { return resolve(obj.value(key).toString()); };
+    auto resolve = [&](const QString &name) { return absoluteFrom(dir, name); };
     auto image = [&](Gallery::Kind kind, const QString &name) {
         const auto ours = Gallery::fromProject(kind, name);
         return ours.isEmpty() ? resolve(name) : ours;
     };
-    p.source = file("source");
-    p.hash = obj.value("sha256").toString();
-    if (p.hash.size() != 64)
-        throw badProject();
     e.intro = num(obj["introMs"], 0, 10000);
     e.boundary = num(obj["cutPercent"], -1, 99);
     e.count = num(obj["systems"], 0, 4);
@@ -563,9 +638,17 @@ Project loadProject(const QString &path) {
     if (version > 1) {
         const int day = 86400000;
         e.titleZoom = num(obj["titleZoom"], 30, 300);
-        e.audioPath = file("audio");
+        e.audioPath = resolve(obj["audio"].toString());
         e.audioStart = num(obj["audioStartMs"], -day, day);
         e.audioEnd = num(obj["audioEndMs"], 0, day);
+    }
+    if (const auto backdrop = obj["backdrop"].toObject(); !backdrop.isEmpty()) {
+        e.backdrop = decodeBackdrop(backdrop);
+        e.backdrop.picture = image(Gallery::Backgrounds, e.backdrop.picture);
+    }
+    if (const auto piano = obj["piano"].toObject(); !piano.isEmpty()) {
+        e.piano = decodePiano(piano);
+        e.piano.midi = resolve(e.piano.midi);
     }
     if (const auto cover = obj["thumbnail"].toObject(); !cover.isEmpty()) {
         e.cover = decodeCover(cover);
@@ -589,5 +672,18 @@ Project loadProject(const QString &path) {
                 e.keys[index] = decodePose(it.value());
         }
     }
+    return e;
+}
+
+Project loadProject(const QString &path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly) || f.size() > 4000000)
+        throw say("プロジェクトを読み込めません。", "The project could not be read.");
+    const auto obj = QJsonDocument::fromJson(f.readAll()).object();
+    const auto dir = QFileInfo(path).absoluteDir();
+    Project p{absoluteFrom(dir, obj["source"].toString()), obj["sha256"].toString(),
+              decodeEdit(obj, dir)};
+    if (p.hash.size() != 64)
+        throw badProject();
     return p;
 }
