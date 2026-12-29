@@ -1,7 +1,7 @@
 #include "score.h"
 #include <cmath>
 
-// Matches a recording against the audio rendered from the score by comparing
+// Matches an audio file against the audio rendered from the score by comparing
 // how the loudness rises and falls. Timbre, overall volume and leading silence
 // may differ; the tempo has to be the same.
 namespace {
@@ -144,7 +144,7 @@ Match matchLoudness(const QVector<qint16> &reference, const QVector<qint16> &oth
     m.length = length(other);
     const int total = length(reference);
     if (total < 200 || m.length < 200)
-        throw say("音声が短すぎて、楽譜の演奏と比べられません。",
+        throw say("音声が短すぎて、楽譜の音と比べられません。",
                   "The audio is too short to compare with the score.");
 
     constexpr int fine = 10;
@@ -156,7 +156,7 @@ Match matchLoudness(const QVector<qint16> &reference, const QVector<qint16> &oth
     const auto refFirst = std::find_if(refLevel.begin(), refLevel.end(), audible);
     const auto first = std::find_if(level.begin(), level.end(), audible);
     if (refFirst == refLevel.end() || first == level.end())
-        throw say("音が入っていないため、楽譜の演奏と比べられません。",
+        throw say("音が入っていないため、楽譜の音と比べられません。",
                   "The audio is silent, so it cannot be compared with the score.");
 
     // Coarse over every position, then twice more around the best one.
@@ -168,7 +168,7 @@ Match matchLoudness(const QVector<qint16> &reference, const QVector<qint16> &oth
     best = search(a10, b10, best.lag * 5 - 12, best.lag * 5 + 12, prog);
     m.score = agreement(a10.rise, b10.rise, best.lag);
     // Measured with four pieces: other pieces stay below 0.06, the same piece is
-    // above 0.7, or 0.2 when the timing wanders like a live performance.
+    // above 0.7, or 0.2 when the timing wanders.
     m.matched = m.score >= .12;
     if (m.matched) {
         const auto count = qint64(a10.rise.size());

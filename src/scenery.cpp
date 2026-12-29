@@ -1,6 +1,7 @@
 // The quiet pictures on the backgrounds of the thumbnail. Each shows one thing at the
 // right and leaves the left to the texts.
 #include "motifs.h"
+#include "parts.h"
 #include <cmath>
 
 using namespace Motifs;
@@ -21,11 +22,16 @@ void Motifs::blur(QImage &image, int radius) {
             }
         }
     };
+    const Rows lines(image);
     for (int time = 0; radius > 0 && time < 3; ++time) {
-        for (int y = 0; y < image.height(); ++y)
-            pass(image.scanLine(y), image.width(), 4);
-        for (int x = 0; x < image.width(); ++x)
-            pass(image.bits() + x * 4, image.height(), image.bytesPerLine());
+        inParts(0, image.height(), [&](int from, int to) {
+            for (int y = from; y < to; ++y)
+                pass(lines.first + y * lines.step, image.width(), 4);
+        });
+        inParts(0, image.width(), [&](int from, int to) {
+            for (int x = from; x < to; ++x)
+                pass(lines.first + x * 4, image.height(), lines.step);
+        });
     }
 }
 
@@ -743,6 +749,8 @@ void paintScenery(QPainter &painter, const Mesh &mesh) {
         paintHills(painter, mesh);
     else if (const auto paint = all.value(mesh.motif, vignette(mesh.motif)))
         paint(painter, mesh.paints);
+    else if (const auto shape = abstraction(mesh.motif))
+        shape(painter, mesh.paints);
     else
         return;
     paintGrain(painter);

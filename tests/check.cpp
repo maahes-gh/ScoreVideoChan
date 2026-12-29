@@ -1,4 +1,9 @@
+#include "caption.h"
+#include "opening.h"
+#include "pace.h"
+#include "passage.h"
 #include "stage.h"
+#include "upright.h"
 #include "updates.h"
 #include <private/qzipreader_p.h>
 #include <private/qzipwriter_p.h>
@@ -61,6 +66,24 @@ static void checkLayout() {
                       "</score>";
     Assets a;
     readPages(a, {write("p.svg", svg)}, write("p.mpos", mpos));
+    {
+        // Before 4.7, MuseScore Studio used coarser units for its pages than for the positions.
+        auto older = mpos;
+        older.replace("x='200' y='800' sx='1600' sy='80'",
+                      "x='666.666667' y='2666.666667' sx='5333.333333' sy='266.666667'");
+        older.replace("x='200' y='1400' sx='1600' sy='80'",
+                      "x='666.666667' y='4666.666667' sx='5333.333333' sy='266.666667'");
+        Assets old;
+        readPages(old, {write("p.svg", svg)}, write("old.mpos", older));
+        CHECK(a.unit == 1 && old.unit < 1 && old.systems.size() == a.systems.size());
+        CHECK(qAbs(old.firstStaff - a.firstStaff) < .01);
+        for (int i = 0; i < a.systems.size(); ++i) {
+            const auto one = a.systems[i].bounds, two = old.systems[i].bounds;
+            CHECK(qAbs(one.top() - two.top()) < .01 && qAbs(one.height() - two.height()) < .01);
+            CHECK(qAbs(one.left() - two.left()) < .01 && qAbs(one.width() - two.width()) < .01);
+            CHECK(qAbs(a.systems[i].space - old.systems[i].space) < .01);
+        }
+    }
     a.duration = 2000;
     CHECK(a.systems.size() == 2 && a.headerEnd == 300);
     CHECK(a.systems[0].measure == 1 && a.systems[1].measure == 2);
@@ -534,9 +557,10 @@ static void checkThumbnail() {
         constexpr double margin = Thumbnail::margin;
         CHECK(title.left() == margin && subtitle.left() == margin && title.bottom() < subtitle.top());
         CHECK(low ? qAbs(subtitle.bottom() - (720 - margin)) < .01 : title.top() == margin);
-        for (auto [part, pose] : {std::pair{Thumbnail::Title, &Cover::titlePose},
-                                  {Thumbnail::Subtitle, &Cover::subtitlePose},
-                                  {Thumbnail::Figure, &Cover::figurePose}}) {
+        for (auto [part, pose] :
+             {std::pair<Thumbnail::Part, Pose Cover::*>{Thumbnail::Title, &Cover::titlePose},
+              {Thumbnail::Subtitle, &Cover::subtitlePose},
+              {Thumbnail::Figure, &Cover::figurePose}}) {
             const bool figure = part == Thumbnail::Figure;
             if (figure && !beside)
                 continue;
@@ -792,7 +816,7 @@ static void checkGallery() {
         return false;
     };
     const auto stock = Gallery::files(Gallery::Transitions);
-    CHECK(stock.size() == 16 && Gallery::files(Gallery::Backgrounds).isEmpty());
+    CHECK(stock.size() == 36 && Gallery::files(Gallery::Backgrounds).isEmpty());
     CHECK(!Gallery::added("mesh/9")); // neither this folder nor the own one exists
     CHECK(Gallery::toProject(dir.filePath("gone/a.png")).isEmpty());
     for (const auto &file : stock) {
@@ -894,7 +918,7 @@ static void checkTemplates() {
     const auto named = [](Templates::Kind kind) {
         QMap<QString, Edit> result;
         for (const auto &look : Templates::own(kind))
-            result[look.name] = look.edit;
+            result[look.name] = Templates::only(kind, look.edit); // without its origin
         return result;
     };
     CHECK(Templates::own(Video).isEmpty() && Templates::own(Thumbnails).isEmpty());
@@ -928,7 +952,7 @@ static void checkTemplates() {
     // The defaults change nothing that belongs to the piece, and neither its thumbnail.
     CHECK(restyled(piece, {}) == piece);
     auto both = restyled(piece, look);
-    CHECK(both.titleZoom == 150 && both.fade == 700 && both.maskPath == look.maskPath && both.fps == 60);
+    CHECK(both.titleZoom == 150 && both.fade == 700 && both.maskPath == look.maskPath && both.fps == 30);
     CHECK(both.cover == piece.cover && restyled(both, {}) == piece);
     CHECK(both.backdrop == look.backdrop && both.piano.on && both.piano.smoke == 5 &&
           both.piano.midi == piece.piano.midi && both.piano.shift == 40);
@@ -949,6 +973,7 @@ static void checkTemplates() {
     styled = restyled(piece.cover, style);
     CHECK(styled.figure == style.figure && styled.figurePose == Pose{});
 
+    look.fps = 30; // belongs to the export
     // Both kinds are stored on their own, also under the same name.
     Templates::save(Video, "いつもの", both);
     Templates::save(Video, "B \"/:*", {});
@@ -969,7 +994,7 @@ static void checkTemplates() {
     // Presets: usable, different from each other, the first one is the usual look.
     for (auto kind : {Video, Thumbnails}) {
         const auto presets = Templates::presets(kind);
-        CHECK(presets.size() == 72 && presets.first().edit == Edit{});
+        CHECK(presets.size() == 144 && Templates::only(kind, presets.first().edit) == Edit{});
         for (const auto &preset : presets) {
             CHECK(preset.preset && !preset.about.isEmpty() && !preset.group.isEmpty());
             CHECK(preset.edit.maskPath.isEmpty() || !readMask(preset.edit.maskPath).isNull());
@@ -1002,7 +1027,7 @@ static void checkTemplates() {
             bare.append(preset.key); // its keys would look cut out
         dark += !on.backdrop.blank() && gradients()[on.backdrop.mesh].dark;
     }
-    CHECK(pianos == 66 && dazzling.isEmpty() && bare.isEmpty() && dark == 12);
+    CHECK(pianos == 138 && dazzling.isEmpty() && bare.isEmpty() && dark == 58);
     // The notes on a thumbnail are slanted as usual, with few exceptions.
     int level = 0;
     for (const auto &preset : Templates::presets(Thumbnails)) {
@@ -1015,17 +1040,28 @@ static void checkTemplates() {
     for (const auto &preset : Templates::presets(Video))
         if (blocks.isEmpty() || blocks.last() != preset.group)
             blocks.append(preset.group);
-    CHECK(blocks.size() == 6 && blocks.removeDuplicates() == 0);
+    CHECK(blocks.size() == 13 && blocks.removeDuplicates() == 0);
 
     // The samples: each shows its own template, whatever the size.
     for (auto kind : {Video, Thumbnails}) {
         QList<QImage> samples;
-        for (int i : {0, 1, 13, 30, 47, 71}) {
+        for (int i : {0, 1, 13, 47, 80, 143}) {
             samples.append(Templates::sample(kind, Templates::presets(kind)[i], QSize(132, 74)));
             CHECK(samples.last().size() == QSize(132, 74));
             for (int k = 0; k + 1 < samples.size(); ++k)
                 CHECK(samples[k] != samples.last());
         }
+    }
+    // They show the score and not the title that comes before it.
+    for (auto pale : Templates::presets(Video).mid(2, 12)) {
+        const auto picture = Templates::sample(Video, pale, QSize(320, 180));
+        int ink = 0;
+        for (int y = 20; y < 100; ++y)
+            for (int x = 60; x < 260; ++x)
+                ink += qGray(picture.pixel(x, y)) < 150;
+        CHECK(ink > 300);
+        pale.edit.opening = {};
+        CHECK(Templates::sample(Video, pale, QSize(320, 180)) == picture);
     }
     CHECK(countInk(Templates::sample(Video, Templates::presets(Video)[0], QSize(640, 360)), Qt::white) <
           640 * 360 * .95); // there is a score on it
@@ -1253,7 +1289,7 @@ static double contrast(const QColor &a, const QColor &b) {
 static void checkBackdrop() {
     QTemporaryDir dir;
     const QSize size(320, 180);
-    CHECK(gradients().size() == 82);
+    CHECK(gradients().size() == 160);
     const auto blank = groundOf({}, size);
     CHECK(!blank.tone.dark && blank.tone.ink == Qt::black &&
           countInk(blank.image, Qt::white) == 320 * 180);
@@ -1272,6 +1308,27 @@ static void checkBackdrop() {
         for (int k = 0; k < i; ++k)
             CHECK(QLatin1String(gradients()[k].japanese) != QLatin1String(gradients()[i].japanese));
     }
+    // The colours do not depend on the size, nor do those that follow the key.
+    for (int i = 0; i < gradients().size(); i += 7)
+        for (int strength : {65, 100}) {
+            Backdrop drop;
+            drop.mesh = i == 14 ? 17 : i; // the one in which it was found
+            drop.keys = true;
+            drop.strength = strength;
+            QList<QColor> seen;
+            for (const QSize shown : {QSize(320, 180), QSize(1280, 720)}) {
+                auto ground = groundOf(drop, shown);
+                Mood mood;
+                mood.turn = 90;
+                mood.tint = .025;
+                follow(ground.image, ground.mean, mood, shown.height());
+                seen.append(ground.image.scaled(1, 1, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                                .pixelColor(0, 0));
+            }
+            CHECK(qAbs(seen[0].red() - seen[1].red()) < 4 &&
+                  qAbs(seen[0].green() - seen[1].green()) < 4 &&
+                  qAbs(seen[0].blue() - seen[1].blue()) < 4);
+        }
     // An own image, more and more blurred
     QImage stripes(640, 360, QImage::Format_RGB32);
     for (int y = 0; y < stripes.height(); ++y)
@@ -1372,9 +1429,10 @@ static void checkPictures() {
     int middle = 0;
     while (!plan.change(middle) || plan.change(middle).to != 1)
         CHECK(++middle < 5000);
-    middle += edit.fade / 2;
-    const int half = kept(middle);
-    CHECK(half > 25 && half < 75 && kept(6000) < 20);
+    // It gives way quickly at first and then settles.
+    const int first = kept(middle + edit.fade / 4), half = kept(middle + edit.fade * 2 / 5);
+    CHECK(first > half && half > 25 && half < 75 && half > kept(middle + edit.fade * 3 / 5) &&
+          kept(6000) < 20);
 }
 
 // Two systems that fit on a screen stay together when the piano takes room.
@@ -1500,237 +1558,908 @@ static void checkPiano() {
         CHECK(first.frame(plan, 1400, size).size() == QSize(size, size * 9 / 16));
 }
 
+// Four measures, the second and third of which are played twice, and a rest that hides
+// one measure.
+static QString musicFile(const QTemporaryDir &dir) {
+    const QByteArray note = "<note><duration>4</duration></note>";
+    const auto sign = [](const QByteArray &type) {
+        return "<direction><direction-type>" + type + "</direction-type></direction>";
+    };
+    const auto key = [](int fifths) {
+        return "<attributes><key><fifths>" + QByteArray::number(fifths) + "</fifths></key></attributes>";
+    };
+    const QByteArray file =
+        "<?xml version='1.0'?><score-partwise><work><work-title>タイトル</work-title></work>"
+        "<credit><credit-type>title</credit-type><credit-words>本当の題</credit-words></credit>"
+        "<credit><credit-type>subtitle</credit-type><credit-words>副題</credit-words></credit>"
+        "<credit><credit-type>composer</credit-type><credit-words>Composed by A. B.\n</credit-words>"
+        "<credit-words>Transcribed and arranged by C</credit-words></credit>"
+        "<part-list/><part id='P1'><measure number='1'><attributes><time><beats>3</beats><beat-type>4"
+        "</beat-type></time></attributes>" +
+        key(0) + "<direction><sound tempo='120'/></direction>" + sign("<dynamics><p/></dynamics>") +
+        note + "</measure><measure number='2'>" + sign("<rehearsal> A  1 </rehearsal>") + key(1) +
+        sign("<wedge type='crescendo'/>") + note + sign("<wedge type='stop'/>") +
+        "</measure><measure number='3'><attributes><measure-style><multiple-rest>2</multiple-rest>"
+        "</measure-style></attributes>" +
+        sign("<rehearsal>B</rehearsal>") + sign("<dynamics><ff/></dynamics>") + note +
+        "</measure><measure number='4'>" + sign("<rehearsal>hidden</rehearsal>") + note +
+        "</measure><measure number='5'>" + key(-5) + "<sound tempo='90.4'/>" + note +
+        "</measure></part></score-partwise>";
+    const auto path = dir.filePath("music.musicxml");
+    QFile out(path);
+    CHECK(out.open(QIODevice::WriteOnly) && out.write(file) == file.size());
+    return path;
+}
+
+static void checkMusic() {
+    QTemporaryDir dir;
+    const auto file = musicFile(dir);
+    const auto credits = readCredits(file);
+    CHECK(credits.title == "本当の題" && readNumbers(file) == (QList<int>{1, 2, 3, 5}));
+    Music music;
+    music.bars = {{0, 0, 1}, {1000, 1, 2}, {2000, 2, 3}, {4000, 1, 2}, {5000, 2, 3}, {7000, 3, 5}};
+    auto other = music;
+    readMusic(other, file, 3); // of another score
+    CHECK(other.marks.isEmpty() && other.keys.isEmpty() && other.subtitle == "副題");
+    readMusic(music, file, 4);
+    CHECK(music.subtitle == "副題" && music.composer == "A. B." && music.arranger == "C");
+    CHECK(music.marks.size() == 4 && music.marks[0].text == "A 1" && music.marks[0].ms == 1000 &&
+          music.marks[1].text == "B" && music.marks[2].ms == 4000 && music.marks[3].ms == 5000);
+    CHECK(music.keys.size() == 3 && music.keys[1].ms == 1000 && music.keys[2].fifths == -5);
+    CHECK(music.times == QStringList{"3/4"} && music.tempi == (QList<double>{120, 90.4}));
+    // Soft, then louder and louder until the second sign, which stays.
+    const auto at = [&](int ms) { return music.loudnessAt(ms); };
+    CHECK(qAbs(at(400) + .5) < .01 && at(1300) < at(1600) && at(1600) < at(1900) && at(1900) < .75);
+    CHECK(qAbs(at(3000) - .75) < .01 && qAbs(at(9000) - .75) < .01 && at(-500) == at(0));
+    CHECK(Music().loudnessAt(5) == 0 && Music().turnAt(5) == 0);
+    // Turns the shorter way round, and slowly.
+    CHECK(music.turnAt(500) == 0 && music.turnAt(3000) == 1 && music.turnAt(9000) == -5);
+    CHECK(music.turnAt(7000) < 1 && music.turnAt(7000) > -5);
+    // Every number leads to a measure, also one inside the long rest.
+    CHECK(music.find(2) == 1 && music.find(2, 2) == 3 && music.find(4) == 2 && music.find(4, 3) == 4 &&
+          music.find(5) == 5 && music.find(6) == -1 && music.lowest() == 1 && music.highest() == 5);
+    CHECK(music.barAt(-5) == 0 && music.barAt(3999) == 2 && music.barAt(4000) == 3);
+
+    CHECK(keyName(0, false) == "ハ長調" && keyName(0, true) == "イ短調" &&
+          keyName(-3, true) == "ハ短調" && keyName(3, {}) == "イ長調 / 嬰ヘ短調" &&
+          keyName(-7, false) == "変ハ長調" && keyName(7, true) == "嬰イ短調");
+    QList<Note> notes;
+    for (int k = 0; const int step : {57, 60, 64, 69, 57, 59, 60, 68, 69, 64, 57})
+        notes.append({k * 500, k * 500 + 500, step, 80, 0}), ++k;
+    CHECK(soundsMinor(notes, 0, 0, 9000) == true && !soundsMinor(notes, 0, 0, 900));
+    for (auto &note : notes)
+        note.key += note.key == 68 ? -1 : 3; // C, E flat... in the key of E flat
+    CHECK(soundsMinor(notes, -3, 0, 9000) == true);
+    for (int k = 0; auto &note : notes)
+        note.key = std::array{60, 64, 67, 72, 60, 62, 64, 65, 67, 71, 72}[size_t(k++)];
+    CHECK(soundsMinor(notes, 0, 0, 9000) == false);
+}
+
+// A piece of 20 s with a mark every few measures.
+static void fillPiece(Assets &a) {
+    a.pages = {{"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 1000'><rect width='1000' "
+                "height='1000' fill='black'/></svg>",
+                QRectF(0, 0, 1000, 1000)}};
+    a.systems = {{0, {0, 0, 1000, 200}, 10}, {0, {0, 300, 1000, 200}, 10}};
+    a.runs = {{0, 0}, {1, 8000}};
+    a.headerEnd = 100;
+    a.firstStaff = 250;
+    for (int k = 0; k < 10; ++k) {
+        a.beats.append(k * 2000);
+        a.music.bars.append({k * 2000, k % 8, k % 8 + 1}); // the last two are the first ones again
+    }
+    a.duration = 20000;
+}
+
+static void checkCut() {
+    Assets a;
+    fillPiece(a);
+    Edit e;
+    e.count = 1;
+    const auto plan = arrange(a, e);
+    CHECK(plan.intro == 2000 && plan.from == 0 && plan.to == 22000);
+    CHECK(cut(plan, {}, a.music).to == 22000);
+    auto part = cut(plan, {Extent::Bars, 3, 5}, a.music);
+    CHECK(part.from == 6000 && part.to == 12000);
+    // The fades are at the ends of the part, and the change between is as before.
+    CHECK(part.change(6000).from == Change::Blank && part.change(6000).to == 0 && !part.change(6300));
+    CHECK(part.change(10000).from == 0 && part.change(10000).to == 1);
+    CHECK(part.change(11999).to == Change::Blank && !part.change(11600));
+    CHECK(plan.change(6000).length == 0 && !plan.change(11999));
+    // The last measure may be a repeat of an earlier one.
+    part = cut(plan, {Extent::Bars, 8, 2}, a.music);
+    CHECK(part.from == 16000 && part.to == 18000); // the end lies before the beginning
+    CHECK(cut(plan, {Extent::Bars, 1, 8}, a.music).from == 2000);
+    CHECK(cut(plan, {Extent::Bars, 99, 99}, a.music).to > 2000);
+    part = cut(plan, {Extent::Times, 1, 1, 21900, 90000}, a.music);
+    CHECK(part.to == 22000 && part.from == 21500);
+    part = cut(plan, {Extent::Times, 1, 1, 5000, 4000}, a.music);
+    CHECK(part.from == 5000 && part.to == 5500);
+    e.fadeIn = e.fadeOut = false;
+    part = cut(arrange(a, e), {Extent::Times, 1, 1, 5000, 9000}, a.music);
+    CHECK(!part.change(5000) && !part.change(8999));
+    // One renderer keeps the two apart.
+    Renderer both(a), own(a);
+    e.fadeIn = e.fadeOut = true;
+    const auto whole = arrange(a, e);
+    part = cut(whole, {Extent::Times, 1, 1, 10000, 12000}, a.music);
+    both.frame(whole, 10100, 320);
+    CHECK(both.frame(part, 10100, 320) == own.frame(part, 10100, 320));
+    CHECK(own.frame(part, 10000, 320).pixelColor(160, 90) == Qt::white);
+}
+
+static void checkCaption() {
+    Assets a;
+    fillPiece(a);
+    a.duration = 64000;
+    a.credits = {"曲 <1>", "作曲 A / 編曲 B"};
+    a.music.marks = {{4000, "A"}, {24000, "B"}, {28000, "C"}, {50000, "A"}};
+    a.music.keys = {{0, 0}, {24000, -3}};
+    a.music.tempi = {120, 90};
+    a.music.times = {"4/4"};
+    Edit e;
+    const auto plan = arrange(a, e);
+    const auto lines = [&](const Plan &p, bool tidy = false) {
+        QStringList result;
+        for (const auto &c : chosenChapters(a, p, e.caption, tidy))
+            result.append(stampOf(c.seconds) + " " + c.name);
+        return result;
+    };
+    CHECK(lines(plan) ==
+          (QStringList{"0:00 タイトル", "0:02 Intro", "0:06 A", "0:26 B", "0:30 C", "0:52 A"}));
+    CHECK(lines(plan, true) == (QStringList{"0:00 A", "0:30 C", "0:52 A"}));
+    CHECK(!showsChapters(chosenChapters(a, plan, {}, false), 66) &&
+          showsChapters(chosenChapters(a, plan, {}, true), 66));
+    e.caption.names = {{Chapter::opening, "イントロ"}, {0, " Aメロ "}, {3, ""}};
+    e.caption.without = {1, Chapter::title};
+    CHECK(lines(plan) == (QStringList{"0:00 イントロ", "0:06 Aメロ", "0:30 C", "0:52 A"}));
+    // Only a part: the section that is under way comes first.
+    CHECK(lines(cut(plan, {Extent::Times, 1, 1, 20000, 40000}, a.music)) ==
+          (QStringList{"0:00 Aメロ", "0:10 C"}));
+    CHECK(stampOf(3725) == "1:02:05" && stampOf(59) == "0:59");
+
+    CaptionStyle style;
+    CHECK(captionOf(a, plan, {}, style).contains("\n0:00 A\n0:30 C\n0:52 A"));
+    style.footer = "いつもの文\n";
+    style.tidy = false;
+    const auto text = captionOf(a, plan, e.caption, style);
+    CHECK(text.startsWith("曲 ＜1＞\n\n作曲: 作曲 A / 編曲 B\n\n") && text.endsWith("\n\nいつもの文"));
+    CHECK(text.contains("ハ長調 / イ短調、変ホ長調 / ハ短調") && text.contains("♩=90〜120") &&
+          text.contains("0:06 Aメロ"));
+    e.caption.named = true;
+    e.caption.title = "別の題";
+    e.caption.comment = "ひとこと";
+    CHECK(captionOf(a, plan, e.caption, {true, false, false}) == "別の題\n\nひとこと");
+    a.music.marks.clear();
+    e.intro = 0;
+    CHECK(!captionOf(a, arrange(a, e), {}, {}).contains("0:00")); // one chapter says nothing
+}
+
+static void checkShorts() {
+    Assets a;
+    fillPiece(a);
+    Edit e;
+    e.fade = 0;
+    e.shorts.title = "題名";
+    e.shorts.subtitle = "副題";
+    const auto plan = arrange(a, e);
+    Upright upright(a);
+    const auto draw = [&](const Shorts &s, int ms = 4000) { return upright.frame(plan, s, ms); };
+    auto &s = e.shorts;
+    const auto first = draw(s);
+    using T = Thumbnail;
+    const auto video = upright.spots()[T::Figure].area;
+    CHECK(first.size() == QSize(1080, 1920) && first.depth() == 32 && first.bytesPerLine() == 1080 * 4);
+    CHECK(video.width() == 1080 && video.height() == 607 && qAbs(video.center().y() - 960) < 1);
+    // The usual video is in the middle, as it is.
+    Renderer renderer(a);
+    CHECK(first.copy(video.toRect()) == renderer.frame(plan, 4000, 1080).convertToFormat(first.format()));
+    const auto areas = [&] {
+        return std::array{upright.spots()[T::Title].area, upright.spots()[T::Subtitle].area};
+    };
+    CHECK(areas()[0].bottom() < video.top() && areas()[1].top() > video.bottom());
+    CHECK(qAbs(areas()[0].center().x() - 540) < 1);
+    s.place = Shorts::Above;
+    draw(s);
+    CHECK(areas()[0].bottom() < areas()[1].top() && areas()[1].bottom() < video.top());
+    s.place = Shorts::Below;
+    draw(s);
+    CHECK(areas()[0].bottom() < areas()[1].top() && areas()[0].top() > video.bottom());
+    s.titlePose = {100, 1000, 0};
+    s.titleAlign = Wording::Right;
+    draw(s);
+    CHECK(areas()[0].top() == 0 && qAbs(areas()[0].right() - 1080) < .01);
+    // Moved and in other sizes, also larger than the picture
+    for (const auto &pose : {Pose{40, -50, 40}, {250, 100, -100}, {100, 0, 0}}) {
+        s.video = pose;
+        CHECK(draw(s).size() == Shorts::size && upright.spots()[T::Figure].zoom == pose.zoom);
+    }
+    // What lies behind: clear, blurred, or nothing but paper
+    s = {};
+    s.shadow = s.light = 0;
+    const auto steepest = [&](const QImage &image) { // step between two rows of the upper part
+        int most = 0;
+        for (int y = 40; y < 600; ++y)
+            most = qMax(most, qAbs(qGray(image.pixel(500, y)) - qGray(image.pixel(500, y + 1))));
+        return most;
+    };
+    s.blur = 0;
+    const int clear = steepest(draw(s));
+    s.blur = 100;
+    CHECK(clear > 20 && steepest(draw(s)) < clear / 4);
+    s.strength = 0;
+    CHECK(steepest(draw(s)) == 0 && draw(s).pixelColor(20, 40) == Qt::white);
+    s.light = -50;
+    CHECK(qAbs(draw(s).pixelColor(20, 40).red() - 128) <= 1);
+    s.light = 50;
+    s.ink = Backdrop::White; // on dark paper
+    CHECK(draw(s).pixelColor(20, 40).red() > 130 && draw(s).pixelColor(20, 40).red() < 145);
+    s.corner = 100;
+    s.shadow = 100;
+    s.video.zoom = 80;
+    const auto framed = draw(s);
+    const auto corner = upright.spots()[T::Figure].area.topLeft().toPoint() + QPoint(3, 3);
+    CHECK(framed.pixelColor(corner) != renderer.frame(plan, 4000, 864).pixelColor(3, 3));
+    // The same whatever was drawn before
+    Upright other(a);
+    CHECK(other.frame(plan, s, 4000) == framed);
+}
+
+static void checkMoods() {
+    Assets a;
+    fillPiece(a);
+    a.music.loudness = {{0, -1}, {8000, -1}, {8000, 1}, {20000, 1}};
+    a.music.keys = {{0, 0}, {12000, 3}};
+    Edit e;
+    e.fade = e.intro = 0;
+    const auto at = [&](const Edit &edit, int ms) {
+        return Renderer(a).frame(arrange(a, edit), ms, 320).pixelColor(3, 3);
+    };
+    const auto light = [](const QColor &c) { return tintOf(c).light; };
+    const auto usual = at(e, 1000);
+    CHECK(usual == Qt::white && e.plain());
+    e.backdrop.dynamics = true;
+    CHECK(!e.plain() && light(at(e, 1000)) < .9 && light(at(e, 1000)) > .8);
+    CHECK(light(at(e, 11000)) > .995); // white paper cannot be lighter
+    CHECK(light(at(e, 8000)) > light(at(e, 1000)) && light(at(e, 8000)) < light(at(e, 11000)));
+    const auto half = light(at(e, 1000));
+    e.backdrop.sway = 100;
+    CHECK(light(at(e, 1000)) < half);
+    e.backdrop.sway = 0;
+    CHECK(at(e, 1000) == Qt::white);
+    e.backdrop.sway = 50;
+    for (int mesh : {2, 9}) { // a pale and a dark one
+        e.backdrop.mesh = mesh;
+        e.backdrop.dynamics = e.backdrop.keys = false;
+        const auto calm = at(e, 11000);
+        e.backdrop.dynamics = true;
+        CHECK(light(at(e, 1000)) < light(at(e, 11000)) - .05);
+        e.backdrop.dynamics = false;
+        e.backdrop.keys = true;
+        // The first key leaves the colours alone, the next one turns them by 90 degrees.
+        CHECK(contrast(at(e, 1000), calm) < 1.03);
+        const auto before = tintOf(at(e, 1000)), after = tintOf(at(e, 15000));
+        const double turn = std::fmod(after.hue - before.hue + 720, 360);
+        CHECK(turn > 65 && turn < 115 && qAbs(after.light - before.light) < .03);
+    }
+    // White paper gets a trace of colour that turns with the key.
+    e.backdrop = {};
+    e.backdrop.keys = true;
+    const auto first = tintOf(at(e, 1000)), second = tintOf(at(e, 15000));
+    CHECK(first.light > .93 && first.chroma > .006 && first.chroma < .05);
+    CHECK(second.chroma > .006 && qAbs(std::fmod(second.hue - first.hue + 720, 360) - 90) < 35);
+    // The keys of the piano stay as they are, and the order of the frames does not matter.
+    e.piano.on = true;
+    e.backdrop.dynamics = true;
+    const auto plan = arrange(a, e);
+    Renderer one(a), two(a);
+    const auto late = one.frame(plan, 15000, 320);
+    for (int ms : {1000, 8100, 11500, 15000})
+        CHECK(two.frame(plan, ms, 320).copy(0, 155, 320, 24) == late.copy(0, 155, 320, 24));
+    CHECK(two.frame(plan, 15000, 320) == late);
+    // Nothing happens in a score that does not say anything.
+    a.music = {};
+    e.piano.on = false;
+    CHECK(at(e, 1000) == Qt::white);
+}
+
+static void checkForce() {
+    Assets a;
+    fillPiece(a);
+    a.notes = {{1000, 3000, 40, 33, 0}, {1000, 3000, 64, 80, 0}, {1000, 3000, 88, 112, 0}};
+    Edit e;
+    e.intro = e.fade = 0;
+    e.backdrop.mesh = 9;
+    e.piano.on = true;
+    e.piano.bar = e.piano.sparks = e.piano.smoke = 0;
+    // The light above a key between two heights, as more than there is without a note
+    const auto lit = [&](int key, int low, int high) {
+        const auto plan = arrange(a, e);
+        Renderer r(a);
+        const auto image = r.frame(plan, 1400, 960), calm = r.frame(plan, 500, 960);
+        const int x = (key == 40 ? 11 : key == 64 ? 25 : 39) * 960 / 52 + 9, edge = plan.stage / 2;
+        qint64 sum = 0;
+        for (int y = edge - high; y < edge - low; ++y)
+            for (int dx = -4; dx <= 4; ++dx)
+                sum += qGray(image.pixel(x + dx, y)) - qGray(calm.pixel(x + dx, y));
+        return sum;
+    };
+    const auto softUsual = lit(40, 0, 20), loudUsual = lit(88, 0, 20), farUsual = lit(88, 100, 160);
+    e.piano.taller = true;
+    CHECK(lit(88, 100, 160) > farUsual * 1.3 && lit(40, 60, 120) < lit(88, 60, 120) / 4);
+    e.piano.taller = false;
+    e.piano.brighter = true;
+    CHECK(lit(40, 0, 20) < softUsual * .7 && lit(88, 0, 20) >= loudUsual);
+    CHECK(lit(40, 0, 20) < lit(64, 0, 20) && lit(64, 0, 20) < lit(88, 0, 20));
+}
+
+// The title in a design of the program: its words, its motion and when it stands still.
+static void checkOpening() {
+    Assets a;
+    fillPiece(a);
+    a.credits.title = "題";
+    a.music.composer = "人";
+    a.music.arranger = "編曲 別の人";
+    a.music.subtitle = "副題";
+    CHECK(wordsOf(a, {}).title == "題" && wordsOf(a, {}).subtitle == "副題");
+    CHECK(wordsOf(a, {}).credit.contains("人") && wordsOf(a, {}).credit.count("編曲") == 1);
+    Opening own;
+    own.named = true;
+    own.title = "自分の題";
+    own.maker = "作った人";
+    CHECK(wordsOf(a, own) == own);
+    a.credits.title.clear();
+    a.source = "C:/曲/無題.msczchan";
+    CHECK(wordsOf(a, {}).title == "無題");
+    Edit e;
+    e.fadeIn = false;
+    const auto frame = [&](const Edit &edit, int ms) {
+        return Renderer(a).frame(arrange(a, edit), ms, 320);
+    };
+    const auto blank = countInk(frame(e, 1900), Qt::white);
+    const auto alike = [](const QImage &x, const QImage &y) { // but for the very end of a movement
+        int most = 0;
+        for (int row = 0; row < x.height(); ++row)
+            for (int k = 0; k < x.width(); ++k)
+                most = qMax(most, qAbs(qGray(x.pixel(k, row)) - qGray(y.pixel(k, row))));
+        return most < 8;
+    };
+    for (int design = 1; design < designs().size(); ++design) {
+        e.opening.design = design;
+        const auto plan = arrange(a, e);
+        const int still = TitleCard::settled(e.opening, plan.intro),
+                  there = TitleCard::complete(e.opening, plan.intro);
+        CHECK(there > 300 && there < plan.intro);
+        const auto complete = frame(e, there);
+        // It begins without its words, and either stands still or never stops.
+        CHECK(complete != frame(e, 0));
+        CHECK(still == TitleCard::never || (still == there && alike(frame(e, 1690), complete)));
+        // Without motion it is there at once.
+        e.opening.motion = Opening::still;
+        CHECK(TitleCard::settled(e.opening, plan.intro) == 0 && frame(e, 0) == frame(e, 1200));
+        e.opening.motion = 0;
+    }
+    e.opening.design = 1;
+    // A title that comes in by itself needs no fade before it, but the printed one does.
+    e.fadeIn = true;
+    CHECK(!arrange(a, e).change(0) || arrange(a, e).change(0).from != Change::Blank);
+    e.opening = {};
+    CHECK(arrange(a, e).change(0).from == Change::Blank && blank > 0);
+    // While it is not played, the beginning shows the complete title.
+    e.opening.design = 3;
+    auto plan = arrange(a, e);
+    CHECK(stillAt(plan, 700) == 700 && plan.edit.fadeIn);
+    CHECK(stillAt(plan, 0) == TitleCard::complete(e.opening, plan.intro) && !plan.edit.fadeIn);
+    e.intro = 0;
+    plan = arrange(a, e);
+    CHECK(stillAt(plan, 0) == 0);
+    // A score without a printed title can have one of these.
+    a.headerEnd = 0;
+    e.intro = 1500;
+    CHECK(arrange(a, e).intro == 1500);
+    e.opening.design = 0;
+    CHECK(arrange(a, e).intro == 0);
+    // A template brings the design. What it says belongs to the piece and its maker.
+    Edit piece;
+    piece.opening = own;
+    piece.opening.icon = "icon.png";
+    Edit look;
+    look.opening.design = 7;
+    look.opening.colour = 4;
+    look.opening.title = "他人の題";
+    look.opening.maker = "他人";
+    const auto both = restyled(piece, look).opening;
+    CHECK(both.design == 7 && both.colour == 4 && both.title == own.title && both.maker == own.maker);
+    CHECK(both.icon == "icon.png" && both.named);
+    // An icon that is gone is told, not ignored.
+    e.opening = piece.opening;
+    e.opening.design = 25;
+    a.headerEnd = 100;
+    CHECK(fails([&] { frame(e, 1000); }));
+}
+
+// Where a look comes from is kept apart from the look itself.
+static void checkOrigins() {
+    for (auto kind : {Templates::Video, Templates::Thumbnails})
+        for (const auto &look : Templates::presets(kind)) {
+            auto edit = Templates::apply(kind, {}, look);
+            CHECK(Templates::originIn(kind, edit) == look.key && Templates::fits(kind, edit, look));
+            Templates::originIn(kind, edit).clear();
+            CHECK(Templates::fits(kind, edit, look) && Templates::match(kind, edit) == look.key);
+            (kind == Templates::Video ? edit.margin : edit.cover.blur) = 3;
+            CHECK(!Templates::fits(kind, edit, look));
+        }
+    QTemporaryDir dir;
+    Assets a;
+    a.hash = QString(64, 'a');
+    a.source = dir.filePath("a.msczchan");
+    Edit e;
+    e.origin = "preset/cherry";
+    e.cover.origin = "own/私の";
+    e.opening = {9, 4, 5, "Zen Old Mincho", "Questrial", true, "題", "副", "作", "名", {}, Opening::Soft};
+    e.opening.icon = dir.filePath("顔.png");
+    e.piano.keys = true;
+    saveProject(a, e, dir.filePath("a.svchan"));
+    CHECK(loadProject(dir.filePath("a.svchan")).edit == e);
+}
+
+// With a new key the light of the piano turns in the same direction as the background.
+static void checkKeyLight() {
+    Assets a;
+    fillPiece(a);
+    a.music.keys = {{0, 0}, {12000, 3}};
+    a.notes = {{1000, 3000, 64, 100, 0}, {15000, 17000, 64, 100, 0}};
+    Edit e;
+    e.intro = e.fade = 0;
+    e.backdrop.mesh = 9;
+    e.piano.on = true;
+    e.piano.colour = 13;
+    const auto lit = [&](int ms) {
+        const auto plan = arrange(a, e);
+        return tintOf(
+            Renderer(a).frame(plan, ms, 960).pixelColor(25 * 960 / 52 + 9, plan.stage / 2 + 60));
+    };
+    const auto same = [](const Tint &x, const Tint &y) {
+        return qAbs(std::remainder(x.hue - y.hue, 360)) < 8;
+    };
+    CHECK(same(lit(1400), lit(15400)));
+    e.piano.keys = true;
+    const auto first = lit(1400), second = lit(15400);
+    const double turn = std::fmod(second.hue - first.hue + 720, 360);
+    CHECK(turn > 60 && turn < 120);
+    a.music.keys = {{0, 0}};
+    CHECK(same(lit(1400), lit(15400)));
+}
+
+static void checkSharing() {
+    using namespace Templates;
+    QTemporaryDir dir, first, second;
+    QImage picture(40, 30, QImage::Format_RGB32);
+    picture.fill(QColor(200, 210, 240));
+    const auto background = dir.filePath("背景 1.png"), figure = dir.filePath("人物.png");
+    CHECK(picture.save(background) && picture.save(figure));
+    Gallery::folder = first.path();
+    Edit edit;
+    edit.fade = 700;
+    edit.maskPath = Gallery::files(Gallery::Transitions)[1];
+    edit.backdrop.picture = background;
+    edit.piano.on = edit.piano.taller = true;
+    edit.keys[5] = {120, 0, 0};
+    edit.shorts.title = "秘密";
+    edit.opening = {.design = 7, .colour = 4, .named = true, .title = "秘密", .maker = "秘密の人"};
+    edit.opening.icon = figure;
+    edit.audioPath = dir.filePath("音声.wav");
+    edit.cover.figure = figure;
+    edit.cover.mesh = 3;
+    const auto file = dir.filePath("淡い 青.svtemplate"), cover = dir.filePath("表紙.svtemplate");
+    share(Video, edit, file);
+    share(Thumbnails, edit, cover);
+    QFile written(file);
+    CHECK(written.open(QIODevice::ReadOnly));
+    const auto bytes = written.readAll();
+    written.close();
+    // Nothing about the piece or this computer
+    CHECK(!bytes.contains("秘密") && !bytes.contains("音声") &&
+          !bytes.contains(QDir::homePath().toUtf8()) && !bytes.contains(dir.path().toUtf8()));
+    // On another computer, where the images are not
+    CHECK(QFile::remove(background) && QFile::remove(figure));
+    Gallery::folder = second.path();
+    const auto [kind, look] = receive(file);
+    CHECK(kind == Video && look.name == "淡い 青" && look.edit.fade == 700 && look.edit.piano.taller);
+    CHECK(look.edit.maskPath == edit.maskPath && look.edit.backdrop.picture.startsWith(second.path()) &&
+          QImage(look.edit.backdrop.picture).pixelColor(3, 3) == QColor(200, 210, 240));
+    CHECK(look.edit.opening == Opening({.design = 7, .colour = 4}));
+    CHECK(look.edit.keys.isEmpty() && look.edit.cover == Cover{} && look.edit.shorts == Shorts{});
+    const auto drawn = receive(cover);
+    CHECK(drawn.first == Thumbnails && drawn.second.edit.cover.mesh == 3 &&
+          QFileInfo::exists(drawn.second.edit.cover.figure));
+    // Again, and another one with the same name
+    CHECK(receive(file).second.name == "淡い 青" && own(Video).size() == 1);
+    edit.backdrop = {};
+    edit.fade = 100;
+    share(Video, edit, file);
+    CHECK(receive(file).second.name == "淡い 青 (2)" && own(Video).size() == 2);
+    CHECK(find(Video, "own/淡い 青")->edit.fade == 700);
+    // The name of one that comes with the program
+    share(Video, edit, dir.filePath("シンプル.svtemplate"));
+    CHECK(receive(dir.filePath("シンプル.svtemplate")).second.name != presets(Video).first().name);
+    // Damaged and dangerous files
+    const auto refused = [&](auto change) {
+        auto obj = QJsonDocument::fromJson(bytes).object();
+        change(obj);
+        const auto bad = dir.filePath("bad.svtemplate");
+        QFile out(bad);
+        CHECK(out.open(QIODevice::WriteOnly) && out.write(QJsonDocument(obj).toJson()) > 0);
+        out.close();
+        return fails([&] { receive(bad); });
+    };
+    const auto image = [](QJsonObject &obj, const QString &key, const QString &value) {
+        auto images = obj["images"].toObject();
+        auto one = images["background"].toObject();
+        one[key] = value;
+        images["background"] = one;
+        obj["images"] = images;
+    };
+    CHECK(!refused([](auto &) {}));
+    CHECK(refused([](auto &o) { o = {}; }) && refused([](auto &o) { o["version"] = 2; }));
+    CHECK(refused([](auto &o) { o["kind"] = "other"; }) && refused([](auto &o) { o["settings"] = 5; }));
+    CHECK(refused([&](auto &o) { image(o, "data", "AAAA"); }));
+    CHECK(refused([&](auto &o) { image(o, "name", "a.exe"); }));
+    CHECK(refused([](auto &o) {
+        auto settings = o["settings"].toObject();
+        settings["mask"] = "C:/Windows/x.png"; // reads nothing from this computer
+        o["settings"] = settings;
+    }));
+    CHECK(!refused([&](auto &o) {
+        o["name"] = "上へ";
+        image(o, "name", "../../上.png");
+    }));
+    CHECK(find(Video, "own/上へ")->edit.backdrop.picture.startsWith(second.path() + "/backgrounds"));
+    CHECK(fails([&] { receive(dir.filePath("none.svtemplate")); }));
+    Gallery::folder.clear();
+}
+
+// Projects, transitions and the plan of a whole video
+static void checkEverything() {
+    Assets a;
+    a.systems = {
+        {0, {0, 200, 1000, 140}, 12}, {0, {0, 600, 1000, 140}, 12}, {1, {0, 500, 1000, 900}, 12}};
+    a.firstStaff = 250;
+    a.headerEnd = 100;
+    a.runs = {{0, 0}, {1, 2000}, {2, 4000}, {0, 6000}};
+    a.duration = 9000;
+    Edit e;
+    auto plan = arrange(a, e);
+    CHECK(plan.intro == 2000 && plan.duration == 11000);
+    CHECK(plan.scenes.size() == 3 && plan.index(1999) == -1 && plan.index(2000) == 0 &&
+          plan.index(6000) == 1);
+    e.groups[0] = 1;
+    e.offsets[1] = 100;
+    e.keys[2000] = {130, 0, 0};
+    plan = arrange(a, e);
+    CHECK(plan.scenes.size() == 4 && plan.index(4099) == 0 && plan.index(4100) == 1);
+    CHECK(poseAt(plan, 4080).zoom > 100 && poseAt(plan, 4100).zoom == 100);
+    a.headerEnd = 0;
+    CHECK(arrange(a, e).intro == 0);
+    a.hash = QString(64, 'a');
+    a.source = a.temp.filePath("test.msczchan");
+    QString file = a.temp.filePath("test.svchan");
+    e.keys[4000] = {110, -3, 1};
+    e.reverse = true;
+    e.fade = 600;
+    e.titleZoom = 80;
+    e.fadeOut = false;
+    e.markFirst = false;
+    e.groups[5] = 4;
+    e.audioPath = a.temp.filePath("演奏 音源.flac");
+    e.audioStart = -250;
+    e.audioEnd = 9000;
+    e.maskPath = a.temp.filePath("mask.png");
+    e.cover.named = true;
+    e.cover.title = "題";
+    e.cover.subtitle = "副題";
+    e.cover.japanese = "Meiryo";
+    e.cover.latin = "Georgia";
+    e.cover.figure = a.temp.filePath("人物.png");
+    e.cover.mesh = 3;
+    e.cover.first = 4;
+    e.cover.blur = 40;
+    e.cover.strength = 200;
+    e.cover.tilt = 0;
+    e.cover.titlePose = {90, 125, 0};
+    e.cover.titleAlign = Cover::Right;
+    e.cover.subtitlePose = {20, Cover::automatic, 1000};
+    e.cover.subtitleAlign = Cover::Centre;
+    e.cover.low = true;
+    e.cover.shadow = 10;
+    e.cover.shadowFar = 20;
+    e.cover.fade = 30;
+    e.cover.fadeHeight = 40;
+    e.cover.figurePose = {400, -5, 7};
+    e.backdrop = {5, a.temp.filePath("背景.jpg"), 15, 70, Backdrop::White, true, true, 80};
+    e.piano = {true, a.temp.filePath("曲.mid"), -1200, 30, 3, 10, 20, 30, 0, true, true};
+    e.extent = {Extent::Bars, 3, 9, 10, 20};
+    e.shorts.named = true;
+    e.shorts.title = "縦";
+    e.shorts.titlePose = {90, 125, 0};
+    e.shorts.titleAlign = Wording::Right;
+    e.shorts.place = Shorts::Below;
+    e.shorts.extent = {Extent::Times, 1, 1, 500, 9000};
+    e.shorts.video = {150, 5, -20};
+    e.shorts.corner = e.shorts.shadow = e.shorts.blur = e.shorts.strength = 33;
+    e.shorts.zoom = 200;
+    e.shorts.light = 20;
+    e.shorts.ink = Backdrop::White;
+    e.caption = {true, "題", "副", "曲", "編", "詞", "文\n二行", {{-1, "Intro"}, {3, "サビ"}}, {-2, 4}};
+    QImage mask(2, 1, QImage::Format_RGB32);
+    mask.setPixelColor(0, 0, Qt::black);
+    mask.setPixelColor(1, 0, Qt::white);
+    CHECK(mask.save(e.maskPath));
+    saveProject(a, e, file);
+    CHECK(loadProject(file).edit == e);
+    // Projects used to have one font for all letters and one size for both texts.
+    QFile written(file);
+    CHECK(written.open(QIODevice::ReadWrite));
+    auto older = QJsonDocument::fromJson(written.readAll()).object();
+    auto cover = older["thumbnail"].toObject();
+    for (QString key : {"latinFont", "titlePlace", "subtitlePlace", "characterPose", "lowerLeft",
+                        "shadow", "characterFade", "notes"})
+        cover.remove(key);
+    cover["textZoom"] = 70;
+    cover["characterZoom"] = 120;
+    cover["characterX"] = -5;
+    cover["characterY"] = 7;
+    older["thumbnail"] = cover;
+    CHECK(written.seek(0) && written.resize(0) && written.write(QJsonDocument(older).toJson()) > 0);
+    written.close();
+    const auto old = loadProject(file).edit.cover;
+    // Without a thumbnail in the file it is the usual one, whose notes were darker.
+    auto untouched = older;
+    untouched.remove("thumbnail");
+    QFile again(file);
+    CHECK(again.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
+          again.write(QJsonDocument(untouched).toJson()) > 0);
+    again.close();
+    const auto before = loadProject(file).edit;
+    Cover darker;
+    darker.strength = 100;
+    CHECK(before.cover == darker && Templates::plain(before)); // still follows a template
+    saveProject(a, {}, file);
+    CHECK(loadProject(file).edit.cover == Cover{});
+    // With a character the texts were smaller and at the lower left.
+    CHECK(old.strength == 100 && old.tilt == 14); // as they always were
+    CHECK(old.latin == "Meiryo" && old.figurePose == Pose({120, -12, 7}) && old.low && !old.fade);
+    CHECK(old.titlePose == Pose({55, Cover::automatic, Cover::automatic}) &&
+          old.subtitlePose == Pose({49, Cover::automatic, Cover::automatic}));
+    for (int bad : {-4, int(meshes().size())}) {
+        cover["mesh"] = bad;
+        older["thumbnail"] = cover;
+        bool refused = false;
+        try {
+            decodeEdit(older, a.temp.path());
+        } catch (const QString &) {
+            refused = true;
+        }
+        CHECK(refused);
+    }
+    cover["mesh"] = 3;
+    for (const auto &bad : {QJsonArray{201, 14}, QJsonArray{100, 31}, QJsonArray{100, -1}}) {
+        cover["notes"] = bad;
+        older["thumbnail"] = cover;
+        CHECK(fails([&] { decodeEdit(older, a.temp.path()); }));
+    }
+    for (auto [part, key, bad] : {std::tuple{"backdrop", "mesh", -2},
+                                  {"backdrop", "mesh", int(gradients().size())},
+                                  {"backdrop", "blur", 101},
+                                  {"backdrop", "strength", -1},
+                                  {"backdrop", "ink", 3},
+                                  {"piano", "height", 11},
+                                  {"piano", "height", 36},
+                                  {"piano", "colour", Piano::colours},
+                                  {"piano", "smoke", 101},
+                                  {"piano", "shiftMs", Piano::farthest + 1},
+                                  {"backdrop", "sway", 101},
+                                  {"extent", "kind", 3},
+                                  {"shorts", "zoom", 99},
+                                  {"shorts", "light", 51},
+                                  {"shorts", "texts", 3}}) {
+        auto changed = encodeEdit(e, a.temp.path());
+        auto inner = changed[part].toObject();
+        CHECK(inner.contains(key));
+        inner[key] = bad;
+        changed[part] = inner;
+        CHECK(fails([&] { decodeEdit(changed, a.temp.path()); }));
+    }
+    // Projects from before these settings
+    CHECK(!encodeEdit({}, a.temp.path()).contains("piano") &&
+          decodeEdit(encodeEdit({}, a.temp.path()), a.temp.path()) == Edit{});
+    e.audioPath.clear();
+    e.backdrop = {};
+    e.piano = {};
+    auto solid = [](QByteArray color) {
+        return Page{"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 1000'><rect "
+                    "width='1000' height='1000' fill='" +
+                        color + "'/></svg>",
+                    QRectF(0, 0, 1000, 1000)};
+    };
+    a.pages = {solid("black"), solid("white")};
+    a.systems = {{0, {0, 0, 1000, 500}, 10}, {1, {0, 0, 1000, 500}, 10}};
+    a.runs = {{0, 0}, {1, 2000}};
+    e.groups.clear();
+    e.keys.clear();
+    e.offsets.clear();
+    e.count = 1;
+    Renderer renderer(a);
+    auto check = [&](bool reverse) {
+        e.reverse = reverse;
+        auto p = arrange(a, e);
+        auto before = renderer.frame(p, 1999, 320);
+        auto middle = renderer.frame(p, 2300, 320);
+        auto after = renderer.frame(p, 2600, 320);
+        CHECK(before.pixelColor(75, 90) == Qt::black);
+        CHECK(after.pixelColor(75, 90) == Qt::white);
+        CHECK(middle.pixelColor(75, 90) == (reverse ? Qt::black : Qt::white));
+        CHECK(middle.pixelColor(240, 90) == (reverse ? Qt::white : Qt::black));
+    };
+    check(false);
+    check(true);
+
+    // First and last: title 0-2000, black score 2000-4000, white-page score to 11000.
+    a.pages = {solid("black"), solid("black")};
+    a.headerEnd = 100;
+    a.firstStaff = 250;
+    e = {};
+    e.count = 1;
+    CHECK(e.fade == 300 && e.fadeIn && e.fadeOut);
+    plan = arrange(a, e);
+    Renderer edges(a);
+    auto grey = [&](int ms) { return edges.frame(plan, ms, 320).pixelColor(160, 90).red(); };
+    const int end = plan.duration;
+    CHECK(plan.intro == 2000 && end == 11000);
+    CHECK(plan.change(0).from == Change::Blank && plan.change(0).to == Change::Title);
+    CHECK(plan.change(2000).from == Change::Title && plan.change(2000).to == 0);
+    CHECK(!plan.change(300) && !plan.change(2300) && plan.change(4299) && !plan.change(4300));
+    CHECK(plan.change(end - 1).to == Change::Blank && !plan.change(end - 301));
+    CHECK(grey(0) == 255 && grey(300) < 20 && grey(end - 301) < 20 && grey(end - 1) == 255);
+    // Quick in the middle, slow at both ends
+    CHECK(grey(end - 270) < 40 && grey(end - 200) < grey(end - 150) &&
+          grey(end - 150) < grey(end - 100) && grey(end - 30) > 245);
+    e.fadeIn = e.fadeOut = false;
+    plan = arrange(a, e);
+    // Between the title and the score there is always one.
+    CHECK(!plan.change(0) && plan.change(2000).from == Change::Title && plan.change(4000) &&
+          !plan.change(end - 1));
+    e.intro = 0;
+    plan = arrange(a, e);
+    CHECK(!plan.change(0) && plan.change(2000).from == 0);
+    e.fadeIn = true;
+    CHECK(arrange(a, e).change(0).from == Change::Blank);
+    e.fadeIn = false;
+    e.intro = 2000;
+    plan = arrange(a, e);
+    CHECK(grey(0) < 20 && grey(end - 1) < 20);
+    e.fade = 0;
+    e.fadeIn = e.fadeOut = true;
+    plan = arrange(a, e);
+    CHECK(!plan.change(0) && !plan.change(4000) && !plan.change(end - 1));
+    e.fade = 5000; // longer than the screens
+    plan = arrange(a, e);
+    CHECK(plan.change(0).length == 2000 && plan.change(2000).length == 2000);
+    CHECK(plan.change(4000).length == 3500 && plan.change(end - 1).start == 7500);
+}
+
+// Ways from one screen to the next that move the screens, and the curves of everything that moves.
+static void checkPassages() {
+    for (const auto curve : {Pace::arrive, Pace::leave, Pace::rush, Pace::calm, Pace::spring}) {
+        CHECK(curve(0) == 0 && qAbs(curve(1) - 1) < 1e-9 && curve(-1) == 0 && qAbs(curve(2) - 1) < 1e-9);
+        for (double part = 0; part < 1; part += .01)
+            CHECK(curve(part) > -.2 && curve(part) < 1.2);
+    }
+    CHECK(Pace::arrive(.2) > .5 && Pace::leave(.2) < .1 && Pace::rush(.25) < .15 && Pace::rush(.75) > .9);
+
+    // Two screens with a piano below them, which has to stay where it is.
+    const QSize size(160, 90);
+    const int rows = 60;
+    for (const auto format : {QImage::Format_RGB32, QImage::Format_ARGB32_Premultiplied}) {
+        const auto screen = [&](const QColor &ink, const QRect &box) {
+            QImage image(size, format);
+            image.fill(format == QImage::Format_RGB32 ? Qt::white : Qt::transparent);
+            QPainter painter(&image);
+            painter.fillRect(box, ink);
+            painter.fillRect(0, rows, 160, 30, Qt::darkGray);
+            return image;
+        };
+        const auto from = screen(Qt::red, {20, 10, 40, 30}), to = screen(Qt::blue, {90, 20, 40, 30});
+        const auto below = [&](const QImage &image) { return image.copy(0, rows, 160, 30); };
+        const auto far = [](const QImage &a, const QImage &b) {
+            int most = 0;
+            for (int y = 0; y < a.height(); ++y)
+                for (int x = 0; x < a.width(); ++x) {
+                    const auto l = a.pixel(x, y), r = b.pixel(x, y);
+                    most = qMax(most, qMax(qAbs(qRed(l) - qRed(r)), qAbs(qBlue(l) - qBlue(r))));
+                }
+            return most;
+        };
+        for (int way = 0; way < travels().size(); ++way)
+            for (int pace : {int(Edit::Lively), int(Edit::Gentle), int(Edit::Steady)}) {
+                Edit e;
+                e.travel = way;
+                e.pace = pace;
+                const auto at = [&](double part) {
+                    auto next = to;
+                    Passage(e, {}, part, rows).draw(next, from);
+                    return next;
+                };
+                CHECK(far(at(1), to) < 3 && far(at(.999), to) < 90);
+                CHECK(at(.5) != to && at(.5) != from);
+                if (way)
+                    CHECK(below(at(.3)) == below(to));
+            }
+    }
+    // The way is saved. What does not exist is not.
+    QTemporaryDir dir;
+    Edit e;
+    e.travel = int(travels().size()) - 1;
+    e.pace = Edit::Gentle;
+    e.sheets = 2;
+    CHECK(decodeEdit(encodeEdit(e, dir.path()), dir.path()) == e);
+    auto odd = encodeEdit(e, dir.path());
+    for (const auto &[name, value] : {std::pair{"travel", 999}, {"pace", -4}, {"sheets", 50}}) {
+        auto wrong = odd;
+        wrong[name] = value;
+        bool refused = false;
+        try {
+            decodeEdit(wrong, dir.path());
+        } catch (const QString &) {
+            refused = true;
+        }
+        CHECK(refused);
+    }
+    odd.remove("travel");
+    odd.remove("pace");
+    odd.remove("sheets");
+    const auto older = decodeEdit(odd, dir.path());
+    CHECK(!older.travel && older.pace == Edit::Steady && !older.sheets);
+
+    // Every sample of the list moves, and begins again where it ended.
+    for (int way = 0; way < travels().size(); ++way) {
+        Edit look;
+        look.travel = way;
+        CHECK(showPassage(look, {120, 68}, 0) != showPassage(look, {120, 68}, 450 + passageLasts / 2));
+        CHECK(!showPassage(look, {120, 68}, -1).isNull());
+    }
+    // Every image has a heading, and so has every background.
+    QSet<QString> shelves;
+    for (const auto &image : Gallery::files(Gallery::Transitions))
+        shelves.insert(Gallery::group(image));
+    CHECK(shelves.size() == 4 && !shelves.contains(Gallery::group(dir.filePath("own.png"))));
+    QSet<int> hues;
+    for (const auto &ground : gradients()) {
+        CHECK(ground.group() >= 0 && ground.group() < Gradient::groups);
+        hues.insert(ground.group());
+    }
+    CHECK(hues.size() == Gradient::groups);
+}
+
 int main(int argc, char **argv) {
     QGuiApplication app(argc, argv);
     try {
-        checkLayout();
-        checkTitle();
-        checkNumbers();
-        checkGroups();
-        checkReset();
-        checkFfmpeg();
-        checkPlacing();
-        checkEffects();
-        checkThumbnail();
-        checkColours();
-        checkGuides();
-        checkGallery();
-        checkTemplates();
-        checkMidi();
-        checkBackdrop();
-        checkPictures();
-        checkPairs();
-        checkPiano();
-        checkUpdates();
-        checkAudio();
-        Assets a;
-        a.systems = {
-            {0, {0, 200, 1000, 140}, 12}, {0, {0, 600, 1000, 140}, 12}, {1, {0, 500, 1000, 900}, 12}};
-        a.firstStaff = 250;
-        a.headerEnd = 100;
-        a.runs = {{0, 0}, {1, 2000}, {2, 4000}, {0, 6000}};
-        a.duration = 9000;
-        Edit e;
-        auto plan = arrange(a, e);
-        CHECK(plan.intro == 2000 && plan.duration == 11000);
-        CHECK(plan.scenes.size() == 3 && plan.index(1999) == -1 && plan.index(2000) == 0 &&
-              plan.index(6000) == 1);
-        e.groups[0] = 1;
-        e.offsets[1] = 100;
-        e.keys[2000] = {130, 0, 0};
-        plan = arrange(a, e);
-        CHECK(plan.scenes.size() == 4 && plan.index(4099) == 0 && plan.index(4100) == 1);
-        CHECK(poseAt(plan, 4080).zoom > 100 && poseAt(plan, 4100).zoom == 100);
-        a.headerEnd = 0;
-        CHECK(arrange(a, e).intro == 0);
-        a.hash = QString(64, 'a');
-        a.source = a.temp.filePath("test.msczchan");
-        QString file = a.temp.filePath("test.svchan");
-        e.keys[4000] = {110, -3, 1};
-        e.reverse = true;
-        e.fade = 600;
-        e.titleZoom = 80;
-        e.fadeOut = false;
-        e.markFirst = false;
-        e.groups[5] = 4;
-        e.audioPath = a.temp.filePath("演奏 音源.flac");
-        e.audioStart = -250;
-        e.audioEnd = 9000;
-        e.maskPath = a.temp.filePath("mask.png");
-        e.cover.named = true;
-        e.cover.title = "題";
-        e.cover.subtitle = "副題";
-        e.cover.japanese = "Meiryo";
-        e.cover.latin = "Georgia";
-        e.cover.figure = a.temp.filePath("人物.png");
-        e.cover.mesh = 3;
-        e.cover.first = 4;
-        e.cover.blur = 40;
-        e.cover.strength = 200;
-        e.cover.tilt = 0;
-        e.cover.titlePose = {90, 125, 0};
-        e.cover.titleAlign = Cover::Right;
-        e.cover.subtitlePose = {20, Cover::automatic, 1000};
-        e.cover.subtitleAlign = Cover::Centre;
-        e.cover.low = true;
-        e.cover.shadow = 10;
-        e.cover.shadowFar = 20;
-        e.cover.fade = 30;
-        e.cover.fadeHeight = 40;
-        e.cover.figurePose = {400, -5, 7};
-        e.backdrop = {5, a.temp.filePath("背景.jpg"), 15, 70, Backdrop::White};
-        e.piano = {true, a.temp.filePath("曲.mid"), -1200, 30, 3, 10, 20, 30, 0};
-        QImage mask(2, 1, QImage::Format_RGB32);
-        mask.setPixelColor(0, 0, Qt::black);
-        mask.setPixelColor(1, 0, Qt::white);
-        CHECK(mask.save(e.maskPath));
-        saveProject(a, e, file);
-        CHECK(loadProject(file).edit == e);
-        // Projects used to have one font for all letters and one size for both texts.
-        QFile written(file);
-        CHECK(written.open(QIODevice::ReadWrite));
-        auto older = QJsonDocument::fromJson(written.readAll()).object();
-        auto cover = older["thumbnail"].toObject();
-        for (QString key : {"latinFont", "titlePlace", "subtitlePlace", "characterPose", "lowerLeft",
-                            "shadow", "characterFade", "notes"})
-            cover.remove(key);
-        cover["textZoom"] = 70;
-        cover["characterZoom"] = 120;
-        cover["characterX"] = -5;
-        cover["characterY"] = 7;
-        older["thumbnail"] = cover;
-        CHECK(written.seek(0) && written.resize(0) && written.write(QJsonDocument(older).toJson()) > 0);
-        written.close();
-        const auto old = loadProject(file).edit.cover;
-        // Without a thumbnail in the file it is the usual one, whose notes were darker.
-        auto untouched = older;
-        untouched.remove("thumbnail");
-        QFile again(file);
-        CHECK(again.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
-              again.write(QJsonDocument(untouched).toJson()) > 0);
-        again.close();
-        const auto before = loadProject(file).edit;
-        Cover darker;
-        darker.strength = 100;
-        CHECK(before.cover == darker && Templates::plain(before)); // still follows a template
-        saveProject(a, {}, file);
-        CHECK(loadProject(file).edit.cover == Cover{});
-        // With a character the texts were smaller and at the lower left.
-        CHECK(old.strength == 100 && old.tilt == 14); // as they always were
-        CHECK(old.latin == "Meiryo" && old.figurePose == Pose({120, -12, 7}) && old.low && !old.fade);
-        CHECK(old.titlePose == Pose({55, Cover::automatic, Cover::automatic}) &&
-              old.subtitlePose == Pose({49, Cover::automatic, Cover::automatic}));
-        for (int bad : {-4, int(meshes().size())}) {
-            cover["mesh"] = bad;
-            older["thumbnail"] = cover;
-            bool refused = false;
-            try {
-                decodeEdit(older, a.temp.path());
-            } catch (const QString &) {
-                refused = true;
-            }
-            CHECK(refused);
-        }
-        cover["mesh"] = 3;
-        for (const auto &bad : {QJsonArray{201, 14}, QJsonArray{100, 31}, QJsonArray{100, -1}}) {
-            cover["notes"] = bad;
-            older["thumbnail"] = cover;
-            CHECK(fails([&] { decodeEdit(older, a.temp.path()); }));
-        }
-        for (auto [part, key, bad] : {std::tuple{"backdrop", "mesh", -2},
-                                      {"backdrop", "mesh", int(gradients().size())},
-                                      {"backdrop", "blur", 101},
-                                      {"backdrop", "strength", -1},
-                                      {"backdrop", "ink", 3},
-                                      {"piano", "height", 11},
-                                      {"piano", "height", 36},
-                                      {"piano", "colour", Piano::colours},
-                                      {"piano", "smoke", 101},
-                                      {"piano", "shiftMs", Piano::farthest + 1}}) {
-            auto changed = encodeEdit(e, a.temp.path());
-            auto inner = changed[part].toObject();
-            CHECK(inner.contains(key));
-            inner[key] = bad;
-            changed[part] = inner;
-            CHECK(fails([&] { decodeEdit(changed, a.temp.path()); }));
-        }
-        // Projects from before these settings
-        CHECK(!encodeEdit({}, a.temp.path()).contains("piano") &&
-              decodeEdit(encodeEdit({}, a.temp.path()), a.temp.path()) == Edit{});
-        e.audioPath.clear();
-        e.backdrop = {};
-        e.piano = {};
-        auto solid = [](QByteArray color) {
-            return Page{"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 1000'><rect "
-                        "width='1000' height='1000' fill='" +
-                            color + "'/></svg>",
-                        QRectF(0, 0, 1000, 1000)};
-        };
-        a.pages = {solid("black"), solid("white")};
-        a.systems = {{0, {0, 0, 1000, 500}, 10}, {1, {0, 0, 1000, 500}, 10}};
-        a.runs = {{0, 0}, {1, 2000}};
-        e.groups.clear();
-        e.keys.clear();
-        e.offsets.clear();
-        e.count = 1;
-        Renderer renderer(a);
-        auto check = [&](bool reverse) {
-            e.reverse = reverse;
-            auto p = arrange(a, e);
-            auto before = renderer.frame(p, 1999, 320);
-            auto middle = renderer.frame(p, 2300, 320);
-            auto after = renderer.frame(p, 2600, 320);
-            CHECK(before.pixelColor(75, 90) == Qt::black);
-            CHECK(after.pixelColor(75, 90) == Qt::white);
-            CHECK(middle.pixelColor(75, 90) == (reverse ? Qt::black : Qt::white));
-            CHECK(middle.pixelColor(240, 90) == (reverse ? Qt::white : Qt::black));
-        };
-        check(false);
-        check(true);
-
-        // First and last: title 0-2000, black score 2000-4000, white-page score to 11000.
-        a.pages = {solid("black"), solid("black")};
-        a.headerEnd = 100;
-        a.firstStaff = 250;
-        e = {};
-        e.count = 1;
-        CHECK(e.fade == 300 && e.fadeIn && e.fadeOut);
-        plan = arrange(a, e);
-        Renderer edges(a);
-        auto grey = [&](int ms) { return edges.frame(plan, ms, 320).pixelColor(160, 90).red(); };
-        const int end = plan.duration;
-        CHECK(plan.intro == 2000 && end == 11000);
-        CHECK(plan.change(0).from == Change::Blank && plan.change(0).to == Change::Title);
-        CHECK(plan.change(2000).from == Change::Title && plan.change(2000).to == 0);
-        CHECK(!plan.change(300) && !plan.change(2300) && plan.change(4299) && !plan.change(4300));
-        CHECK(plan.change(end - 1).to == Change::Blank && !plan.change(end - 301));
-        CHECK(grey(0) == 255 && grey(300) < 20 && grey(end - 301) < 20 && grey(end - 1) == 255);
-        CHECK(grey(end - 150) > 60 && grey(end - 150) < 200);
-        e.fadeIn = e.fadeOut = false;
-        plan = arrange(a, e);
-        // Between the title and the score there is always one.
-        CHECK(!plan.change(0) && plan.change(2000).from == Change::Title && plan.change(4000) &&
-              !plan.change(end - 1));
-        e.intro = 0;
-        plan = arrange(a, e);
-        CHECK(!plan.change(0) && plan.change(2000).from == 0);
-        e.fadeIn = true;
-        CHECK(arrange(a, e).change(0).from == Change::Blank);
-        e.fadeIn = false;
-        e.intro = 2000;
-        plan = arrange(a, e);
-        CHECK(grey(0) < 20 && grey(end - 1) < 20);
-        e.fade = 0;
-        e.fadeIn = e.fadeOut = true;
-        plan = arrange(a, e);
-        CHECK(!plan.change(0) && !plan.change(4000) && !plan.change(end - 1));
-        e.fade = 5000; // longer than the screens
-        plan = arrange(a, e);
-        CHECK(plan.change(0).length == 2000 && plan.change(2000).length == 2000);
-        CHECK(plan.change(4000).length == 3500 && plan.change(end - 1).start == 7500);
-        if (argc > 1) {
-            auto args = app.arguments();
+        const auto args = app.arguments();
+        // "--part 2/4" runs a quarter of the checks, for several programs side by side.
+        const auto part = args.value(1) == "--part" ? args.value(2).split('/') : QStringList{"1", "1"};
+        const std::array checks{
+            checkEverything, checkLayout,    checkTitle,   checkNumbers,   checkGroups,   checkReset,
+            checkFfmpeg,     checkPlacing,   checkEffects, checkThumbnail, checkColours,  checkGuides,
+            checkGallery,    checkTemplates, checkMidi,    checkBackdrop,  checkPictures, checkPairs,
+            checkPiano,      checkUpdates,   checkAudio,   checkMusic,     checkCut,      checkCaption,
+            checkShorts,     checkMoods,     checkForce,   checkSharing,   checkOpening,  checkOrigins,
+            checkKeyLight,   checkPassages};
+        for (int i = 0; i < int(checks.size()); ++i)
+            if (i % part.value(1).toInt() == part[0].toInt() - 1)
+                checks[size_t(i)]();
+        if (argc > 1 && args[1] != "--part") {
             Data d;
+            Plan plan;
             Progress job;
             if (argc == 4 && args[1] == "--import") {
                 d = importFile(args[2], {args[3], {}}, job);
@@ -1775,7 +2504,7 @@ int main(int argc, char **argv) {
                 r.frame(plan, 6450, 960).save("out/wipe.png");
             }
             if (argc >= 5)
-                exportVideo(*d, plan, args[3], args[4], job);
+                exportVideo({*d, plan, args[3], args[4]}, job);
         }
     } catch (QString e) {
         std::cerr << e.toStdString() << std::endl;

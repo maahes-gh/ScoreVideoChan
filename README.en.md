@@ -1,0 +1,242 @@
+# ScoreVideoChan
+
+[日本語](README.md) | English
+
+![ScoreVideoChan banner. On the left, the name and a character with indigo hair holding a clapperboard. On the right, the editing window with a score, a keyboard, settings and a timeline](assets/banner.png)
+
+ScoreVideoChan is a Windows app that turns [MuseScore Studio](https://musescore.org/) scores into videos. Open a score and choose a template, and you get a video whose screens change with the music. The same score also gives you vertical videos for YouTube Shorts, thumbnails and text for the video description.
+
+**[Download](../../releases)**
+
+The app is available in English and Japanese. The [Japanese README](README.md) is the main one. Most of the pictures below show the Japanese interface.
+
+## Features
+
+- Opens .mscz and .mscx files directly. There are no images or audio to prepare, and the score looks as it does in MuseScore Studio.
+- Splits the score into screens and times the changes for you. Rehearsal marks start a new screen, so the screens follow the sections of the piece.
+- Has 144 templates to choose from by their previews. In 58 of them, white notes stand on a dark background.
+- Shows an 88-key keyboard below the score and lights up the sounding keys. Louder notes can give taller and brighter light.
+- Opens the video with an animated title. The words come from the score, and you can add your name and icon.
+- Lets you replace the audio with a file from your DAW. The start is aligned for you, even if the file begins with silence.
+- Exports the whole piece or only a part, chosen by measures or by time.
+
+Your scores and videos are never uploaded. The app goes online only to check for updates and to download FFmpeg.
+
+It also opens .msczchan files from [MuseChan](https://github.com/MqcCheeze/MuseChan), a fork of MuseScore Studio, without converting them.
+
+## Requirements
+
+- Windows 11 x64
+- [MuseScore Studio 4](https://musescore.org/en/download). To open .msczchan files you also need [MuseChan](https://github.com/MqcCheeze/MuseChan).
+- [FFmpeg](https://ffmpeg.org/download.html#build-windows), used to export videos and to replace the audio. If your PC does not have it, the app's "Install" button downloads it (about 115 MB).
+
+## Installation
+
+1. Download `ScoreVideoChan-(version)-Setup.exe` from [Releases](../../releases). "Source code" is for people who want to build the app.
+2. Open the file and follow the steps. You do not need administrator rights.
+
+The installer is not signed, so Windows may show "Windows protected your PC". If you downloaded the file from the Releases of this page, choose "More info" and then "Run anyway".
+
+To update, install the new version over the old one. To uninstall, use Windows Settings. In both cases your scores, projects, videos, templates and added images are kept.
+
+## Getting started
+
+![The editing window in English and dark mode. White notes on a navy background above a keyboard with light blue light, with the settings on the right and the timeline below](assets/english.webp)
+
+1. The settings open on the first start. Check where MuseScore Studio is. To open .msczchan files, choose the MuseChan program too. If FFmpeg is not found, press "Install".
+2. Drop a score in the middle of the window, or click there to choose one.
+3. Choose a template at the top right. Play the video with the space bar and adjust what you like in the tabs below the template.
+4. Open "Export" at the top right and choose a [video](#video), a [Shorts video](#shorts-video), a [thumbnail](#thumbnail) or a [description](#description).
+
+"Settings" switches between English and Japanese, and between light and dark mode.
+
+"Save" writes your edits to a .svchan file. It holds only the edits, so keep the score, replaced audio, chosen MIDI file and thumbnail character where they are.
+
+## Changing the look
+
+### Templates
+
+![Previews of 12 video templates, eight pale ones with black notes and four dark ones with white notes](assets/templates.webp)
+
+A template sets the background, keyboard, transition, title, margin and more at once. Press the button at the top of the settings to open a list with previews. Point at a template to read what kind of music it suits.
+
+| | Groups |
+|---|---|
+| Light backgrounds | Simple 6, Pale colours 12, Scenes 12, Seasons 12, Moods 18, Lines and space 10, Light and air 8, Everyday 8 |
+| Dark backgrounds | Dark colours 12, Dark mode 12, Night scenes 12, Stage and lamps 12, Deep colours 10 |
+
+<details>
+<summary>Show all 144 video templates</summary>
+
+![Previews of the 144 video templates in 13 groups](assets/templates-all.webp)
+
+</details>
+
+The six templates in "Simple" show only the score. The other 138 add a keyboard with soft light. Choosing a video template also changes the thumbnail to the one of the same name, but settings you changed in the thumbnail yourself are kept.
+
+The "…" menu next to the template holds the rest:
+
+- "Save current" adds your own settings to the list. Splits, keyframes, replaced audio, the export range, the words of the title and your name and icon are not saved in a template.
+- "Export current" writes a .svtemplate file for another person or PC. The images it uses are included, so check that you may share them. "Import template" reads such a file.
+- "All defaults" takes the settings back to their defaults.
+
+A small dot next to a setting means that it differs from the default. Right-click the setting to take back its default or the value of the template. "Undo" (Ctrl+Z) reverses any of these.
+
+### Title
+
+![Nine title designs in motion on pale backgrounds, each with the name of the piece and an icon](assets/titles.webp)
+
+In the "Title" tab, "Design" offers 40 animated designs. Point at one to see it move with the name of your piece. "As in the score" shows the title as it is printed on the first page.
+
+The title, subtitle and credits are filled in from the score and can be changed. Under "Maker" you can add your name and an icon, which are also used for the next score you open. Set "Duration" to 0 to leave out the title.
+
+### Screens and timeline
+
+Screens usually show two systems, or one where the music is tall. "Systems" in the "Score" tab allows up to four. To split by systems alone, turn off "Rehearsal marks start a screen".
+
+The numbers in the timeline are the measures at which the screens start. Choose a screen and use the icons above the timeline to split it, join it with the next one, or go back to automatic. To move a change in time, hold Ctrl and drag the border. It snaps to the start of a measure unless you also hold Alt.
+
+### Zoom and position
+
+![The score enlarged to 140% on a pink background, with a triangle for the keyframe below the timeline](assets/keyframe.webp)
+
+Choose the whole piece or the current screen in "Apply to" and change "Zoom". Drag the score to move it. To zoom in during the piece, press "Add keyframe" where the move should start, then change the size or position. It lasts until the next screen.
+
+### Background
+
+![The same score on 12 backgrounds, eight pale ones and four dark ones](assets/backgrounds.webp)
+
+The default is white paper. You can choose one of 160 gradients (92 light, 68 dark) or [your own image](#adding-your-own-images). The notes turn black or white to suit the background. If they are hard to read, lower "Strength" or raise "Blur".
+
+<details>
+<summary>Show all 160 backgrounds</summary>
+
+![Previews of the 160 backgrounds, sorted into light and dark](assets/backgrounds-all.webp)
+
+</details>
+
+### Following dynamics and keys
+
+![Two screens of one piece. At mp the background is a little darker and the light is low. At ff the background is bright and the beams are tall](assets/effects.webp)
+
+| Tab | Setting | What it does |
+|---|---|---|
+| Background | Dynamics change the light | Darker at p, brighter at f |
+| Background | Keys change the colour | The colour shifts when the piece changes key. Keys close on the circle of fifths have similar colours |
+| Piano | Velocity sets the height | Louder notes give taller beams and sparks |
+| Piano | Velocity sets the brightness | Louder notes give brighter light |
+| Piano | Keys change the colour of the light | The light shifts when the piece changes key |
+
+All of these are off in the "Standard" template. Other templates may turn on the ones that suit them.
+
+### Piano
+
+![A score on a lavender background above a keyboard that lights up in blue and violet, with beams, sparks and smoke](assets/piano.webp)
+
+"Show a keyboard" puts 88 keys below the score. The two hands have different colours. "Bar", "Beams", "Sparks" and "Smoke" each disappear at 0%.
+
+The keys follow the MIDI made from the score. To use a MIDI file from your DAW instead, press "Choose MIDI" or drop the file on the window. Its start is aligned for you, and "Delay" corrects it. The audio does not change.
+
+### Transitions
+
+![Nine transitions in motion, each changing from one part of a score to the next](assets/transition.webp)
+
+| Group | How the screen changes |
+|---|---|
+| Basic | "Cut" changes at once, "Fade" (the default) blends the screens |
+| On the move | 10 ways in which the screens themselves move |
+| Textures, Directions, Shapes, Parts | 36 patterns that reveal the next screen, such as Brush, Petals, Staff and Blinds |
+
+- "Length" is the time the change takes.
+- "Pace" is how the speed changes. "Lively" gathers itself, rushes and settles slowly. "Gentle" starts and stops softly. "Steady" keeps one speed.
+- "Sheets" sends one or two plain sheets in a colour close to the background ahead of the next screen. It works with the patterns and with your own images.
+- "Invert" turns the direction around.
+
+### Replacing the audio
+
+In the "Audio" tab, press "Replace" and choose a WAV, FLAC, MP3 or similar file. The app compares its loudness with the audio made from the score and aligns the two. Change "Start" if it is still off. The tempo is not changed, so audio at another tempo drifts apart, and the app tells you when it notices.
+
+## Exporting
+
+### Video
+
+![The Video tab with the frame rate, range and folder. Measures 43 to 60 are chosen, and the rest of the timeline is dimmed](assets/export.webp)
+
+Videos are MP4 files of 1920×1080 at 30 or 60 fps. The "Video" tab holds the settings, so you can see the preview while you choose the range. Drag the round handles of the bar, or enter measures or times. If the score has rehearsal marks, you can also choose a section by its mark.
+
+Press "Export video" to start. The progress appears at the bottom right. You can work on the thumbnail and the description in the meantime, and export a video and a Shorts video at once.
+
+Files go to the folder of the score at first. To use another one every time, set "Folder for exports" in "Settings".
+
+### Shorts video
+
+![The Shorts window. The usual video sits in the middle with the title above and the composer below, in front of a blurred copy](assets/shorts.webp)
+
+Shorts videos are 1080×1920. The usual video sits in the middle, in front of an enlarged and blurred copy of itself. Drag the words and the video in the preview to move them.
+
+[YouTube treats square or vertical videos of up to three minutes as Shorts](https://support.google.com/youtube/answer/15424877?hl=en). Choose a section of a longer piece in "Part to export".
+
+### Thumbnail
+
+![The thumbnail window with a stained glass background, slanted notes, a character and the title at the bottom left](assets/thumbnail.webp)
+
+Thumbnails are 1280×720. The four systems with the most notes and accidentals are laid out at a slant behind the title. There are 144 templates with the same names as those for videos, 174 backgrounds and 15 included fonts for Japanese and Latin text.
+
+![Previews of 12 thumbnail templates](assets/thumbnail-templates.webp)
+
+Drag the words and the character in the preview, or drag the right corners of a frame to change its size. For the character, use a PNG with a transparent background.
+
+### Description
+
+![The description window, with fields and chapter names on the left and the finished text on the right](assets/caption.webp)
+
+This makes text for the description on YouTube and elsewhere. The title, authors, key, tempo and time signature come from the score, and the time stamps from its rehearsal marks. Rename the marks to something like "Verse" or "Chorus", then press "Copy".
+
+[YouTube shows chapters when there are at least three time stamps, the first is 0:00 and each chapter lasts at least 10 seconds](https://support.google.com/youtube/answer/9884579?hl=en). Shorter sections are joined with the one before.
+
+## Keyboard shortcuts
+
+| Key | Action |
+|---|---|
+| Space | Play or stop |
+| ← / → | Previous or next screen |
+| Shift+← / → | Previous or next measure |
+| Ctrl+← / → | Move by one frame |
+| Ctrl++ / Ctrl+- | Zoom the timeline in or out |
+| F11 | Full screen preview |
+| Ctrl+Z / Ctrl+Y | Undo or redo |
+| Ctrl+O / Ctrl+S | Open or save |
+| Ctrl+E | Open "Export" |
+
+## Adding your own images
+
+You can add PNG and JPEG files as transitions and backgrounds. Press "Add" below the list. The app keeps a copy, so you may move the original afterwards.
+
+For a transition, use a greyscale image. The next screen appears first where the image is black and last where it is white. A gradient from black on the left to white on the right changes from left to right. Use a 16:9 image to avoid distortion.
+
+To continue a project on another PC, add images of the same names there before you open it.
+
+## Troubleshooting
+
+**The app says that it used standard sounds.** The audio could not be made with the sounds set in the score, so the app made it with MuseScore Basic and without VST effects. The sound may differ from MuseScore Studio. After you have fixed the score, choose "Only the sounds of the score" under "Sounds for the score" in "Settings" and open the score again.
+
+**The video has another name.** If another program has the old video open, the new one gets a name like "Title (2).mp4". A failed or cancelled export leaves the old video as it was.
+
+**There are no chapters in the description.** Add rehearsal marks in MuseScore Studio, save the score and open it again.
+
+## Building
+
+You need the C++ desktop tools of Visual Studio 2022, CMake 3.22 or later, Qt 6.8 for MSVC 2022 x64 (with Qt SVG, Qt Multimedia and windeployqt) and PowerShell 7. Run this in the root of the project, with the path of your own Qt:
+
+```powershell
+./build.ps1 -QtDir 'C:/Qt/6.8.3/msvc2022_64' -Package
+```
+
+When the build and the tests succeed, you find `out/app/ScoreVideoChan.exe`. It needs the other files in that folder. To make the installer, install [Inno Setup 6](https://jrsoftware.org/isdl.php) and use `-Installer` in place of `-Package`.
+
+## License
+
+ScoreVideoChan is released under the [GNU General Public License v3.0](LICENSE), including the transition images and the built-in backgrounds.
+
+- The licenses of Qt, the 15 fonts and other included parts are in [installer/THIRD-PARTY.txt](installer/THIRD-PARTY.txt).
+- The piece in the pictures is "Hacking to the Gate" by Chiyomaru Shikura. The rights to the music and the character belong to their owners. The pictures are not covered by the GPL.

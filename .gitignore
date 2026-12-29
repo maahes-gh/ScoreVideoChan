@@ -1,6 +1,7 @@
 /*
 !/.gitignore
 !/README.md
+!/README.en.md
 !/LICENSE
 !/CMakeLists.txt
 !/build.ps1
@@ -17,6 +18,8 @@
 !/assets/templates-all.webp
 !/assets/template-list.webp
 !/assets/transition.webp
+!/assets/title.webp
+!/assets/titles.webp
 !/assets/transitions.webp
 !/assets/transitions/
 !/assets/audio.webp
@@ -25,6 +28,13 @@
 !/assets/thumbnail-templates.webp
 !/assets/thumbnail-templates-all.webp
 !/assets/english.webp
+!/assets/menu.webp
+!/assets/export.webp
+!/assets/progress.webp
+!/assets/shorts.webp
+!/assets/shorts-examples.webp
+!/assets/caption.webp
+!/assets/effects.webp
 !/src/
 /src/*
 !/src/*.h

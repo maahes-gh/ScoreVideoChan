@@ -1,33 +1,30 @@
 #pragma once
-#include "widgets.h"
+#include "tilelist.h"
 
-struct Swatch {
-    QString key, name; // the key is the path of an image, or anything else for fixed ones
-    QImage picture;    // null if it cannot be chosen now
-    int group = 0;     // a line separates the groups in the list
-};
-
-// Chooses a transition or a background from a list with small pictures. Has
-// buttons to add and delete own images.
+// Chooses a transition or a background from a list of pictures that opens below a button.
+// Has more buttons to add and delete own images.
 class Picker : public QWidget {
   public:
-    explicit Picker(Gallery::Kind, const QList<Swatch> &fixed = {});
+    // The fixed ones come before the images. One that cannot be drawn is not offered now.
+    Picker(Gallery::Kind, const QList<Choice> &fixed);
     std::function<void(const QString &key)> picked;
     std::function<void(const QString &file)> removed; // the image was deleted
     void select(const QString &key);                  // also shows an image from elsewhere
-    void setFixed(const QList<Swatch> &);
+    void setFixed(const QList<Choice> &);
     void add();
     void offer(const Usual &);          // on a right click
     QHBoxLayout *row = new QHBoxLayout; // of the buttons, has room for more
 
   private:
-    void fill();
+    void open();
     void remove();
+    void showNow();
+    Choice choiceOf(const QString &file) const;
     const Gallery::Kind kind;
-    QList<Swatch> fixed;
-    QStringList files; // shown after the fixed ones
+    QList<Choice> fixed;
     QString current;
-    ComboBox *list = new ComboBox;
-    bool filled = false;
+    QByteArray shown; // the picture on the button
+    QPushButton *button = new QPushButton;
+    TileList *list = nullptr;
     QPushButton *removeButton = new QPushButton;
 };

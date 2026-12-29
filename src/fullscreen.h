@@ -1,0 +1,31 @@
+#pragma once
+#include "widgets.h"
+
+// The preview on the whole screen. A bar with the controls comes up when the pointer moves.
+class FullScreen : public QWidget {
+  public:
+    explicit FullScreen(QWidget *parent);
+    Canvas *const canvas = new Canvas;
+    std::function<void()> toggle, leave;
+    std::function<void(int ms)> seek;
+    void setPlaying(bool);
+    void setPos(int ms, int duration);
+
+  protected:
+    void paintEvent(QPaintEvent *) override;
+    void resizeEvent(QResizeEvent *) override;
+    void mouseMoveEvent(QMouseEvent *) override;
+    void mousePressEvent(QMouseEvent *) override;
+    void mouseDoubleClickEvent(QMouseEvent *) override;
+    void closeEvent(QCloseEvent *) override;
+
+  private:
+    void wake(); // shows the bar for a while
+    void rest();
+    QWidget *bar = new QWidget(this);
+    QPushButton *play;
+    Slider *slider = new Slider;
+    QLabel *stamp = new QLabel;
+    QTimer timer;
+    bool playing = false;
+};

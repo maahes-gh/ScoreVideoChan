@@ -1,122 +1,10 @@
-#include "thumbnail.h"
-#include <QCoreApplication>
-#include <QFontDatabase>
+#include "lettering.h"
 #include <QImageReader>
-#include <QTextLayout>
 #include <cmath>
 #include <numbers>
 
 namespace {
 constexpr int W = Thumbnail::size.width(), H = Thumbnail::size.height();
-
-// Shrinking and enlarging again blurs quickly. Two steps hide the pattern of one.
-QImage blurred(const QImage &image, double radius) {
-    QImage result = image;
-    for (double factor : {radius * .5, radius * .35})
-        if (factor > 1)
-            result = result
-                         .scaled(qMax(1, qRound(image.width() / factor)),
-                                 qMax(1, qRound(image.height() / factor)), Qt::IgnoreAspectRatio,
-                                 Qt::SmoothTransformation)
-                         .scaled(image.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-    return result;
-}
-
-// The shape of a layer in one colour, blurred.
-QImage shadowOf(QImage layer, const QColor &color, double blur) {
-    QPainter painter(&layer);
-    painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
-    painter.fillRect(layer.rect(), color);
-    painter.end();
-    return blurred(layer, blur);
-}
-
-QImage emptyLayer() {
-    QImage layer(W, H, QImage::Format_ARGB32_Premultiplied);
-    layer.fill(Qt::transparent);
-    return layer;
-}
-
-// The fonts for Japanese and for Western letters in one size.
-struct Fonts {
-    QFont japanese, latin;
-
-    void setSize(int size) {
-        japanese.setPixelSize(size);
-        latin.setPixelSize(size);
-    }
-    double ascent() const {
-        return qMax(QFontMetricsF(japanese).ascent(), QFontMetricsF(latin).ascent());
-    }
-    double height() const {
-        return ascent() + qMax(QFontMetricsF(japanese).descent(), QFontMetricsF(latin).descent());
-    }
-    // Says which font each part of the text takes.
-    QList<QTextLayout::FormatRange> parts(const QString &text) const {
-        QList<QTextLayout::FormatRange> result;
-        bool western = true;
-        for (int i = 0; i < text.size(); ++i) {
-            const int c = text[i].unicode();
-            const bool before = western;
-            if (c < 0x2000 || c > 0x206f) // quotes, dashes and dots go with their neighbour
-                western = c < 0x2000;
-            if (result.isEmpty() || western != before) {
-                QTextCharFormat format;
-                format.setFont(western ? latin : japanese);
-                result.append({i, 0, format});
-            }
-            ++result.last().length;
-        }
-        return result;
-    }
-};
-
-struct Lines {
-    QStringList text;
-    Fonts fonts;
-};
-
-// One line that was already cut to fit.
-std::unique_ptr<QTextLayout> layOut(const QString &text, const Fonts &fonts) {
-    auto layout = std::make_unique<QTextLayout>(text);
-    layout->setFormats(fonts.parts(text));
-    layout->beginLayout();
-    layout->createLine().setLineWidth(2 * W);
-    layout->endLayout();
-    return layout;
-}
-
-// Makes text as large as wanted, or smaller until it fits into the given width.
-Lines fit(const QString &text, Fonts fonts, int wanted, int width, int most) {
-    const auto words = text.simplified();
-    Lines result{{}, fonts};
-    if (words.isEmpty())
-        return result;
-    for (int lines = 1; lines <= most; ++lines) {
-        // Rather a little smaller on one line than large on two.
-        const int smallest = lines == most ? qMin(14, wanted) : wanted * 6 / 10;
-        for (int size = wanted; size >= smallest; size -= 2) {
-            fonts.setSize(size);
-            QTextLayout layout(words);
-            layout.setFormats(fonts.parts(words));
-            QTextOption option;
-            option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-            layout.setTextOption(option);
-            QStringList parts;
-            layout.beginLayout();
-            double widest = 0;
-            for (auto line = layout.createLine(); line.isValid(); line = layout.createLine()) {
-                line.setLineWidth(width);
-                widest = qMax(widest, line.naturalTextWidth());
-                parts.append(words.mid(line.textStart(), line.textLength()).trimmed());
-            }
-            layout.endLayout();
-            if ((parts.size() <= lines && widest <= width) || (lines == most && size - 2 < smallest))
-                return {parts.mid(0, most), fonts};
-        }
-    }
-    return result;
-}
 
 // What lies around the texts, so that notes and a character are calm there. It
 // ends so gently that no edge is seen.
@@ -191,7 +79,7 @@ void paintShadow(QPainter &painter, const QImage &layer, const QRectF &place, co
     // A wide one tells the distance and a close one keeps the outline clear.
     for (auto [part, blur, strength] : {std::tuple{1., 18 + cover.shadowFar * .5, 1.}, {.25, 9., .6}}) {
         auto shadow = shadowOf(layer, tone.shade, blur);
-        QImage moved = emptyLayer();
+        QImage moved = emptyLayer(Thumbnail::size);
         QPainter cutter(&moved);
         cutter.setRenderHint(QPainter::SmoothPixmapTransform);
         cutter.drawImage(way * part, shadow);
@@ -210,7 +98,7 @@ QImage figureLayer(const QImage &figure, const Pose &pose, QRectF &place) {
     const QSizeF shown = QSizeF(figure.size()) * scale;
     place = QRectF(W * (Thumbnail::figureCentre + pose.x) / 100. - shown.width() / 2,
                    qMax(H * .04, H - shown.height()) + H * pose.y / 100., shown.width(), shown.height());
-    auto layer = emptyLayer();
+    auto layer = emptyLayer(Thumbnail::size);
     QPainter part(&layer);
     part.setRenderHint(QPainter::SmoothPixmapTransform);
     if (scale < .5) // plain smoothing would skip pixels
@@ -221,73 +109,14 @@ QImage figureLayer(const QImage &figure, const Pose &pose, QRectF &place) {
     return layer;
 }
 
-// One line of a text and what its letters cover, seen from its left end and the
-// upper edge of the line. Fonts leave a different space beside each letter, so
-// only this makes texts of different sizes start at the same place.
-struct Line {
-    std::unique_ptr<QTextLayout> layout;
-    QRectF ink;
-};
-struct Text {
-    std::vector<Line> lines;
-    double ascent = 0, height = 0; // of one line
-    Thumbnail::Spot spot;
-};
-
-QRectF inkOf(const QTextLayout &layout) {
-    QRectF ink;
-    for (const auto &run : layout.glyphRuns()) {
-        const auto glyphs = run.glyphIndexes();
-        const auto places = run.positions();
-        for (int i = 0; i < glyphs.size(); ++i)
-            if (const auto box = run.rawFont().boundingRect(glyphs[i]); !box.isEmpty())
-                ink |= box.translated(places[i]);
-    }
-    return ink.isEmpty() ? layout.lineAt(0).naturalTextRect() : ink;
-}
-
-// Bold letters, unless the font has only one weight. Those are strong as they are.
-QFont strong(const QString &family) {
-    QFont font(family);
-    font.setHintingPreference(QFont::PreferNoHinting);
-    const auto styles = QFontDatabase::styles(family);
-    if (styles.isEmpty() || std::ranges::any_of(styles, [&](const QString &style) {
-            return QFontDatabase::weight(family, style) >= QFont::DemiBold;
-        }))
-        font.setBold(true);
-    return font;
-}
-
-Text setText(const QString &words, const Fonts &fonts, int usual, int zoom, int align) {
-    const int wanted = usual * zoom / 100;
-    const auto [parts, used] = fit(words, fonts, wanted, W - 2 * Thumbnail::margin, 2);
-    Text text{{}, used.ascent(), used.height(), {{}, zoom, align}};
-    if (parts.isEmpty())
-        return text;
-    double width = 0;
-    for (const auto &part : parts) {
-        auto layout = layOut(part, used);
-        auto ink = inkOf(*layout);
-        ink.translate(0, text.ascent - layout->lineAt(0).ascent());
-        width = qMax(width, ink.width());
-        text.lines.push_back({std::move(layout), ink});
-    }
-    const double top = text.lines.front().ink.top();
-    const double bottom = text.lines.back().ink.bottom() + text.height * double(parts.size() - 1);
-    text.spot.area = QRectF(0, 0, width, bottom - top);
-    if (const int size = used.japanese.pixelSize(); size < wanted)
-        text.spot.zoom = size * 100 / usual;
-    return text;
-}
-
 // Automatic texts lie one below the other. The place of one that was moved does
 // not depend on anything else, except that the whole text stays visible.
 std::array<Text, 2> placeTexts(const Cover &cover) {
-    const Fonts fonts{strong(cover.japanese.isEmpty() ? japaneseFont : cover.japanese),
-                      strong(cover.latin.isEmpty() ? latinFont : cover.latin)};
+    const Fonts fonts(cover);
+    constexpr int room = W - 2 * Thumbnail::margin;
     std::array<Text, 2> texts{
-        setText(cover.title, fonts, 112, cover.titlePose.zoom, cover.titleAlign),
-        setText(cover.subtitle, fonts, 62, cover.subtitlePose.zoom, cover.subtitleAlign)};
+        setText(cover.title, fonts, 112, cover.titlePose.zoom, cover.titleAlign, room),
+        setText(cover.subtitle, fonts, 62, cover.subtitlePose.zoom, cover.subtitleAlign, room)};
     auto &title = texts[0].spot.area, &subtitle = texts[1].spot.area;
     const double between = title.isEmpty() || subtitle.isEmpty() ? 0 : Thumbnail::between;
     constexpr int margin = Thumbnail::margin;
@@ -306,41 +135,7 @@ std::array<Text, 2> placeTexts(const Cover &cover) {
     return texts;
 }
 
-QImage textLayer(const std::array<Text, 2> &texts, const QColor &ink) {
-    auto layer = emptyLayer();
-    QPainter painter(&layer);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(ink);
-    for (const auto &text : texts) {
-        if (text.lines.empty())
-            continue;
-        const auto &area = text.spot.area;
-        double y = area.top() - text.lines.front().ink.top();
-        for (const auto &[layout, covered] : text.lines) {
-            const auto line = layout->lineAt(0);
-            const double x =
-                area.left() - covered.left() + (area.width() - covered.width()) * text.spot.align / 2;
-            line.draw(&painter, QPointF(x, y + text.ascent - line.ascent()));
-            y += text.height;
-        }
-    }
-    return layer;
-}
 } // namespace
-
-const QString japaneseFont = "Shippori Mincho B1", latinFont = "Palatino Linotype";
-
-// These come with the program, except for the usual Western one, which is part of
-// Windows.
-static void addFonts() {
-    static const bool added = [] {
-        const QDir folder(QCoreApplication::applicationDirPath() + "/fonts");
-        for (const auto &file : folder.entryInfoList({"*.ttf"}, QDir::Files))
-            QFontDatabase::addApplicationFont(file.filePath());
-        return true;
-    }();
-    Q_UNUSED(added)
-}
 
 Thumbnail::Thumbnail(Data d) : data(d), renderer(*d) { addFonts(); }
 
@@ -513,16 +308,7 @@ QImage Thumbnail::draw(const Cover &cover) {
         painter.drawImage(0, 0, calm);
         painter.setOpacity(1);
     }
-    const auto text = textLayer(texts, tone.ink);
-    // A tight and a wide glow lift the letters from the notes.
-    painter.setOpacity(figure.isNull() ? help : 1);
-    for (double radius : {26., 9.}) {
-        const auto halo = shadowOf(text, tone.paper, radius);
-        painter.drawImage(0, 0, halo);
-        painter.drawImage(0, 2, halo);
-    }
-    painter.setOpacity(1);
-    painter.drawImage(0, 0, text);
+    paintText(painter, textLayer(texts, tone.ink, size), tone.paper, figure.isNull() ? help : 1);
     return image;
 }
 

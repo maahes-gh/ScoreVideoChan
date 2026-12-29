@@ -9,32 +9,59 @@
 // when the originals are moved. Projects store only their names.
 namespace Gallery {
 namespace {
+enum Shelf { Soft, Straight, Shapes, Parts };
 struct Stock {
     const char *file, *japanese, *inEnglish;
+    Shelf shelf;
 };
 constexpr Stock stock[]{
-    {"brush.png", "筆", "Brush"},
-    {"ink.png", "インク", "Ink"},
-    {"watercolour.png", "水彩", "Watercolour"},
-    {"clouds.png", "雲", "Clouds"},
-    {"right.png", "左から", "From the left"},
-    {"down.png", "上から", "From the top"},
-    {"diagonal.png", "斜め", "Diagonal"},
-    {"doors.png", "左右に開く", "Doors"},
-    {"circle.png", "円", "Circle"},
-    {"clock.png", "時計", "Clock"},
-    {"swirl.png", "渦", "Swirl"},
-    {"wave.png", "波", "Waves"},
-    {"blinds.png", "ブラインド", "Blinds"},
-    {"strips.png", "短冊", "Strips"},
-    {"tiles.png", "タイル", "Tiles"},
-    {"dots.png", "水玉", "Dots"},
+    {"brush.png", "筆", "Brush", Soft},
+    {"ink.png", "インク", "Ink", Soft},
+    {"watercolour.png", "水彩", "Watercolour", Soft},
+    {"clouds.png", "雲", "Clouds", Soft},
+    {"mist.png", "霧", "Mist", Soft},
+    {"rain.png", "雨", "Rain", Soft},
+    {"snow.png", "粉雪", "Powder snow", Soft},
+    {"bokeh.png", "光の玉", "Bokeh", Soft},
+    {"right.png", "左から", "From the left", Straight},
+    {"down.png", "上から", "From the top", Straight},
+    {"diagonal.png", "斜め", "Diagonal", Straight},
+    {"chevron.png", "矢じり", "Arrow", Straight},
+    {"corners.png", "両角から", "From two corners", Straight},
+    {"slash.png", "斜めに開く", "Slanted doors", Straight},
+    {"doors.png", "左右に開く", "Doors", Straight},
+    {"frame.png", "四辺から", "From the edges", Straight},
+    {"corner.png", "めくる", "Page corner", Straight},
+    {"circle.png", "円", "Circle", Shapes},
+    {"diamond.png", "ひし形", "Diamond", Shapes},
+    {"petals.png", "花びら", "Petals", Shapes},
+    {"fan.png", "扇", "Fan", Shapes},
+    {"clock.png", "時計", "Clock", Shapes},
+    {"swirl.png", "渦", "Swirl", Shapes},
+    {"ripples.png", "波紋", "Ripples", Shapes},
+    {"wave.png", "波", "Waves", Shapes},
+    {"staff.png", "五線", "Staff", Parts},
+    {"keys.png", "鍵盤", "Piano keys", Parts},
+    {"bands.png", "段違い", "Staggered bands", Parts},
+    {"blinds.png", "ブラインド", "Blinds", Parts},
+    {"slats.png", "斜めのブラインド", "Slanted blinds", Parts},
+    {"strips.png", "短冊", "Strips", Parts},
+    {"tiles.png", "タイル", "Tiles", Parts},
+    {"checker.png", "市松", "Checkerboard", Parts},
+    {"hexagons.png", "六角形", "Hexagons", Parts},
+    {"triangles.png", "三角形", "Triangles", Parts},
+    {"dots.png", "水玉", "Dots", Parts},
 };
 const QString prefix = "app:"; // no relative path begins like this
 
 QDir ours() { return QCoreApplication::applicationDirPath() + "/transitions"; }
 
-QDir theirs(Kind kind) { return home() + (kind == Transitions ? "/transitions" : "/backgrounds"); }
+QDir theirs(Kind kind) {
+    return home() + (kind == Transitions   ? "/transitions"
+                     : kind == Backgrounds ? "/backgrounds"
+                     : kind == Icons       ? "/icons"
+                                           : "/characters");
+}
 
 bool within(const QString &file, const QDir &dir) {
     if (file.isEmpty())
@@ -89,6 +116,17 @@ QString name(const QString &file) {
     return QFileInfo(file).completeBaseName();
 }
 
+QString group(const QString &file) {
+    if (within(file, ours()))
+        for (const auto &image : stock)
+            if (QFileInfo(file).fileName() == QLatin1String(image.file))
+                return image.shelf == Soft       ? say("質感", "Textures")
+                       : image.shelf == Straight ? say("向き", "Directions")
+                       : image.shelf == Shapes   ? say("形", "Shapes")
+                                                 : say("分割", "Parts");
+    return say("自分で追加した画像", "Your images");
+}
+
 bool added(const QString &file) {
     return within(file, theirs(Transitions)) || within(file, theirs(Backgrounds));
 }
@@ -99,6 +137,8 @@ QString add(Kind kind, const QString &file) {
         return file;
     if (kind == Transitions)
         readMask(file);
+    else if (kind == Figures)
+        readFigure(file);
     else
         readBackground(file);
     const QFileInfo source(file);
@@ -137,7 +177,9 @@ void remove(const QString &file) {
 }
 
 QString toProject(const QString &file) {
-    return within(file, ours()) || added(file) ? prefix + QFileInfo(file).fileName() : QString();
+    return within(file, ours()) || added(file) || within(file, theirs(Icons))
+               ? prefix + QFileInfo(file).fileName()
+               : QString();
 }
 
 QString fromProject(Kind kind, const QString &text) {

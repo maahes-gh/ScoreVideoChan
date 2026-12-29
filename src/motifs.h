@@ -48,7 +48,8 @@ template <class F> void placed(QPainter &painter, QPointF at, double turn, doubl
 }
 
 using Paint = void (*)(QPainter &, const QList<QRgb> &);
-Paint vignette(Motif); // null for those of other files
+Paint vignette(Motif);    // null for those of other files
+Paint abstraction(Motif); // the same
 } // namespace Motifs
 
 // The quiet pictures: one thing on a calm wall, and room for the texts on the left.

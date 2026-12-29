@@ -1,5 +1,6 @@
 #pragma once
 #include "thumbnail.h"
+#include <QFontDatabase>
 #include <QtWidgets>
 #include <functional>
 
@@ -9,6 +10,7 @@ QString describe(const Scene &); // "9小節から、2段"
 QIcon lineIcon(const QString &name, const QColor &normal, const QColor &disabled);
 void setShape(QPushButton *, const QString &shape); // such an icon in the colours of the program
 QPushButton *iconButton(const QString &shape, const QString &tip);
+bool animated(); // whether Windows is set to show animations
 
 inline const QStringList imageTypes{"png", "jpg", "jpeg"};
 inline const QStringList audioTypes{"wav", "flac", "mp3", "m4a",  "aac",
@@ -21,13 +23,20 @@ QString imageFilter();
 
 // Marks the value that a setting has at first.
 inline QString recommended(const QString &text) { return text + say(" (推奨)", " (default)"); }
+// Another value that a setting can go back to.
+struct Back {
+    QString words; // for the menu
+    bool now;      // the setting has it already
+    std::function<void()> set;
+};
 // How a setting goes back to its first value.
 struct Usual {
     std::function<QString()> value; // in words, may be empty
     std::function<bool()> now;      // whether the setting has it already
     std::function<void()> set;
-    QString action = {}; // instead of the words for going back
-    bool quiet = false;  // no line in the tooltip
+    QString action = {};                             // instead of the words for going back
+    bool quiet = false;                              // no line in the tooltip
+    std::function<std::optional<Back>()> other = {}; // asked at every right click
 };
 // A right click on the widget offers to go back, and the tooltip tells about it.
 void offerUsual(QWidget *, const Usual &);
@@ -48,6 +57,8 @@ void showWarning(QWidget *parent, const QString &title, const QString &text);
 // Asks before something is done that cannot be undone.
 bool confirm(QWidget *parent, const QString &title, const QString &question, const QString &yes);
 
+// The lines of a panel: the names of the settings and their inputs.
+QFormLayout *newForm();
 // A part of a panel. Its heading folds it away, and the next window remembers it.
 class Section : public QWidget {
   public:
@@ -59,6 +70,12 @@ class Section : public QWidget {
     void show(bool open);
     QPushButton *heading;
     QWidget *body = new QWidget;
+};
+
+// A file to be written.
+struct Target {
+    QString file;
+    bool agreed = false; // somebody has already said that it may be replaced
 };
 
 // The name of a setting. A dot tells that it is not the usual one any more.
@@ -78,12 +95,28 @@ class FieldLabel : public QLabel {
     bool changed = false;
 };
 
+// Leads to one page of the settings: a picture with its name below. The line under the one
+// that is open belongs to the page.
+class Tab : public QAbstractButton {
+  public:
+    Tab(const QString &shape, const QString &text);
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override { return sizeHint(); }
+
+  protected:
+    void paintEvent(QPaintEvent *) override;
+
+  private:
+    const QString shape;
+};
+
 // The strip below the preview. The title and the screens of the score share one
 // row. It can be enlarged; a scroll bar then moves the visible part.
 class Timeline : public QWidget {
   public:
     enum class Handle { None, Intro, Scene };
     const Plan *plan = nullptr;
+    Range part; // what is exported, in ms; the rest is pale
     std::function<void(int ms)> seek;
     std::function<void(bool begin)> scrub;
     // A boundary was dragged by delta ms, which needs Ctrl. free is set while Alt is
@@ -139,13 +172,15 @@ class Timeline : public QWidget {
 // Shows the current frame. Dragging moves the score.
 class Canvas : public QWidget {
   public:
-    std::function<void()> resized;
+    std::function<void()> resized = [] {};
     std::function<void()> moveBegin;
     std::function<void(int x, int y)> move; // percent of the picture since moveBegin
     std::function<void()> clicked;          // only while there is no picture
     bool empty() const { return frame.isNull(); }
     void show(const QImage &);
-    int pixelWidth() const; // the width at which a frame needs no scaling
+    const QImage &image() const { return frame; }
+    int pixelWidth() const;  // the width at which a frame needs no scaling
+    QSize shape{1920, 1080}; // only the proportions count
 
   protected:
     QRect target() const; // the place of the picture
@@ -156,18 +191,19 @@ class Canvas : public QWidget {
     void mouseReleaseEvent(QMouseEvent *) override;
 
   private:
-    QSize area() const { return QSize(1920, 1080).scaled(size(), Qt::KeepAspectRatio); }
+    QSize area() const { return shape.scaled(size(), Qt::KeepAspectRatio); }
     QImage frame;
     QPoint origin;
     bool pressed = false, moving = false;
 };
 
-// The thumbnail with a frame around the text or the character under the pointer.
+// A picture with a frame around the part under the pointer. Its shape counts in pixels.
 // Dragging moves it. The corners of the chosen one change its size.
 class PartCanvas : public Canvas {
   public:
     using Part = Thumbnail::Part;
     PartCanvas();
+    static QString tip(const QString &third); // how to use it, with the name of the third part
     void show(const QImage &, const Thumbnail::Spots &);
     const Thumbnail::Spot &spot(Part part) const { return spots[part]; }
     std::function<void(Part)> grabbed; // comes before the others
@@ -178,6 +214,7 @@ class PartCanvas : public Canvas {
     std::function<void()> released;
     std::function<void(Part, QPoint)> menu; // a right click, with its place on the desktop
     bool guides = true;
+    bool holds() const { return !frame(chosen).isNull(); } // a part, which the arrow keys move
     void setLines(int x, int y); // the guides that hold the part, in tenths of a percent, or -1
 
   protected:
@@ -205,9 +242,9 @@ class PartCanvas : public Canvas {
 };
 
 // A slider that jumps to the place that was clicked.
-class VolumeSlider : public QSlider {
+class Slider : public QSlider {
   public:
-    VolumeSlider();
+    Slider();
 
   protected:
     void mousePressEvent(QMouseEvent *) override;
@@ -261,18 +298,38 @@ class CheckBox : public QCheckBox {
 
 // The wheel scrolls the panel instead of changing the choice under the pointer.
 class ComboBox : public QComboBox {
+  public:
+    void letShrink() { // where the longest item must not decide about the width
+        setSizeAdjustPolicy(AdjustToMinimumContentsLengthWithIcon);
+        setMinimumContentsLength(8);
+    }
+
   protected:
     void wheelEvent(QWheelEvent *e) override { e->ignore(); }
     void paintEvent(QPaintEvent *) override;
 };
 // The arrow of such a box, for others that open a list.
-void paintArrow(QPainter &, const QWidget *);
+void paintArrow(QPainter &, const QWidget *, QColor = {});
+
+// Looks like a list, because it opens one.
+class MenuButton : public QPushButton {
+  public:
+    QSize sizeHint() const override { return QPushButton::sizeHint() + QSize(16, 0); }
+
+  protected:
+    void paintEvent(QPaintEvent *) override;
+};
 
 class FontBox : public QFontComboBox {
   public:
     QString usual; // this one is marked
+    QString word;  // shown instead while there is no choice
+    void show(const QString &family, QFontDatabase::WritingSystem); // empty for no choice
 
   protected:
     void wheelEvent(QWheelEvent *e) override { e->ignore(); }
     void paintEvent(QPaintEvent *) override;
+
+  private:
+    bool none = false; // the list itself always takes a font when it is filled
 };

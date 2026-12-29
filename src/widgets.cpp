@@ -1,4 +1,9 @@
 #include "widgets.h"
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#undef near // names from another age
+#undef far
 
 QString timeText(int ms, bool precise) {
     const QChar zero('0');
@@ -48,7 +53,51 @@ QIcon lineIcon(const QString &name, const QColor &normal, const QColor &disabled
         {"right", "<path d='M4 6h16M11 12h9M7 18h13' stroke='C' stroke-width='2.2'/>"},
         {"guides", "<path d='M4 5h16v14H4z' fill='none' stroke='C' stroke-width='1.8'/>"
                    "<path d='M9.3 5v14M14.7 5v14M4 9.7h16M4 14.3h16' stroke='C' stroke-width='1.2' "
-                   "stroke-dasharray='.1 2.4'/>"}};
+                   "stroke-dasharray='.1 2.4'/>"},
+        {"fullscreen", "<path d='M4 9V4.5h5M15 4.5h5V9M20 15v4.5h-5M9 19.5H4V15' fill='none' stroke='C' "
+                       "stroke-width='2'/>"},
+        {"shrink", "<path d='M9 4.5V9H4M20 9h-5V4.5M15 19.5V15h5M4 15h5v4.5' fill='none' stroke='C' "
+                   "stroke-width='2'/>"},
+        {"close", "<path d='m7 7 10 10M17 7 7 17' stroke='C' stroke-width='2'/>"},
+        // What can be exported
+        {"video", "<path d='M3 6h18v12H3z' fill='none' stroke='C' stroke-width='1.8'/>"
+                  "<path d='M10.4 9.6v4.8l4-2.4z' fill='C' stroke='C' stroke-width='1'/>"},
+        {"upright", "<path d='M7 3h10v18H7z' fill='none' stroke='C' stroke-width='1.8'/>"
+                    "<path d='M10.6 9.8v4.4l3.6-2.2z' fill='C' stroke='C' stroke-width='1'/>"},
+        {"picture",
+         "<path d='M3 6h18v12H3z' fill='none' stroke='C' stroke-width='1.8'/>"
+         "<path d='m5 16 4.5-4.5 3 3 2.5-2.5 4 4' fill='none' stroke='C' stroke-width='1.6'/>"},
+        {"text", "<path d='M4.5 6h15M4.5 10h15M4.5 14h15M4.5 18h8' stroke='C' stroke-width='1.8'/>"},
+        // What can be done with templates
+        {"more", "<path d='M5.5 12h.01M12 12h.01M18.5 12h.01' stroke='C' stroke-width='3.4'/>"},
+        {"keep", "<path d='M6.5 4h11v16L12 15.8 6.5 20z' fill='none' stroke='C' stroke-width='1.8'/>"},
+        {"send", "<path d='M12 15V4M8 7.6 12 3.6l4 4M5 13v7h14v-7' fill='none' stroke='C' "
+                 "stroke-width='1.8'/>"},
+        {"fetch", "<path d='M12 4v11M8 11.4l4 4 4-4M5 13v7h14v-7' fill='none' stroke='C' "
+                  "stroke-width='1.8'/>"},
+        {"bin", "<path d='M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10.2 11v5M13.8 11v5' fill='none' "
+                "stroke='C' stroke-width='1.7'/>"},
+        {"reset", "<path d='M5 5v4.5h4.5M5.6 9.2A7.5 7.5 0 1 1 4.5 13' fill='none' stroke='C' "
+                  "stroke-width='1.8'/>"},
+        // The pages of the settings
+        {"score", "<path d='M9 17V5.5l10-2V15' fill='none' stroke='C' stroke-width='1.8'/>"
+                  "<path d='M9 9.3l10-2' stroke='C' stroke-width='1.8'/>"
+                  "<ellipse cx='6.6' cy='17.4' rx='2.7' ry='2.1' fill='C' stroke='C' stroke-width='.8'/>"
+                  "<ellipse cx='16.6' cy='15.4' rx='2.7' ry='2.1' fill='C' stroke='C' "
+                  "stroke-width='.8'/>"},
+        {"title", "<path d='M5 7.5V4.5h14v3M12 4.5V16M9.5 16h5' fill='none' stroke='C' "
+                  "stroke-width='1.9'/>"
+                  "<path d='M6 20h12' stroke='C' stroke-width='1.6'/>"},
+        {"backdrop", "<path d='M3.5 5h17v14h-17z' fill='none' stroke='C' stroke-width='1.8'/>"
+                     "<circle cx='8.6' cy='9.6' r='1.7' fill='C' stroke='C' stroke-width='.4'/>"
+                     "<path d='m4 17.5 5-4.6 3.4 3 3-2.8 4.8 4.4' fill='none' stroke='C' "
+                     "stroke-width='1.7'/>"},
+        {"piano", "<path d='M3.5 5h17v14h-17z' fill='none' stroke='C' stroke-width='1.8'/>"
+                  "<path d='M9.2 13.5V19M14.8 13.5V19' stroke='C' stroke-width='1.5'/>"
+                  "<path d='M9.2 5.8v7M14.8 5.8v7' stroke='C' stroke-width='3.2' "
+                  "stroke-linecap='butt'/>"},
+        {"wipe", "<path d='M3.5 6h12v12h-12z' fill='C' stroke='C' stroke-width='1.6'/>"
+                 "<path d='M15.5 6h5v12h-5' fill='none' stroke='C' stroke-width='1.8'/>"}};
     QIcon icon;
     for (auto mode : {QIcon::Normal, QIcon::Disabled}) {
         const auto color = (mode == QIcon::Normal ? normal : disabled).name().toLatin1();
@@ -81,6 +130,12 @@ QPushButton *iconButton(const QString &shape, const QString &tip) {
     button->setAccessibleName(tip);
     setShape(button, shape);
     return button;
+}
+
+bool animated() {
+    BOOL on = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0);
+    return on;
 }
 
 // "*.png", "*.jpg", ...
@@ -124,9 +179,11 @@ class UsualOffer : public QObject {
                               : say("初期値は%1です。右クリックで戻せます。",
                                     "The default is %1. Right-click to use it.")
                                     .arg(value);
-        const auto tip = widget->toolTip();
-        QToolTip::showText(static_cast<QHelpEvent *>(event)->globalPos(),
-                           tip.isEmpty() ? line : tip + "\n" + line, widget);
+        auto tip = widget->toolTip();
+        tip += (tip.isEmpty() ? "" : "\n") + line;
+        if (usual.other && usual.other())
+            tip += say("\nテンプレートの値にも戻せます。", "\nThe template's value is offered as well.");
+        QToolTip::showText(static_cast<QHelpEvent *>(event)->globalPos(), tip, widget);
         return true;
     }
 
@@ -139,6 +196,8 @@ class UsualOffer : public QObject {
         auto back = menu->addAction(value.isEmpty() ? words : words + " (" + value + ")", this,
                                     [this] { usual.set(); });
         back->setEnabled(!usual.now());
+        if (const auto other = usual.other ? usual.other() : std::nullopt)
+            menu->addAction(other->words, this, other->set)->setEnabled(!other->now);
         auto input = qobject_cast<QLineEdit *>(widget);
         if (auto spin = qobject_cast<QAbstractSpinBox *>(widget))
             input = spin->findChild<QLineEdit *>();
@@ -238,7 +297,15 @@ class Heading : public QPushButton {
 };
 } // namespace
 
-Section::Section(const QString &title, const QString &key) : form(new QFormLayout), heading(new Heading) {
+QFormLayout *newForm() {
+    auto form = new QFormLayout;
+    form->setVerticalSpacing(8);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    return form;
+}
+
+Section::Section(const QString &title, const QString &key) : form(newForm()), heading(new Heading) {
     auto layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(2);
@@ -248,9 +315,6 @@ Section::Section(const QString &title, const QString &key) : form(new QFormLayou
     inside->setContentsMargins(0, 2, 0, 8);
     inside->setSpacing(8);
     inside->addLayout(form);
-    form->setVerticalSpacing(8);
-    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     heading->setObjectName("section");
     heading->setAutoDefault(false);
     heading->setCheckable(true);
@@ -324,6 +388,59 @@ void FieldLabel::paintEvent(QPaintEvent *e) {
     painter.setBrush(palette().color(QPalette::Link));
     painter.drawEllipse(QPointF(fontMetrics().horizontalAdvance(text()) + 6.5, height() / 2. - 4), 2.6,
                         2.6);
+}
+
+Tab::Tab(const QString &s, const QString &text) : shape(s) {
+    setText(text);
+    setAccessibleName(text);
+    setCheckable(true);
+    setAttribute(Qt::WA_Hover);
+    setCursor(Qt::PointingHandCursor);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+}
+
+QSize Tab::sizeHint() const {
+    auto bold = font();
+    bold.setBold(true);
+    return {QFontMetrics(bold).horizontalAdvance(text()) + 10, 54};
+}
+
+void Tab::paintEvent(QPaintEvent *) {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const auto colours = palette();
+    const auto group = isEnabled() ? QPalette::Normal : QPalette::Disabled;
+    const auto ink = colours.color(group, QPalette::WindowText),
+               muted = colours.color(QPalette::PlaceholderText);
+    const QRectF whole = QRectF(rect()).adjusted(1, 1, -1, -1);
+    const bool lit = underMouse() && isEnabled();
+    painter.setPen(Qt::NoPen);
+    if (isChecked() || lit) {
+        auto fill = isChecked() ? colours.color(QPalette::Highlight) : ink;
+        if (!isChecked())
+            fill.setAlpha(24);
+        painter.setBrush(fill);
+        painter.drawRoundedRect(whole, 7, 7);
+    }
+    const auto shade = isChecked() || lit ? ink : colours.color(QPalette::Text);
+    lineIcon(shape, shade, muted)
+        .paint(&painter, QRect(width() / 2 - 11, 6, 22, 22), Qt::AlignCenter,
+               isEnabled() ? QIcon::Normal : QIcon::Disabled);
+    auto words = font();
+    words.setBold(isChecked());
+    painter.setFont(words);
+    painter.setPen(isEnabled() ? shade : muted);
+    painter.drawText(QRect(0, 29, width(), 18), Qt::AlignCenter, text());
+    if (isChecked()) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(isEnabled() ? colours.color(QPalette::Accent) : muted);
+        painter.drawRoundedRect(QRectF(width() / 2. - 12, height() - 5.5, 24, 3), 1.5, 1.5);
+    }
+    if (hasFocus()) {
+        painter.setPen(QPen(ink, 1));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRoundedRect(whole.adjusted(.5, .5, -.5, -.5), 7, 7);
+    }
 }
 
 Timeline::Timeline(QWidget *parent) : QWidget(parent) {
@@ -629,6 +746,13 @@ void Timeline::paintEvent(QPaintEvent *) {
         p.drawPolygon(QPolygon({{at, top}, {at + 5, top + 8}, {at - 5, top + 8}}));
     }
     p.setRenderHint(QPainter::Antialiasing, false);
+    auto veil = palette().color(QPalette::Window);
+    veil.setAlpha(190);
+    for (const auto &[from, to] : {std::pair{0, part.low}, {part.high, plan->duration}})
+        if (from < to) { // is not exported
+            p.fillRect(QRect(QPoint(x(from), row - 1), QPoint(x(to), row + rowHeight)), veil);
+            p.fillRect(x(from ? from : to) - 1, row - 1, 2, rowHeight + 2, gold);
+        }
     p.fillRect(x(pos), row - 4, 2, rowHeight + 8, text);
     paintHandles(p);
 }
@@ -683,15 +807,15 @@ void Canvas::mouseReleaseEvent(QMouseEvent *e) {
         clicked();
 }
 
-PartCanvas::PartCanvas() {
-    resized = [] {};
-    setMouseTracking(true);
-    setToolTip(
-        say("文字と立ち絵はドラッグで動かせます。選んでから角をドラッグすると大きさが、矢印キーで位置が"
-            "少しずつ変わります。\nドラッグ中にAltを押すと、ガイドに吸着しません。",
-            "Drag the texts and the character to move them. Click one, then drag its corners to change "
-            "the size or press the arrow keys to move it a little.\nHold Alt while dragging to pass the "
-            "guides."));
+PartCanvas::PartCanvas() { setMouseTracking(true); }
+
+QString PartCanvas::tip(const QString &third) {
+    return say("文字と%1はドラッグで動かせます。選んでから角をドラッグすると大きさが、矢印キーで位置が"
+               "少しずつ変わります。\nドラッグ中にAltを押すと、ガイドに吸着しません。",
+               "Drag the texts and the %1 to move them. Click one, then drag its corners to change "
+               "the size or press the arrow keys to move it a little.\nHold Alt while dragging to pass "
+               "the guides.")
+        .arg(third);
 }
 
 void PartCanvas::show(const QImage &image, const Thumbnail::Spots &found) {
@@ -702,11 +826,11 @@ void PartCanvas::show(const QImage &image, const Thumbnail::Spots &found) {
 QRectF PartCanvas::frame(Part part) const {
     if (part == Part::Parts || empty())
         return {};
-    const auto seen = spots[part].area & QRectF({0, 0}, Thumbnail::size);
+    const auto seen = spots[part].area & QRectF({0, 0}, QSizeF(shape));
     if (seen.isEmpty())
         return {};
     const auto place = target();
-    const double scale = double(place.width()) / Thumbnail::size.width();
+    const double scale = double(place.width()) / shape.width();
     return QRectF(place.topLeft() + seen.topLeft() * scale, seen.size() * scale);
 }
 
@@ -820,11 +944,11 @@ void PartCanvas::mouseMoveEvent(QMouseEvent *e) {
     if (action == Pressed && way.manhattanLength() >= QApplication::startDragDistance())
         action = Moving;
     if (action == Moving) {
-        const double scale = double(Thumbnail::size.width()) / target().width();
+        const double scale = double(shape.width()) / target().width();
         const bool hold = guides && !e->modifiers().testFlag(Qt::AltModifier);
         moved(chosen, way * scale, hold ? 8 * scale : -1);
     } else if (action == Sizing) {
-        sized(chosen, way.x() * Thumbnail::size.width() / target().width());
+        sized(chosen, way.x() * shape.width() / target().width());
     } else if (action == Idle) {
         point(e->position());
     }
@@ -843,7 +967,7 @@ void PartCanvas::keyPressEvent(QKeyEvent *e) {
     static const QHash<int, QPoint> ways{
         {Qt::Key_Left, {-1, 0}}, {Qt::Key_Right, {1, 0}}, {Qt::Key_Up, {0, -1}}, {Qt::Key_Down, {0, 1}}};
     const auto way = ways.value(e->key());
-    if (way.isNull() || frame(chosen).isNull() || action != Idle) {
+    if (way.isNull() || !holds() || action != Idle) {
         Canvas::keyPressEvent(e);
         return;
     }
@@ -864,15 +988,12 @@ void PartCanvas::leaveEvent(QEvent *) {
     update();
 }
 
-VolumeSlider::VolumeSlider() : QSlider(Qt::Horizontal) {
-    setRange(0, 100);
-    setPageStep(10);
-    setFixedWidth(84);
+Slider::Slider() : QSlider(Qt::Horizontal) {
     setFocusPolicy(Qt::TabFocus);
     setCursor(Qt::PointingHandCursor);
 }
 
-void VolumeSlider::mousePressEvent(QMouseEvent *e) {
+void Slider::mousePressEvent(QMouseEvent *e) {
     constexpr int handle = 12; // as in the style sheet
     if (e->button() == Qt::LeftButton)
         setValue(QStyle::sliderValueFromPosition(
@@ -1039,12 +1160,30 @@ void CheckBox::paintEvent(QPaintEvent *) {
                      Qt::AlignLeft | Qt::AlignVCenter, text());
 }
 
-void paintArrow(QPainter &painter, const QWidget *box) {
+void MenuButton::paintEvent(QPaintEvent *) {
+    // The style leaves no room before the text of a button with a menu.
+    QStyleOptionButton option;
+    initStyleOption(&option);
+    const auto words = std::exchange(option.text, {});
+    QStylePainter painter(this);
+    painter.drawControl(QStyle::CE_PushButton, option);
+    auto ink = palette().color(isEnabled() ? QPalette::WindowText : QPalette::PlaceholderText);
+    if (isEnabled() && objectName() == "goal") // on gold
+        ink = QColor("#19140e");
+    painter.setPen(ink);
+    const auto room = rect().adjusted(11, 0, -28, 0);
+    painter.drawText(room, Qt::AlignLeft | Qt::AlignVCenter,
+                     fontMetrics().elidedText(words, Qt::ElideRight, room.width()));
+    paintArrow(painter, this, ink);
+}
+
+void paintArrow(QPainter &painter, const QWidget *box, QColor ink) {
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
     painter.translate(box->width() - 16, box->height() / 2);
-    const auto role = box->isEnabled() ? QPalette::WindowText : QPalette::PlaceholderText;
-    painter.setPen(QPen(box->palette().color(role), 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    if (!ink.isValid())
+        ink = box->palette().color(box->isEnabled() ? QPalette::WindowText : QPalette::PlaceholderText);
+    painter.setPen(QPen(ink, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     painter.drawPolyline(QPolygonF({{-4, -2}, {0, 2}, {4, -2}}));
     painter.restore();
 }
@@ -1063,10 +1202,26 @@ void ComboBox::paintEvent(QPaintEvent *) {
     paintBox(this, option);
 }
 
+void FontBox::show(const QString &family, QFontDatabase::WritingSystem letters) {
+    none = family.isEmpty() && !word.isEmpty();
+    update();
+    if (none) {
+        setCurrentIndex(-1);
+        return;
+    }
+    if (writingSystem() != letters && writingSystem() != QFontDatabase::Any)
+        setWritingSystem(letters); // takes long, and this runs while dragging
+    if (findText(family) < 0)      // chosen when there was one font for all letters
+        setWritingSystem(QFontDatabase::Any);
+    setCurrentFont(QFont(family));
+}
+
 void FontBox::paintEvent(QPaintEvent *) {
     QStyleOptionComboBox option;
     initStyleOption(&option);
-    if (currentText() == usual)
+    if (none)
+        option.currentText = word;
+    else if (currentText() == usual)
         option.currentText = recommended(usual);
     paintBox(this, option);
 }

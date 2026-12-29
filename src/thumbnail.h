@@ -7,6 +7,8 @@ struct Tint {
 };
 Tint tintOf(const QColor &);
 QColor colourOf(Tint); // with less chroma if a screen cannot show it
+// The colour at a place in Oklab, nothing if a screen cannot show it and "always" is off.
+std::optional<QColor> shownAs(double light, double a, double b, bool always = false);
 
 // What is painted over the colours of a background.
 enum class Motif {
@@ -92,7 +94,22 @@ enum class Motif {
     Fireworks,
     Veil,
     Candle,
-    Planet
+    Planet,
+    // see abstracts.cpp
+    Eclipse,
+    Contours,
+    Threads,
+    Bars,
+    Panes,
+    Mosaic,
+    Moonpath,
+    Lanterns,
+    Facets,
+    Horizon,
+    Bubbles,
+    Spots,
+    Steps,
+    Comet
 };
 // A background made of colours that flow into each other.
 struct Mesh {

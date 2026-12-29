@@ -1,9 +1,13 @@
 #pragma once
+#include "exports.h"
+#include "extentbox.h"
+#include "fullscreen.h"
 #include "picker.h"
+#include "player.h"
+#include "savebox.h"
 #include "templatebar.h"
 #include "updates.h"
-#include <QAudioOutput>
-#include <QMediaPlayer>
+#include <QFontDatabase>
 #include <QSystemTrayIcon>
 
 struct Outcome {
@@ -17,6 +21,7 @@ void chooseLanguage(const QSettings &);
 // needs a new window.
 struct Preferences {
     QString regular, fork, ffmpeg; // programs
+    QString folder;                // for new files, empty for that of the score
     int sound;
     // Used at once. These are the former values, for the cancel button.
     bool dark;
@@ -49,21 +54,32 @@ class Editor : public QWidget {
     void buildPiano();
     void buildTransition();
     void buildTitle();
+    void buildWords();
     void buildAudio();
+    void buildVideo();
     void connectTimeline();
     QPushButton *addButton(QBoxLayout *, const QString &, std::function<void()>, const QString &tip = {});
     QPushButton *addIcon(QBoxLayout *, const QString &shape, const QString &tip, std::function<void()>);
     QHBoxLayout *addIconGroup(QBoxLayout *);
     void setShape(QPushButton *, const QString &shape);
     QHBoxLayout *addRow();
+    void addPage(const QString &shape, const QString &title);      // with a tab, what follows goes there
+    void addForm();                                                // for a page without sections
     Section *addSection(const QString &title, const QString &key); // what follows goes there
+    void showPage(int);
     void addSetting(const QString &label, QWidget *input, const Usual &);
-    SpinBox *addSpin(const QString &, Range, int step, const QString &unit, std::function<void(int)>);
+    // The value of the template on a right click. "copy" takes it from the second one.
+    using Offer = std::function<std::optional<Back>()>;
+    Offer fromTemplate(const TemplateBar::Copy &copy, const std::function<QString(Edit &)> &words);
+    SpinBox *addSpin(const QString &, Range, int step, const QString &unit, std::function<void(int)>,
+                     const Offer & = {});
     template <class T> using Place = std::function<T &(Edit &)>; // where a setting is kept
     SpinBox *addField(const QString &, Range, int step, const QString &unit, const Place<int> &);
     // The first item is the usual one.
-    QComboBox *addChoice(const QString &, const QStringList &, std::function<void(int)>);
+    QComboBox *addChoice(const QString &, const QStringList &, const Place<int> &);
     void addSwitch(QCheckBox *, const Place<bool> &);
+    void addWords(const QString &, QLineEdit *, QString Opening::*);
+    FontBox *addFont(const QString &, QFontDatabase::WritingSystem, QString Opening::*);
     void applyTheme();
 
     // Settings, files and background work
@@ -86,6 +102,8 @@ class Editor : public QWidget {
     QString askSaveName(const QString &title, const QString &start, const QString &filter,
                         const QStringList &suffixes);
     void task(std::function<Outcome(Progress &)>, std::function<void(Data)>);
+    // While a video is written, its settings stay as they are.
+    bool locked() const { return busy || exports->running(); }
     bool modified() const { return data && (relinked || !(edit == saved)); }
     bool save();
     bool leave();
@@ -94,9 +112,20 @@ class Editor : public QWidget {
     bool locate(QString &file, const QString &what, const QString &filter);
     void open(QString file);
     void showData(Data, const Edit &, const QString &path);
-    void output();
+    // What can be exported, each with a window of its own
+    void offerExports();
+    QString newFile(const QString &ending) const; // in the usual folder for exports
+    QString askVideo(const QString &title, const QString &start);
+    bool writable(const Target &); // asks before it replaces a file
+    bool noFfmpeg(std::function<void()> retry);
+    void makeVideo();
+    void startVideo();
+    void writeVideo();
+    void makeShorts();
     void makeThumbnail();
+    void makeCaption();
     QString saveThumbnail(const QImage &, const Cover &);
+    QString saveCaption(const QString &);
     void replaceAudio(const QString &file, bool reuse);
     void useMidi(const QString &file);
     void applyTemplate(Edit next, const Templates::Look &);
@@ -104,19 +133,6 @@ class Editor : public QWidget {
     QWidget *front();
     QWidget *ffmpegRow(QLineEdit *path);
     void fetchFfmpeg(std::function<void()> done);
-
-    // Playback
-    void pause();
-    void silence();
-    void run();
-    void syncSound();
-    void tick();
-    void toggle();
-    void seek(int ms);
-    void step(int direction);
-    void stepMeasure(int direction);
-    void stepFrame(int direction);
-    bool loading() const { return player.mediaStatus() == QMediaPlayer::LoadingMedia; }
 
     // Editing
     void apply(const Edit &, bool record = true);
@@ -134,8 +150,12 @@ class Editor : public QWidget {
     void joinScenes();
     void chooseTransition(const QString &key);
     void chooseBackdrop(const QString &key);
+    void changeOpening(const std::function<void(Opening &)> &, const void *typed = nullptr);
+    void chooseIcon(const QString &file);
+    void openDesigns();
     void forgetImages();
     Edit unedited() const; // as if the score had just been opened, but with the thumbnail
+    bool usual() const;    // it is like that now
     void reset();
     void tryTransition();
     void moveBoundary(Timeline::Handle, int scene, int delta, bool free);
@@ -144,11 +164,13 @@ class Editor : public QWidget {
     // Display
     void refresh();
     void refreshSound();
+    void refreshTitle();
     void refreshTransition();
     void refreshBackdrop();
     void refreshPiano();
-    void updatePlay();
-    void updateVolume();
+    void refreshVideo();
+    void chooseRange(const Extent &, bool dragging);
+    void setFull(bool);
     void timeUpdate();
     void draw();
 
@@ -159,11 +181,11 @@ class Editor : public QWidget {
     std::function<void()> aboutChanged; // while the window about the program is open
     QString waiting;                    // opened after the first settings
     QString project;                    // path of the .svchan file, empty until saved
-    QString video;                      // last exported file, offered again next time
+    Target video, upright;              // where they go, the usual place while empty
     QString picture;                    // last saved thumbnail
     QSystemTrayIcon *tray = nullptr;
     Plan plan;
-    int pos = 0;
+    Player player{plan};
     bool updating = false, busy = false, dark = true;
     bool relinked = false; // a moved file was chosen again and is not saved yet
     bool painting = false, again = false;
@@ -172,39 +194,69 @@ class Editor : public QWidget {
     QThreadPool previewPool;
     QSettings settings;
 
-    QMediaPlayer player;
-    QAudioOutput audio;
-    QTimer timer;
-    QElapsedTimer clock;
-    QString soundFile; // currently loaded in the player
-    int startPos = 0;
-    int loud = 100; // the volume before muting
-    bool playing = false, sounding = false, scrubbing = false;
+    FullScreen *full = nullptr; // while it is open
 
     Canvas *canvas = new Canvas;
     Timeline *timeline = new Timeline;
+    Exports *exports = new Exports(this);
+    QWidget *head = new QWidget; // stays in sight above the pages
     QScrollArea *scroll = new QScrollArea;
-    QWidget *panel = new QWidget; // inside scroll
-    QFormLayout *form = nullptr;  // of the section that is being built
+    QWidget *panel = new QWidget; // inside scroll, has the pages
+    QHBoxLayout *tabs = nullptr;
+    QList<QPair<Tab *, QWidget *>> pages; // with their tabs
+    QVBoxLayout *column = nullptr;        // where sections go
+    QFormLayout *form = nullptr;          // of the section that is being built
     QList<FieldLabel *> labels;
     Section *here = nullptr;
     QLabel *wordmark = new QLabel, *name = new QLabel, *stamp = new QLabel;
-    QLabel *soundStatus = new QLabel, *audioName = new QLabel, *audioNote = new QLabel;
+    QLabel *lockNote = new QLabel, *audioName = new QLabel, *soundNote = new QLabel,
+           *audioNote = new QLabel;
     Picker *transitions, *backdrops;
+    QComboBox *pace, *sheets;
     TemplateBar *templates;
-    QPushButton *saveButton, *thumbnailButton, *exportButton, *updateButton, *play, *mute, *undoButton,
+    QPushButton *openButton, *saveButton, *setupButton, *exportButton, *updateButton, *undoButton,
         *redoButton, *zoomIn, *zoomOut;
-    VolumeSlider *volume = new VolumeSlider;
+    PlayBar *playBar = new PlayBar(player);
     QPushButton *splitButton, *joinButton, *autoButton, *audioAlign, *audioReset, *removeKey;
     QHash<QPushButton *, QString> shapes; // of the buttons with an icon
     SpinBox *intro, *boundary, *titleZoom, *margin, *offset, *zoom, *dx, *dy, *motion, *fade;
     SecondsBox *audioStart = new SecondsBox;
-    QComboBox *count, *mode, *fps, *noteColour, *lightColour;
-    SpinBox *blur, *strength;
+    QComboBox *count, *mode, *noteColour, *lightColour;
+    SpinBox *blur, *strength, *sway;
+    QCheckBox *dynamicsBox = new CheckBox(say("強弱記号で明るさを変える", "Dynamics change the light")),
+              *keysBox = new CheckBox(say("調で色を変える", "Keys change the colour"));
+    QLabel *musicNote = new QLabel;
+    // The title
+    QPushButton *designButton = new MenuButton, *iconChoice = new QPushButton,
+                *iconRemove = new QPushButton;
+    TileList *designList = nullptr;
+    // The export
+    ComboBox *rate;
+    ExtentBox *rangeBox = nullptr;
+    QVBoxLayout *rangeRow = new QVBoxLayout;
+    QLabel *videoNote = new QLabel;
+    SaveBox *videoPlace = new SaveBox;
+    QPushButton *exportNow;
+    int videoPage = 0;
+    std::tuple<const Assets *, int, int> rangeOf{}; // the piece, its title and its length
+    bool pulling = false;                           // an end of the range, which is a single step to undo
+    QLabel *titleNote = new QLabel;
+    QComboBox *titleMotion, *titleColour, *iconShape;
+    QLineEdit *titleText = new QLineEdit, *subtitleText = new QLineEdit, *creditText = new QLineEdit,
+              *makerText = new QLineEdit;
+    FontBox *titleJapanese, *titleLatin;
+    const void *typing = nullptr; // where text was typed last
+    QElapsedTimer typed;
     QCheckBox *pianoBox = new CheckBox(say("鍵盤を表示する", "Show a keyboard"));
     QFormLayout *pianoForm = nullptr;
     QLabel *midiName = new QLabel;
     QPushButton *midiReset;
+    QCheckBox *tallerBox = new CheckBox(say("ベロシティで光の高さを変える", "Velocity sets the height")),
+              *brighterBox =
+                  new CheckBox(say("ベロシティで光の強さを変える", "Velocity sets the brightness")),
+              *lightKeysBox =
+                  new CheckBox(say("調で光の色を変える", "Keys change the colour of the light"));
+    QLabel *lightNote = new QLabel;
     SpinBox *shift, *tall, *barLight, *beam, *sparks, *smoke;
     QCheckBox *markBox =
         new CheckBox(recommended(say("リハーサルマークを1段目に置く", "Rehearsal marks start a screen")));

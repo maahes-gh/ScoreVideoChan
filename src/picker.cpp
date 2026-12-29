@@ -1,35 +1,16 @@
 #include "picker.h"
+#include "passage.h"
 
-// Reading the images again for every window would take a while.
-static QImage smallPicture(Gallery::Kind kind, const QString &file) {
-    static QHash<QString, QImage> known;
-    auto &image = known[file + QFileInfo(file).lastModified().toString(Qt::ISODateWithMs)];
-    if (image.isNull())
-        try {
-            image = (kind == Gallery::Transitions ? readMask(file) : readBackground(file))
-                        .scaled(128, 72, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-        } catch (const QString &) { // it can still be deleted
-            image = QImage(128, 72, QImage::Format_RGB32);
-            image.fill(Qt::darkGray);
-        }
-    return image;
-}
-
-Picker::Picker(Gallery::Kind k, const QList<Swatch> &before) : kind(k), fixed(before) {
+Picker::Picker(Gallery::Kind k, const QList<Choice> &before) : kind(k), fixed(before) {
     auto layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(8);
-    const bool moves = kind == Gallery::Transitions;
-    list->setIconSize(moves ? QSize(48, 27) : QSize(56, 32));
-    list->setMaxVisibleItems(14);
-    list->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    list->setAccessibleName(moves ? say("トランジション", "Transition") : say("背景", "Background"));
-    connect(list, &QComboBox::activated, this, [this] {
-        const auto key = list->currentData().toString();
-        select(key);
-        picked(key);
-    });
-    layout->addWidget(list);
+    button->setObjectName("menu");
+    button->setIconSize(QSize(48, 27));
+    button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    button->setToolTip(say("見本の一覧から選びます。", "Opens a list with pictures."));
+    connect(button, &QPushButton::clicked, this, [this] { open(); });
+    layout->addWidget(button);
     layout->addLayout(row);
     row->setSpacing(6);
     auto addButton = new QPushButton(say("追加", "Add"));
@@ -41,59 +22,107 @@ Picker::Picker(Gallery::Kind k, const QList<Swatch> &before) : kind(k), fixed(be
     removeButton->setText(say("削除", "Delete"));
     removeButton->setToolTip(
         say("自分で追加した画像を一覧から消します。", "Takes an image that you added off the list."));
-    for (auto button : {addButton, removeButton}) {
-        button->setAutoDefault(false);
-        row->addWidget(button);
+    for (auto each : {addButton, removeButton}) {
+        each->setAutoDefault(false);
+        row->addWidget(each);
     }
     connect(addButton, &QPushButton::clicked, this, [this] { add(); });
     connect(removeButton, &QPushButton::clicked, this, [this] { remove(); });
 }
 
-void Picker::fill() {
-    filled = true;
-    auto all = fixed;
-    for (const auto &file : files)
-        all.append(
-            {file, Gallery::name(file), smallPicture(kind, file), Gallery::added(file) ? 100 : 50});
-    list->clear();
-    for (int i = 0; i < all.size(); ++i) {
-        const auto &[key, name, picture, group] = all[i];
-        if (i && group != all[i - 1].group)
-            list->insertSeparator(list->count());
-        auto shown = picture;
-        if (shown.isNull()) {
-            shown = QImage(128, 72, QImage::Format_RGB32);
-            shown.fill(Qt::gray);
-        }
-        list->addItem(QPixmap::fromImage(shown), name, key);
-        if (picture.isNull())
-            static_cast<QStandardItemModel *>(list->model())->item(list->count() - 1)->setEnabled(false);
+// Images can still be deleted while the list is open.
+Choice Picker::choiceOf(const QString &file) const {
+    const bool moves = kind == Gallery::Transitions;
+    const auto id = file + QFileInfo(file).lastModified().toString(Qt::ISODateWithMs);
+    Choice result{file, Gallery::name(file), {}, Gallery::group(file), id.toUtf8(), {}, 0};
+    if (moves) {
+        Edit look;
+        look.maskPath = file;
+        look.fade = passageLasts;
+        result.draw = [look](QSize size, int ms) {
+            try {
+                return showPassage(look, size, ms);
+            } catch (const QString &) {
+                return QImage();
+            }
+        };
+        result.lasts = passageLoop;
+    } else {
+        result.draw = [file](QSize size, int) {
+            try {
+                return readBackground(file).scaled(size, Qt::KeepAspectRatioByExpanding,
+                                                   Qt::SmoothTransformation);
+            } catch (const QString &) {
+                return QImage();
+            }
+        };
     }
+    return result;
 }
 
-void Picker::setFixed(const QList<Swatch> &swatches) {
-    fixed = swatches;
-    filled = false;
-    select(current);
+void Picker::open() {
+    if (!list) {
+        list = new TileList(this, button->accessibleName(),
+                            kind == Gallery::Transitions ? say("マウスを重ねると、動きを確かめられます。",
+                                                               "Point at one to see how it moves.")
+                                                         : QString());
+        list->picked = [this](const QString &key) {
+            select(key);
+            picked(key);
+        };
+    }
+    QList<Choice> all;
+    for (const auto &choice : fixed)
+        if (choice.draw)
+            all.append(choice);
+    auto files = Gallery::files(kind);
+    const auto known = [this](const Choice &choice) { return choice.key == current; };
+    if (!current.isEmpty() && !files.contains(current) && std::ranges::none_of(fixed, known))
+        files.append(current); // from a project that uses an image from another place
+    for (const auto &file : files)
+        all.append(choiceOf(file));
+    QStringList groups;
+    for (const auto &choice : all)
+        if (!groups.contains(choice.group))
+            groups.append(choice.group);
+    std::ranges::stable_sort(all, {}, [&](const Choice &c) { return groups.indexOf(c.group); });
+    list->fill(all);
+    list->mark(current);
+    list->open(button);
+}
+
+void Picker::setFixed(const QList<Choice> &choices) {
+    fixed = choices;
+    showNow();
 }
 
 void Picker::select(const QString &key) {
     current = key;
-    auto now = Gallery::files(kind);
-    const auto known = [&](const Swatch &swatch) { return swatch.key == key; };
-    if (!key.isEmpty() && !now.contains(key) && std::ranges::none_of(fixed, known))
-        now.append(key); // from a project that uses an image from another place
-    if (!filled || now != files) {
-        files = now;
-        fill();
+    showNow();
+}
+
+void Picker::showNow() {
+    const auto found = std::ranges::find(fixed, current, &Choice::key);
+    const auto now = found != fixed.end() ? *found : choiceOf(current);
+    button->setText(now.name);
+    button->setAccessibleName(
+        (kind == Gallery::Transitions ? say("トランジション", "Transition") : say("背景", "Background")) +
+        " " + now.name);
+    removeButton->setEnabled(Gallery::added(current));
+    if (std::exchange(shown, now.id) == now.id)
+        return;
+    const auto picture = now.draw ? now.draw(button->iconSize() * devicePixelRatio(), -1) : QImage();
+    QImage icon(button->iconSize() * devicePixelRatio(), QImage::Format_RGB32);
+    icon.fill(Qt::gray);
+    if (!picture.isNull()) {
+        QPainter painter(&icon);
+        painter.drawImage(QRect({}, icon.size()), picture);
     }
-    list->setCurrentIndex(list->findData(key));
-    removeButton->setEnabled(Gallery::added(key));
+    button->setIcon(QPixmap::fromImage(icon));
 }
 
 void Picker::offer(const Usual &usual) {
-    for (QWidget *widget :
-         std::initializer_list<QWidget *>{this, list}) // the list keeps clicks for itself
+    for (QWidget *widget : std::initializer_list<QWidget *>{this, button})
         offerUsual(widget, usual);
 }
 

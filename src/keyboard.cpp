@@ -53,26 +53,19 @@ double ringing(double since, double over) {
     return rise * fall * (over > 0 ? std::exp(-over / .11) : 1);
 }
 
-// Shares the rows of a picture among up to four processors.
-template <class F> void inParts(int from, int to, F work) {
-    const int count = qBound(1, QThread::idealThreadCount() / 2, 4);
-    const auto edge = [=](int i) { return from + (to - from) * i / count; };
-    QSemaphore done;
-    int helpers = 0;
-    for (int i = 1; i < count; ++i)
-        if (QThreadPool::globalInstance()->tryStart([&, i] {
-                work(edge(i), edge(i + 1));
-                done.release();
-            }))
-            ++helpers;
-        else // all of them are busy
-            work(edge(i), edge(i + 1));
-    work(edge(0), edge(1));
-    done.acquire(helpers);
+// How loud a note is, 1 for one of the usual loudness (mf).
+double force(const Note &note) { return note.loud / 80.; }
+} // namespace
+
+double Keyboard::strength(const Note &note) const {
+    if (piano.brighter) // from a glimmer to a flash
+        return qBound(.12, .9 * std::pow(force(note), 1.7), 1.6);
+    return .55 + .45 * qMin(1., note.loud / 100.);
 }
 
-double strength(const Note &note) { return .55 + .45 * qMin(1., note.loud / 100.); }
-} // namespace
+double Keyboard::height(const Note &note) const {
+    return piano.taller ? qBound(.25, std::pow(force(note), 1.4), 1.75) : 1;
+}
 
 Keyboard::Colour Keyboard::lightOf(const QColor &color) {
     const double parts[]{std::pow(color.redF(), 2.2), std::pow(color.greenF(), 2.2),
@@ -83,7 +76,7 @@ Keyboard::Colour Keyboard::lightOf(const QColor &color) {
 
 Keyboard::Keyboard(const Piano &p, const QList<Note> &n, Ground &ground)
     : piano(p), notes(n), unit(ground.image.width() / 1920.), bare(qMax(0., 1 - p.bar / usual)),
-      width(ground.image.width()) {
+      width(ground.image.width()), accent(ground.accent) {
     auto &image = ground.image;
     top = qRound((1080 - p.rows()) * unit);
     from = qMax(0, top - qRound(reach * unit));
@@ -92,7 +85,7 @@ Keyboard::Keyboard(const Piano &p, const QList<Note> &n, Ground &ground)
     haze.resize(qsizetype(width / 2 + 1) * ((to - from) / 2 + 1) * 3);
     for (const auto &note : notes)
         longest = qMax(longest, note.end - note.ms);
-    mixColours(ground);
+    mixColours(0);
     darken(ground);
     placeKeys();
     paintKeys(ground);
@@ -101,17 +94,22 @@ Keyboard::Keyboard(const Piano &p, const QList<Note> &n, Ground &ground)
 }
 
 // The hands are neighbours on the colour wheel.
-void Keyboard::mixColours(const Ground &ground) {
+void Keyboard::mixColours(double turn) {
+    keyTurn = turn;
+    paints.clear();
+    lights.clear();
     int hands = 1;
     for (const auto &note : notes)
         hands = qMax(hands, note.hand + 1);
-    auto accent = tintOf(ground.accent);
+    auto tint = tintOf(accent);
     if (const auto &glow = glows[size_t(qBound(0, piano.colour, Piano::colours - 1))]; piano.colour)
-        accent = {.82, glow.chroma, glow.hue};
+        tint = {.82, glow.chroma, glow.hue};
+    if (piano.keys && tint.chroma < .012) // white light
+        tint = {.82, .05, hueOfGrey};
     for (int hand = 0; hand < hands; ++hand) {
-        const double hue = std::fmod(accent.hue + 360 - 32 * (hand % 3), 360);
-        paints.append(colourOf(Tint{.7, qMin(accent.chroma * .95, .13), hue}));
-        lights.append(lightOf(colourOf(Tint{.86, accent.chroma * .85, hue})));
+        const double hue = std::fmod(tint.hue + turn + 720 - 32 * (hand % 3), 360);
+        paints.append(colourOf(Tint{.7, qMin(tint.chroma * .95, .13), hue}));
+        lights.append(lightOf(colourOf(Tint{.86, tint.chroma * .85, hue})));
     }
 }
 
@@ -176,9 +174,10 @@ void Keyboard::paintKeys(Ground &ground) const {
     painter.setClipRect(QRectF(0, edge, 1920, height));
     const auto cast = tintOf(ground.tone.dark ? ground.accent : ground.tone.paper);
     // White light on a grey ground leaves the keys without a colour, too.
-    const bool grey = ground.tone.dark && piano.colour == 1 && tintOf(ground.tone.paper).chroma < .008;
+    const bool colourless =
+        ground.tone.dark && piano.colour == 1 && tintOf(ground.tone.paper).chroma < .008;
     const double body = ground.tone.dark ? .86 : .985;
-    const double colour = grey ? 0 : ground.tone.dark ? .022 : .008;
+    const double colour = colourless ? 0 : ground.tone.dark ? .022 : .008;
     const auto tinted = [&](double lightness, double more = 1) {
         return colourOf(Tint{lightness, colour * more, cast.hue});
     };
@@ -346,6 +345,7 @@ void Keyboard::shine(const QList<Sounding> &sounding, double time) {
     const double edge = top / unit, bar = piano.bar / usual, beam = piano.beam / usual;
     QVector<float> glow(width * 3), core(width), rise(width);
     const auto &own = lights.first();
+    const auto lit = light.data();
     for (const auto &[index, since, over] : sounding) {
         const auto &note = notes[index];
         const auto &key = keys[size_t(note.key - Note::lowest)];
@@ -375,12 +375,12 @@ void Keyboard::shine(const QList<Sounding> &sounding, double time) {
             outer[x - left] = .22 * std::exp(-away * away * .45);
         }
         // Light travels upwards when the key is struck.
-        const double high = 95 + 95 * qMin(1., since / .16);
-        for (int y = from; y < top; ++y) {
+        const double high = (95 + 95 * qMin(1., since / .16)) * height(note);
+        const auto row = [&](int y) {
             const double up = edge - (y + .5) / unit;
             const double fades =
                 (std::exp(-up / high * 1.5) + .9 * std::exp(-up / 17)) * qMin(1., (reach - up) / 90);
-            auto out = light.data() + (qsizetype(y - from) * width + left) * 3;
+            auto out = lit + (qsizetype(y - from) * width + left) * 3;
             for (int x = left; x < right; ++x, out += 3) {
                 double bright = outer[x - left];
                 if (const double middle = inner[x - left]; middle > .02)
@@ -390,7 +390,11 @@ void Keyboard::shine(const QList<Sounding> &sounding, double time) {
                 for (int k = 0; k < 3; ++k)
                     out[k] += value * (.45f + .55f * colour.part[k]);
             }
-        }
+        };
+        inParts(from, top, [&](int first, int last) {
+            for (int y = first; y < last; ++y)
+                row(y);
+        });
     }
     if (bar <= 0)
         return;
@@ -412,7 +416,7 @@ void Keyboard::shine(const QList<Sounding> &sounding, double time) {
             const double up = edge - (y + .5) / unit, far = std::abs(up);
             const auto wide = float((up > 0 ? .5 : .75) * std::exp(-far / (up > 0 ? 9 : 7)) +
                                     (up > 0 ? .3 : .22) * std::exp(-far / (up > 0 ? 44 : 20)));
-            auto out = light.data() + qsizetype(y - from) * width * 3;
+            auto out = lit + qsizetype(y - from) * width * 3;
             for (int x = 0; x < width * 3; ++x)
                 out[x] += wide * glow[x];
             if (up < -7 || up > 60)
@@ -451,7 +455,8 @@ void Keyboard::smoke(const QList<Sounding> &sounding) {
                                  std::pow(1 - part, 1.6) * std::exp(-born / 1.6);
             const double sway = (hills(index * .37 + j * .3, age * 1.1) - .5) * 130 * part;
             const double x = (key.middle + (any(2) - .5) * key.width * .7 + sway) * half;
-            const double y = (edge - 14 - (150 + 110 * any(3)) * std::pow(part, .75)) * half - from / 2.;
+            const double climb = (150 + 110 * any(3)) * std::sqrt(height(note));
+            const double y = (edge - 14 - climb * std::pow(part, .75)) * half - from / 2.;
             const double across = (17 + 46 * part + 10 * any(4)) * half;
             const double high = across * (2.3 - .8 * part), worn = part * .3 + .08;
             const int left = qMax(0, int(x - across)), right = qMin(columns - 1, int(x + across));
@@ -492,7 +497,8 @@ void Keyboard::sparks(const QList<Sounding> &sounding) {
             const double age = since - born, life = .4 + .8 * any(1);
             if (age <= 0 || age >= life)
                 continue;
-            const double vx = (any(2) - .5) * 260, vy = 210 + 430 * std::pow(any(3), 1.6);
+            const double vx = (any(2) - .5) * 260;
+            const double vy = (210 + 430 * std::pow(any(3), 1.6)) * std::sqrt(height(note));
             const double size = 1.1 + 2.6 * std::pow(any(4), 3), start = (any(5) - .5) * key.width * .8;
             const double fade = std::pow(1 - age / life, .8) * (.75 + .25 * std::sin(age * 45 + j));
             constexpr double air = 2.3;
@@ -524,7 +530,10 @@ void Keyboard::motes(double time) {
     }
 }
 
-void Keyboard::paint(QImage &image, const Ground &ground, const Sheet &score, int ms, int scoreMs) {
+void Keyboard::paint(QImage &image, const Ground &ground, const Sheet &score, int ms, int scoreMs,
+                     double turn) {
+    if (turn != keyTurn)
+        mixColours(turn);
     const auto sounding = around(scoreMs - piano.shift);
     press(image, sounding);
     light.fill(0);

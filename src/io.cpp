@@ -1,7 +1,14 @@
-#include "stage.h"
+#include "caption.h"
+#include "opening.h"
+#include "parts.h"
+#include "passage.h"
+#include "upright.h"
 #include <private/qzipreader_p.h>
 #include <private/qzipwriter_p.h>
+#include <condition_variable>
 #include <filesystem>
+#include <mutex>
+#include <thread>
 
 static QByteArray digest(QString file) {
     QFile f(file);
@@ -73,7 +80,7 @@ static void readWav(Assets &a) {
         if (!f.seek(end + (size & 1)))
             break;
     }
-    throw say("演奏時間を調べられません。", "The playing time could not be determined.");
+    throw say("曲の長さを調べられません。", "The playing time could not be determined.");
 }
 
 // Removes plug-ins from every effect chain in the sound settings.
@@ -197,7 +204,7 @@ void Import::exportNotation() const {
                                     "<maxSystemSpread>40</maxSystemSpread>"
                                     "</Style></museScore>");
     try {
-        // The MusicXML file is only used for the measure numbers and the title, the
+        // The MusicXML file is only used for what the score says beside its notes, the
         // MIDI file only for the piano.
         run({"-S", style, "-r", "100", "-j", job("json", {"svg", "mpos", "musicxml", "mid"})});
     } catch (const QString &) {
@@ -230,7 +237,9 @@ void Import::readNotation() {
     prog.percent = 36;
     prog.stage = Progress::Parsing;
     a.credits = readCredits(file("musicxml"));
-    readPages(a, pages.values(), file("mpos"), readNumbers(file("musicxml")));
+    const auto numbers = readNumbers(file("musicxml"));
+    readPages(a, pages.values(), file("mpos"), numbers);
+    readMusic(a.music, file("musicxml"), int(numbers.size()));
     try {
         a.notes = readMidi(file("mid"));
     } catch (const QString &) { // everything but the piano works without it
@@ -325,7 +334,8 @@ QString placeVideo(const QString &made, const QString &dest) {
               "The video could not be saved. Check the free space and the file name.");
 }
 
-// Cuts replaced audio to the chosen part and delays it until the score starts.
+// Cuts replaced audio to the chosen part and delays it until the score starts. Then
+// leaves only what the video shows, with soft ends where the music goes on.
 static QString soundFilter(const Plan &plan) {
     const auto &edit = plan.edit;
     const auto seconds = [](int ms) { return QString::number(ms / 1000., 'f', 3); };
@@ -338,15 +348,24 @@ static QString soundFilter(const Plan &plan) {
         filter = QString("atrim=start=%1:end=%2,asetpts=PTS-STARTPTS,afade=t=out:st=%3:d=%4,")
                      .arg(seconds(from), seconds(from + length), seconds(length - fade), seconds(fade));
     }
-    return filter + QString("adelay=%1:all=1,apad").arg(delay);
+    filter += QString("adelay=%1:all=1,apad").arg(delay);
+    const int length = plan.to - plan.from;
+    if (plan.from > 0)
+        filter += QString(",atrim=start=%1,asetpts=PTS-STARTPTS").arg(seconds(plan.from));
+    if (plan.from > plan.intro)
+        filter += ",afade=t=in:d=0.03";
+    if (const int fade = qMin(600, length / 3); plan.to < plan.duration)
+        filter += QString(",afade=t=out:st=%1:d=%2").arg(seconds(length - fade), seconds(fade));
+    return filter;
 }
 
 // The pictures come through the standard input, the sound from a file.
-static QStringList encoderArguments(const Plan &plan, const QString &sound, int frames,
+static QStringList encoderArguments(const Plan &plan, QSize size, const QString &sound, int frames,
                                     const QString &target) {
     const int fps = plan.edit.fps;
     QStringList args{"-v", "error", "-n"};
-    args << "-f" << "rawvideo" << "-pixel_format" << "bgra" << "-video_size" << "1920x1080";
+    args << "-f" << "rawvideo" << "-pixel_format" << "bgra";
+    args << "-video_size" << QString("%1x%2").arg(size.width()).arg(size.height());
     args << "-framerate" << QString::number(fps) << "-i" << "pipe:0" << "-i" << sound;
     args << "-map" << "0:v:0" << "-map" << "1:a:0" << "-af" << soundFilter(plan);
     args << "-c:v" << "libx264" << "-preset" << "veryfast" << "-crf" << "18" << "-pix_fmt" << "yuv420p";
@@ -355,8 +374,89 @@ static QStringList encoderArguments(const Plan &plan, const QString &sound, int 
     return args;
 }
 
-QString exportVideo(const Assets &a, const Plan &plan, const QString &exe, const QString &dest,
-                    Progress &prog) {
+namespace {
+// Draws the frames of a video ahead of the encoder. Every frame follows from its time alone,
+// so several threads with a renderer each can take turns.
+class Frames {
+  public:
+    Frames(const Film &f, int c) : film(f), count(c), lanes(size_t(helpers(2))) {
+        for (size_t i = 0; i < lanes.size(); ++i)
+            lanes[i].thread = std::thread([this, i] { draw(int(i)); });
+    }
+    ~Frames() {
+        {
+            const std::lock_guard lock(mutex);
+            stopped = true;
+        }
+        changed.notify_all();
+        for (auto &lane : lanes)
+            lane.thread.join();
+    }
+    Q_DISABLE_COPY_MOVE(Frames)
+    // The next one in the order of the video
+    QImage take(const Progress &prog) {
+        auto &lane = lanes[size_t(taken++) % lanes.size()];
+        std::unique_lock lock(mutex);
+        while (!changed.wait_for(lock, std::chrono::milliseconds(100),
+                                 [&] { return !lane.ready.isEmpty() || !lane.error.isEmpty(); }))
+            prog.check();
+        if (lane.ready.isEmpty())
+            throw lane.error;
+        const auto frame = lane.ready.takeFirst();
+        lock.unlock();
+        changed.notify_all();
+        return frame;
+    }
+
+  private:
+    static constexpr int ahead = 2; // frames that may wait in a lane, each has 8 MB
+    struct Lane {
+        std::thread thread;
+        QList<QImage> ready;
+        QString error;
+    };
+    void draw(int first) {
+        auto &lane = lanes[size_t(first)];
+        QString error;
+        try {
+            const auto &plan = film.plan;
+            Renderer renderer(film.assets);
+            Upright upright(film.assets);
+            for (int i = first; i < count; i += int(lanes.size())) {
+                const int ms = plan.from + int(qint64(i) * 1000 / plan.edit.fps);
+                const auto frame = film.shorts ? upright.frame(plan, *film.shorts, ms) //
+                                               : renderer.frame(plan, ms);
+                std::unique_lock lock(mutex);
+                changed.wait(lock, [&] { return stopped || lane.ready.size() < ahead; });
+                if (stopped)
+                    return;
+                lane.ready.append(frame);
+                lock.unlock();
+                changed.notify_all();
+            }
+            return;
+        } catch (const QString &message) {
+            error = message;
+        } catch (const std::exception &) {
+            error = say("動画の画像を描くためのメモリーが足りません。",
+                        "There is not enough memory to draw the pictures of the video.");
+        }
+        const std::lock_guard lock(mutex);
+        lane.error = error;
+        changed.notify_all();
+    }
+    const Film &film;
+    const int count;
+    int taken = 0;
+    bool stopped = false;
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::vector<Lane> lanes; // the last one, because the threads use everything above
+};
+} // namespace
+
+QString exportVideo(const Film &film, Progress &prog) {
+    const auto &[a, plan, exe, dest, shorts] = film;
     const auto &edit = plan.edit;
     const QString sound = edit.audioPath.isEmpty() ? a.audio : a.sounds.value(edit.audioPath);
     if (!QFileInfo(sound).isFile())
@@ -374,17 +474,16 @@ QString exportVideo(const Assets &a, const Plan &plan, const QString &exe, const
     if (!dir.isValid())
         throw say("保存先のフォルダーに書き込めません。", "The folder cannot be written to.");
     auto tmp = dir.filePath("video.mp4");
-    int fps = plan.edit.fps;
-    const int count = int((qint64(plan.duration) * fps + 999) / 1000);
+    const int fps = edit.fps, count = int((qint64(plan.to - plan.from) * fps + 999) / 1000);
     QProcess proc;
-    proc.start(exe, encoderArguments(plan, sound, count, tmp));
+    proc.start(exe, encoderArguments(plan, shorts ? Shorts::size : QSize(1920, 1080), sound, count, tmp));
     if (!proc.waitForStarted())
         throw say("FFmpegを起動できません。「設定」で指定した場所を確認してください。",
                   "FFmpeg could not be started. Check its location in Settings.");
-    Renderer renderer(a);
+    Frames frames(film, count);
     for (int i = 0; i < count; ++i) {
         prog.check();
-        const auto frame = renderer.frame(plan, int(qint64(i) * 1000 / fps));
+        const auto frame = frames.take(prog);
         QElapsedTimer wait;
         wait.start();
         while (proc.bytesToWrite() > frame.sizeInBytes()) {
@@ -430,8 +529,49 @@ static QJsonObject encodeCover(const Cover &c, const QString &figure, const QStr
             {"mesh", c.mesh},
             {"background", picture},
             {"firstSystem", c.first},
+            {"template", c.origin},
             {"blur", c.blur},
             {"notes", QJsonArray{c.strength, c.tilt}}};
+}
+
+// Only what is not as usual.
+static QJsonObject encodeExtent(const Extent &e) {
+    return {
+        {"kind", e.kind}, {"measures", QJsonArray{e.first, e.last}}, {"ms", QJsonArray{e.from, e.to}}};
+}
+
+static QJsonObject encodeShorts(const Shorts &s) {
+    return {{"named", s.named},
+            {"title", s.title},
+            {"subtitle", s.subtitle},
+            {"titlePlace", encodePlace(s.titlePose, s.titleAlign)},
+            {"subtitlePlace", encodePlace(s.subtitlePose, s.subtitleAlign)},
+            {"texts", s.place},
+            {"font", s.japanese},
+            {"latinFont", s.latin},
+            {"extent", encodeExtent(s.extent)},
+            {"video", encodePose(s.video)},
+            {"corner", s.corner},
+            {"shadow", s.shadow},
+            {"blur", s.blur},
+            {"strength", s.strength},
+            {"zoom", s.zoom},
+            {"light", s.light},
+            {"ink", s.ink}};
+}
+
+static QJsonObject encodeCaption(const Caption &c) {
+    QJsonObject names;
+    for (auto it = c.names.begin(); it != c.names.end(); ++it)
+        names[QString::number(it.key())] = it.value();
+    auto left = c.without.values();
+    std::ranges::sort(left);
+    QJsonArray without;
+    for (int mark : left)
+        without.append(mark);
+    return {{"named", c.named},       {"title", c.title},       {"subtitle", c.subtitle},
+            {"composer", c.composer}, {"arranger", c.arranger}, {"lyricist", c.lyricist},
+            {"comment", c.comment},   {"chapters", names},      {"without", without}};
 }
 
 static QString relativeTo(const QDir &dir, const QString &file) {
@@ -478,22 +618,38 @@ QJsonObject encodeEdit(const Edit &e, const QDir &dir) {
                     {"audioEndMs", e.audioEnd},
                     {"mask", image(e.maskPath)},
                     {"reverse", e.reverse},
+                    {"travel", e.travel},
+                    {"pace", e.pace},
+                    {"sheets", e.sheets},
                     {"fadeIn", e.fadeIn},
                     {"fadeOut", e.fadeOut}};
     if (const auto &b = e.backdrop; !(b == Backdrop{}))
-        obj["backdrop"] = QJsonObject{{"mesh", b.mesh},
-                                      {"picture", image(b.picture)},
-                                      {"blur", b.blur},
-                                      {"strength", b.strength},
-                                      {"ink", b.ink}};
+        obj["backdrop"] = QJsonObject{
+            {"mesh", b.mesh}, {"picture", image(b.picture)}, {"blur", b.blur}, {"strength", b.strength},
+            {"ink", b.ink},   {"dynamics", b.dynamics},      {"keys", b.keys}, {"sway", b.sway}};
     if (const auto &p = e.piano; !(p == Piano{}))
-        obj["piano"] = QJsonObject{{"shown", p.on},      {"midi", relativeTo(dir, p.midi)},
-                                   {"shiftMs", p.shift}, {"height", p.height},
-                                   {"colour", p.colour}, {"bar", p.bar},
-                                   {"beams", p.beam},    {"sparks", p.sparks},
-                                   {"smoke", p.smoke}};
+        obj["piano"] = QJsonObject{{"shown", p.on},          {"midi", relativeTo(dir, p.midi)},
+                                   {"shiftMs", p.shift},     {"height", p.height},
+                                   {"colour", p.colour},     {"bar", p.bar},
+                                   {"beams", p.beam},        {"sparks", p.sparks},
+                                   {"smoke", p.smoke},       {"taller", p.taller},
+                                   {"brighter", p.brighter}, {"keys", p.keys}};
+    if (const auto &o = e.opening; !(o == Opening{}))
+        obj["opening"] =
+            QJsonObject{{"design", o.design}, {"motion", o.motion},     {"colour", o.colour},
+                        {"font", o.japanese}, {"latinFont", o.latin},   {"named", o.named},
+                        {"title", o.title},   {"subtitle", o.subtitle}, {"credit", o.credit},
+                        {"maker", o.maker},   {"icon", image(o.icon)},  {"iconShape", o.shape}};
+    if (!e.origin.isEmpty())
+        obj["template"] = e.origin;
     if (const auto &c = e.cover; !(c == Cover{}))
         obj["thumbnail"] = encodeCover(c, relativeTo(dir, c.figure), image(c.picture));
+    if (!(e.extent == Extent{}))
+        obj["extent"] = encodeExtent(e.extent);
+    if (!(e.shorts == Shorts{}))
+        obj["shorts"] = encodeShorts(e.shorts);
+    if (!(e.caption == Caption{}))
+        obj["description"] = encodeCaption(e.caption);
     return obj;
 }
 
@@ -569,6 +725,7 @@ static Pose decodePlace(const QJsonValue &v, int &align) {
 // The paths of the images are left as they are in the file.
 static Cover decodeCover(const QJsonObject &obj) {
     Cover c;
+    c.origin = obj["template"].toString();
     c.named = obj["named"].toBool();
     c.title = obj["title"].toString();
     c.subtitle = obj["subtitle"].toString();
@@ -601,9 +758,14 @@ static Cover decodeCover(const QJsonObject &obj) {
 }
 
 static Backdrop decodeBackdrop(const QJsonObject &obj) {
-    return {num(obj["mesh"], Backdrop::paper, int(gradients().size()) - 1), obj["picture"].toString(),
-            num(obj["blur"], 0, 100), num(obj["strength"], 0, 100),
-            num(obj["ink"], Backdrop::Automatic, Backdrop::White)};
+    return {num(obj["mesh"], Backdrop::paper, int(gradients().size()) - 1),
+            obj["picture"].toString(),
+            num(obj["blur"], 0, 100),
+            num(obj["strength"], 0, 100),
+            num(obj["ink"], Backdrop::Automatic, Backdrop::White),
+            obj["dynamics"].toBool(),
+            obj["keys"].toBool(),
+            obj.contains("sway") ? num(obj["sway"], 0, 100) : Backdrop{}.sway};
 }
 
 static Piano decodePiano(const QJsonObject &obj) {
@@ -616,7 +778,72 @@ static Piano decodePiano(const QJsonObject &obj) {
             percent("bar"),
             percent("beams"),
             percent("sparks"),
-            percent("smoke")};
+            percent("smoke"),
+            obj["taller"].toBool(),
+            obj["brighter"].toBool(),
+            obj["keys"].toBool()};
+}
+
+static Opening decodeOpening(const QJsonObject &obj) {
+    return {num(obj["design"], 0, int(designs().size()) - 1),
+            num(obj["motion"], 0, int(motions().size()) - 1),
+            num(obj["colour"], 0, Piano::colours - 1),
+            obj["font"].toString(),
+            obj["latinFont"].toString(),
+            obj["named"].toBool(),
+            obj["title"].toString(),
+            obj["subtitle"].toString(),
+            obj["credit"].toString(),
+            obj["maker"].toString(),
+            obj["icon"].toString(),
+            num(obj["iconShape"], Opening::Round, Opening::Square)};
+}
+
+static Extent decodeExtent(const QJsonObject &obj) {
+    constexpr int day = 86400000, most = 100000;
+    const auto measures = obj["measures"], ms = obj["ms"];
+    return {num(obj["kind"], Extent::All, Extent::Times), num(measures[0], 0, most),
+            num(measures[1], 0, most), num(ms[0], 0, day), num(ms[1], 0, day)};
+}
+
+static Shorts decodeShorts(const QJsonObject &obj) {
+    Shorts s;
+    s.named = obj["named"].toBool();
+    s.title = obj["title"].toString();
+    s.subtitle = obj["subtitle"].toString();
+    s.japanese = obj["font"].toString();
+    s.latin = obj["latinFont"].toString();
+    s.titlePose = decodePlace(obj["titlePlace"], s.titleAlign);
+    s.subtitlePose = decodePlace(obj["subtitlePlace"], s.subtitleAlign);
+    s.place = num(obj["texts"], Shorts::Around, Shorts::Below);
+    s.extent = decodeExtent(obj["extent"].toObject());
+    s.video = decodePose(obj["video"], videoZoom);
+    s.corner = num(obj["corner"], 0, 100);
+    s.shadow = num(obj["shadow"], 0, 100);
+    s.blur = num(obj["blur"], 0, 100);
+    s.strength = num(obj["strength"], 0, 100);
+    s.zoom = num(obj["zoom"], enlarged.low, enlarged.high);
+    s.light = num(obj["light"], -Shorts::lightest, Shorts::lightest);
+    s.ink = num(obj["ink"], Backdrop::Automatic, Backdrop::White);
+    return s;
+}
+
+static Caption decodeCaption(const QJsonObject &obj) {
+    Caption c;
+    c.named = obj["named"].toBool();
+    for (auto [text, key] : {std::pair{&c.title, "title"},
+                             {&c.subtitle, "subtitle"},
+                             {&c.composer, "composer"},
+                             {&c.arranger, "arranger"},
+                             {&c.lyricist, "lyricist"},
+                             {&c.comment, "comment"}})
+        *text = obj[key].toString();
+    const auto names = obj["chapters"].toObject();
+    for (auto it = names.begin(); it != names.end(); ++it)
+        c.names[num(it.key().toInt(), Chapter::title, 100000)] = it.value().toString();
+    for (const auto &mark : obj["without"].toArray())
+        c.without.insert(num(mark, Chapter::title, 100000));
+    return c;
 }
 
 Edit decodeEdit(const QJsonObject &obj, const QDir &dir) {
@@ -642,7 +869,10 @@ Edit decodeEdit(const QJsonObject &obj, const QDir &dir) {
     e.base = decodePose(obj["base"]);
     e.maskPath = image(Gallery::Transitions, obj.value("mask").toString());
     e.reverse = obj.value("reverse").toBool();
+    e.travel = num(obj["travel"].toInt(0), 0, int(travels().size()) - 1);
+    e.sheets = num(obj["sheets"].toInt(0), 0, 2);
     // Projects from before these settings keep looking the way they did.
+    e.pace = num(obj["pace"].toInt(Edit::Steady), Edit::Lively, Edit::Steady);
     e.markFirst = obj.value("rehearsalFirst").toBool(false);
     e.fadeIn = obj.value("fadeIn").toBool(false);
     e.fadeOut = obj.value("fadeOut").toBool(false);
@@ -661,11 +891,22 @@ Edit decodeEdit(const QJsonObject &obj, const QDir &dir) {
         e.piano = decodePiano(piano);
         e.piano.midi = resolve(e.piano.midi);
     }
+    if (const auto opening = obj["opening"].toObject(); !opening.isEmpty()) {
+        e.opening = decodeOpening(opening);
+        e.opening.icon = image(Gallery::Icons, e.opening.icon);
+    }
+    e.origin = obj["template"].toString();
     if (const auto cover = obj["thumbnail"].toObject(); !cover.isEmpty()) {
         e.cover = decodeCover(cover);
         e.cover.figure = resolve(e.cover.figure);
         e.cover.picture = image(Gallery::Backgrounds, e.cover.picture);
     }
+    if (const auto extent = obj["extent"].toObject(); !extent.isEmpty())
+        e.extent = decodeExtent(extent);
+    if (const auto shorts = obj["shorts"].toObject(); !shorts.isEmpty())
+        e.shorts = decodeShorts(shorts);
+    if (const auto caption = obj["description"].toObject(); !caption.isEmpty())
+        e.caption = decodeCaption(caption);
     for (QString key : {"groups", "offsets", "poses", "keys"}) {
         auto values = obj.value(key).toObject();
         for (auto it = values.begin(); it != values.end(); ++it) {

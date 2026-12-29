@@ -1,4 +1,6 @@
-#include "stage.h"
+#include "lettering.h"
+#include "opening.h"
+#include "passage.h"
 #include <QImageReader>
 
 QImage readMask(const QString &path) {
@@ -16,27 +18,6 @@ QImage readMask(const QString &path) {
     if (img.isNull())
         throw unreadable();
     return img.convertToFormat(QImage::Format_Grayscale8);
-}
-
-static void wipe(QImage &dest, const QImage &old, const QImage &mask, double t, bool reverse) {
-    int table[256];
-    for (int n = 0; n < 256; ++n)
-        table[n] = qBound(0, qRound((t * 271 - (reverse ? 255 - n : n)) * 16), 256);
-    for (int y = 0; y < dest.height(); ++y) {
-        auto dst = reinterpret_cast<QRgb *>(dest.scanLine(y));
-        auto src = reinterpret_cast<const QRgb *>(old.constScanLine(y));
-        auto m = mask.constScanLine(y);
-        for (int x = 0; x < dest.width(); ++x) {
-            int a = table[m[x]];
-            if (!a)
-                dst[x] = src[x];
-            else if (a != 256) {
-                auto mix = [a](int l, int r) { return (l * (256 - a) + r * a) >> 8; };
-                dst[x] = qRgba(mix(qRed(src[x]), qRed(dst[x])), mix(qGreen(src[x]), qGreen(dst[x])),
-                               mix(qBlue(src[x]), qBlue(dst[x])), mix(qAlpha(src[x]), qAlpha(dst[x])));
-            }
-        }
-    }
 }
 
 // Finds the lines of text in the header and groups those with the same
@@ -263,7 +244,25 @@ QImage Renderer::part(Layer wanted, QSize size, const Plan &p, int idx, int ms) 
     return image;
 }
 
+// On its own layer, which keeps all of its colours. A plain video has no layers.
+Sheet Renderer::designed(QSize size, const Plan &p, int ms) {
+    if (!card)
+        card = std::make_unique<TitleCard>();
+    static const auto paper = groundOf(Backdrop{}, {16, 9});
+    const auto &behind = p.edit.plain() ? paper : *bare;
+    Sheet result{part(Notes, size, p, Change::Blank, ms), {}};
+    if (!p.edit.plain())
+        result.pictures = part(Pictures, size, p, Change::Blank, ms);
+    QPainter painter(p.edit.plain() ? &result.notes : &result.pictures);
+    painter.scale(size.width() / 1920., size.width() / 1920.);
+    card->paint(painter, wordsOf(data, p.edit.opening),
+                {ms / 1000., p.intro / 1000., p.stage, p.edit.titleZoom}, behind.tone, behind.accent);
+    return result;
+}
+
 Sheet Renderer::scene(QSize size, const Plan &p, int idx, int ms) {
+    if (idx == Change::Title && !p.edit.opening.printed())
+        return designed(size, p, ms);
     bool pictures = idx == Change::Title && !data.pages[0].pictures.isEmpty();
     for (int k = 0; idx >= 0 && k < p.scenes[idx].count; ++k)
         pictures |=
@@ -273,54 +272,76 @@ Sheet Renderer::scene(QSize size, const Plan &p, int idx, int ms) {
     return {part(Notes, size, p, idx, ms), part(Pictures, size, p, idx, ms)};
 }
 
-void Renderer::blend(QImage &image, const QImage &previous, const Edit &edit, double progress) {
-    if (edit.maskPath.isEmpty()) {
-        QPainter painter(&image);
-        if (image.format() == QImage::Format_ARGB32_Premultiplied) { // the parts add up
-            painter.setCompositionMode(QPainter::CompositionMode_DestinationIn);
-            painter.fillRect(image.rect(), QColor(0, 0, 0, qRound(progress * 255)));
-            painter.setCompositionMode(QPainter::CompositionMode_Plus);
-        }
-        painter.setOpacity(1. - progress);
-        painter.drawImage(0, 0, previous);
-        return;
+// Draws a screen unless that is what the last drawing shows.
+const Sheet &Renderer::keep(Screen &screen, QSize size, const Plan &plan, int index, int ms) {
+    // Until a title has settled, every moment of it looks different.
+    const int moment =
+        index == Change::Title ? qMin(ms, TitleCard::settled(plan.edit.opening, plan.intro)) : 0;
+    const std::array what{size.width(), index, moment};
+    const auto pose = index < 0 ? Pose{} : poseAt(plan, ms);
+    const auto shows = [&](const Screen &s) {
+        return s.what == what && s.pose == pose && s.edit == plan.edit;
+    };
+    // What came in last is what leaves next.
+    if (&screen == &outgoing && !shows(outgoing) && shows(incoming))
+        std::swap(incoming, outgoing);
+    if (!shows(screen)) {
+        screen.what = {}; // in case it cannot be drawn
+        screen.sheet = scene(size, plan, index, ms);
+        screen.edit = plan.edit;
+        screen.pose = pose;
+        screen.what = what;
     }
-    if (loadedPath != edit.maskPath || mask.size() != image.size()) {
-        mask =
-            readMask(edit.maskPath).scaled(image.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    return screen.sheet;
+}
+
+void Renderer::blend(Sheet &next, Sheet previous, const Plan &plan, const Change &change, int ms) {
+    const auto &edit = plan.edit;
+    const auto size = next.notes.size();
+    if (!edit.travel && !edit.maskPath.isEmpty() &&
+        (loadedPath != edit.maskPath || mask.size() != size)) {
+        mask = readMask(edit.maskPath).scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
         loadedPath = edit.maskPath;
     }
-    wipe(image, previous, mask, progress, edit.reverse);
+    // The very last frame has to be blank, not almost blank.
+    const bool closing = change.to == Change::Blank;
+    const int length = closing ? qMax(1, change.length - 1000 / edit.fps) : change.length;
+    const Passage passage(edit, mask, qMin(1., double(ms - change.start) / length),
+                          qRound(plan.stage * size.height() / 1080.));
+    passage.draw(next.notes, previous.notes);
+    if (!next.pictures.isNull() || !previous.pictures.isNull()) {
+        for (auto image : {&next.pictures, &previous.pictures})
+            if (image->isNull())
+                *image = part(Pictures, size, plan, Change::Blank, ms);
+        passage.draw(next.pictures, previous.pictures);
+    }
+    if (!passage.sheets())
+        return;
+    if (!ground || edit.plain()) {
+        passage.drawSheets(next.notes, Qt::white, colourOf({.7, .06, hueOfGrey}));
+        return;
+    }
+    if (next.pictures.isNull())
+        next.pictures = emptyLayer(size);
+    passage.drawSheets(next.pictures, ground->mean, ground->accent);
 }
 
 bool Renderer::drawSheet(QSize size, const Plan &plan, int ms) {
     const auto change = plan.change(ms);
-    const std::array moment{size.width(), plan.index(ms), change ? ms : -1};
+    const int index = plan.index(ms);
+    // Until a title has settled, every moment of it looks different.
+    const int still = index < 0 ? qMin(ms, TitleCard::settled(plan.edit.opening, plan.intro)) : 0;
+    const std::array moment{size.width(), index, change ? ms : -1 - still, plan.from, plan.to};
     const auto pose = poseAt(plan, ms);
     if (moment == sheetMoment && pose == sheetPose && plan.edit == sheetEdit)
         return false;
     sheetMoment = {}; // in case the transition cannot be drawn
     if (!change) {
-        sheet = scene(size, plan, moment[1], ms);
+        sheet = keep(incoming, size, plan, index, ms);
     } else {
-        if (outgoingStart != change.start || outgoing.notes.size() != size ||
-            !(outgoingEdit == plan.edit)) {
-            outgoing = scene(size, plan, change.from, qMax(0, change.start - 1));
-            outgoingStart = change.start;
-            outgoingEdit = plan.edit;
-        }
-        auto next = scene(size, plan, change.to, ms);
-        // The very last frame has to be blank, not almost blank.
-        const bool closing = change.to == Change::Blank;
-        const int length = closing ? qMax(1, change.length - 1000 / plan.edit.fps) : change.length;
-        const double progress = qMin(1., double(ms - change.start) / length);
-        blend(next.notes, outgoing.notes, plan.edit, progress);
-        if (!next.pictures.isNull() || !outgoing.pictures.isNull()) {
-            for (auto image : {&next.pictures, &outgoing.pictures})
-                if (image->isNull())
-                    *image = part(Pictures, size, plan, Change::Blank, ms);
-            blend(next.pictures, outgoing.pictures, plan.edit, progress);
-        }
+        const auto previous = keep(outgoing, size, plan, change.from, qMax(0, change.start - 1));
+        auto next = keep(incoming, size, plan, change.to, ms);
+        blend(next, previous, plan, change, ms);
         sheet = next;
     }
     sheetMoment = moment;
@@ -338,25 +359,45 @@ bool Renderer::prepareGround(QSize size, const Edit &edit) {
         bare = std::make_unique<Ground>(groundOf(edit.backdrop, size));
     ground = std::make_unique<Ground>(*bare);
     keyboard.reset();
+    // Both follow the key, so they begin with the same colour.
+    if (edit.piano.keys && edit.backdrop.keys && greyness(ground->mean) > .5)
+        ground->accent = colourOf(Tint{.82, .1, hueOfGrey});
     if (edit.piano.on)
         keyboard = std::make_unique<Keyboard>(edit.piano, notes, *ground);
     played = notes;
     groundEdit = edit;
+    rest = ground->image;
+    mood = {};
+    return true;
+}
+
+bool Renderer::follow(const Plan &plan, int ms) {
+    const auto &drop = plan.edit.backdrop;
+    const auto now = drop.moving() ? moodOf(data.music, drop, ground->tone.dark, ms) : Mood{};
+    if (now == mood)
+        return false;
+    mood = now;
+    ground->image = rest;
+    ::follow(ground->image, ground->mean, mood, qRound(plan.stage * rest.height() / 1080.));
     return true;
 }
 
 QImage Renderer::frame(const Plan &plan, int ms, int width) {
     const QSize size(width, width * 9 / 16);
-    const bool turned = drawSheet(size, plan, ms);
-    if (plan.edit.plain())
+    if (plan.edit.plain()) {
+        drawSheet(size, plan, ms);
         return sheet.notes;
-    if (prepareGround(size, plan.edit) || turned || stage.isNull()) {
+    }
+    const bool prepared = prepareGround(size, plan.edit), turned = drawSheet(size, plan, ms);
+    const bool moved = follow(plan, ms - plan.intro);
+    if (prepared || moved || turned || stage.isNull()) {
         stage = ground->image;
         print(stage, sheet, ground->tone, 0, size.height());
     }
     if (!keyboard)
         return stage;
     auto image = stage;
-    keyboard->paint(image, *ground, sheet, ms, ms - plan.intro);
+    keyboard->paint(image, *ground, sheet, ms, ms - plan.intro,
+                    plan.edit.piano.keys ? turnAt(data.music, ms - plan.intro) : 0);
     return image;
 }

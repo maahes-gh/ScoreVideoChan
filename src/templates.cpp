@@ -11,7 +11,18 @@ Edit restyled(const Edit &edit, Edit look) {
     look.audioEnd = edit.audioEnd;
     look.piano.midi = edit.piano.midi;
     look.piano.shift = edit.piano.shift;
+    const auto style = look.opening;
+    look.opening = edit.opening;
+    look.opening.design = style.design;
+    look.opening.motion = style.motion;
+    look.opening.colour = style.colour;
+    look.opening.japanese = style.japanese;
+    look.opening.latin = style.latin;
     look.cover = edit.cover;
+    look.fps = edit.fps;
+    look.extent = edit.extent;
+    look.shorts = edit.shorts;
+    look.caption = edit.caption;
     return look;
 }
 
@@ -84,17 +95,28 @@ void divide() {
         write(Thumbnails, thumbnails);
 }
 
-// What belongs to a piece or to the other window is left out.
+} // namespace
+
+QString &originIn(Kind kind, Edit &edit) { return kind == Video ? edit.origin : edit.cover.origin; }
+
+Look named(Look look, Kind kind) {
+    originIn(kind, look.edit) = look.key;
+    return look;
+}
+
 Edit only(Kind kind, const Edit &edit) {
     Edit result;
-    if (kind == Video)
-        return restyled(result, edit);
+    if (kind == Video) {
+        result = restyled(result, edit);
+        result.origin.clear();
+        return result;
+    }
     result.cover = restyled(result.cover, edit.cover);
+    result.cover.origin.clear();
     if (result.cover.figure.isEmpty())
         result.cover.figurePose = {};
     return result;
 }
-} // namespace
 
 QList<Look> own(Kind kind) {
     divide();
@@ -102,22 +124,35 @@ QList<Look> own(Kind kind) {
     const auto templates = read(kind);
     for (auto it = templates.begin(); it != templates.end(); ++it)
         try {
-            result.append({it.key(), "own/" + it.key(),
-                           only(kind, decodeEdit(it.value().toObject(), Gallery::home()))});
+            result.append(named({it.key(), "own/" + it.key(),
+                                 only(kind, decodeEdit(it.value().toObject(), Gallery::home()))},
+                                kind));
         } catch (const QString &) { // from a newer version perhaps; it stays in the file
         }
     return result;
 }
 
-Edit apply(Kind kind, const Edit &edit, const Look &look) {
-    auto result = edit;
-    if (kind == Thumbnails) {
-        result.cover = restyled(edit.cover, look.edit.cover);
-        return result;
+bool fits(Kind kind, const Edit &edit, const Look &look) {
+    auto before = edit, after = apply(kind, edit, look);
+    originIn(kind, before) = originIn(kind, after);
+    return after == before;
+}
+
+QString match(Kind kind, const Edit &edit) {
+    auto all = presets(kind);
+    try {
+        all += own(kind);
+    } catch (const QString &) { // told when one is saved
     }
-    result = restyled(edit, look.edit);
-    if (look.preset) // a mood says nothing about it
-        result.fps = edit.fps;
+    const auto look = std::ranges::find_if(all, [&](const Look &l) { return fits(kind, edit, l); });
+    return look == all.end() ? QString() : look->key;
+}
+
+Edit apply(Kind kind, const Edit &edit, const Look &look) {
+    if (kind == Video)
+        return restyled(edit, look.edit);
+    auto result = edit;
+    result.cover = restyled(edit.cover, look.edit.cover);
     return result;
 }
 
@@ -193,8 +228,7 @@ bool plain(const Edit &edit) {
     }
     for (const auto &cover : formerCovers())
         all.append(Look{{}, {}, {.cover = cover}});
-    return std::ranges::any_of(all,
-                               [&](const Look &look) { return apply(Thumbnails, edit, look) == edit; });
+    return std::ranges::any_of(all, [&](const Look &look) { return fits(Thumbnails, edit, look); });
 }
 
 Edit fresh() {

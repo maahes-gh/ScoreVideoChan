@@ -3,6 +3,7 @@
 #include <cmath>
 #include <numeric>
 #include "layout.h"
+#include "parts.h"
 
 static QByteArray readSmall(QString name) {
     QFile f(name);
@@ -50,6 +51,7 @@ Credits readCredits(const QString &file) {
         return {};
     QXmlStreamReader xml(&f);
     Credits credits;
+    QString type, shown; // the title on the first page
     // Everything of interest comes before the list of parts.
     while (!xml.atEnd() &&
            !(xml.readNext() == QXmlStreamReader::StartElement && xml.name() == u"part-list")) {
@@ -59,10 +61,15 @@ Credits readCredits(const QString &file) {
             credits.title = xml.readElementText().simplified();
         else if (xml.name() == u"creator" && xml.attributes().value("type") == u"composer")
             credits.composer = xml.readElementText().simplified();
+        else if (xml.name() == u"credit-type")
+            type = xml.readElementText();
+        else if (xml.name() == u"credit-words" && type == "title" && shown.isEmpty())
+            shown = xml.readElementText().simplified();
     }
-    // What the notation programs write into a new score.
-    if (QStringList{"タイトル", "Title", "Untitled score", "無題のスコア"}.contains(credits.title))
-        credits.title.clear();
+    // What the notation programs write into a new score. The page can still have a title.
+    const QStringList empty{"タイトル", "Title", "Untitled score", "無題のスコア"};
+    if (credits.title.isEmpty() || empty.contains(credits.title))
+        credits.title = empty.contains(shown) ? QString() : shown;
     if (QStringList{"作曲者", "作曲者 / 編曲者", "Composer", "Composer / arranger"}.contains(
             credits.composer))
         credits.composer.clear();
@@ -102,7 +109,7 @@ static QPointF startOf(const QDomElement &e) {
 // A physical system may occur several times in the playing order.
 static QVector<QRectF> readPositions(Assets &a, const QString &file, int pages, QList<int> numbers) {
     QXmlStreamReader xml(readSmall(file));
-    QHash<int, int> ids;
+    QHash<int, int> ids, places; // the system and the measure of an element
     QVector<QRectF> staves;
     QList<int> measures; // the system of every measure
     while (!xml.atEnd()) {
@@ -131,12 +138,14 @@ static QVector<QRectF> readPositions(Assets &a, const QString &file, int pages, 
             } else
                 staves.last() |= box;
             ids.insert(int(number("id")), int(staves.size() - 1));
+            places.insert(int(number("id")), int(measures.size()));
             measures.append(int(staves.size() - 1));
         } else if (xml.name() == u"event") {
             int id = int(number("elid")), ms = int(number("position"));
             if (!ids.contains(id) || (!a.beats.empty() && ms < a.beats.last()))
                 throw badScore("playing order");
             a.beats.append(ms);
+            a.music.bars.append({ms, places[id], 0});
             if (!a.runs.empty() && a.runs.last().ms == ms)
                 a.runs.last().system = ids[id];
             else if (a.runs.empty() || a.runs.last().system != ids[id])
@@ -153,7 +162,43 @@ static QVector<QRectF> readPositions(Assets &a, const QString &file, int pages, 
     for (int i = 0; i < measures.size(); ++i)
         if (auto &first = a.systems[measures[i]].measure; !first)
             first = numbers[i];
+    for (auto &bar : a.music.bars)
+        bar.number = numbers[bar.index];
     return staves;
+}
+
+static QPointF startOfLine(const QString &points) {
+    static const QRegularExpression between("[,\\s]+");
+    const auto parts = points.split(between, Qt::SkipEmptyParts);
+    return parts.size() < 2 ? QPointF() : QPointF(parts[0].toDouble(), parts[1].toDouble());
+}
+
+// The height of the first line of a staff, or 0 if there is none.
+static double firstLine(const QByteArray &svg) {
+    double top = 0;
+    QXmlStreamReader xml(svg);
+    while (!xml.atEnd()) {
+        if (xml.readNext() != QXmlStreamReader::StartElement ||
+            xml.attributes().value("class") != u"StaffLines")
+            continue;
+        const double y = startOfLine(xml.attributes().value("points").toString()).y();
+        if (y > 0 && (!top || y < top))
+            top = y;
+    }
+    return top;
+}
+
+// Up to 4.6, MuseScore Studio draws 360 units per inch instead of 1200. The
+// resolution that is asked for makes the positions fit to the finer pages only.
+static void fitPositions(Assets &a, QVector<QRectF> &staves, const QByteArray &firstPage) {
+    constexpr double coarse = 360. / 1200;
+    const double line = firstLine(firstPage), top = staves.first().top();
+    if (line <= 0 || line > top * (1 + coarse) / 2)
+        return;
+    a.unit = coarse;
+    a.firstStaff *= coarse;
+    for (auto &box : staves)
+        box = {box.topLeft() * coarse, box.size() * coarse};
 }
 
 // In document order, so that the parts of one spanner stay neighbours.
@@ -237,6 +282,7 @@ static QByteArray without(const QDomDocument &doc, const QSet<QString> &tags) {
     return copy.toByteArray(-1);
 }
 
+// Only touches what belongs to its page, so that others can be read at the same time.
 static void readPage(Assets &a, int p, QDomDocument &doc, const QVector<QRectF> &staves) {
     const auto nodes = drawnElements(doc);
     QList<Named> named;
@@ -257,9 +303,8 @@ static void readPage(Assets &a, int p, QDomDocument &doc, const QVector<QRectF> 
             e.setAttribute("id", named.last().id);
         }
         if (cls == "StaffLines") {
-            auto parts = e.attribute("points").split(QRegularExpression("[,\\s]+"), Qt::SkipEmptyParts);
-            if (parts.size() >= 2)
-                lines.append(QPointF(parts[0].toDouble(), parts[1].toDouble()));
+            if (const auto start = startOfLine(e.attribute("points")); !start.isNull())
+                lines.append(start);
         }
     }
     auto svg = doc.toByteArray(-1);
@@ -267,10 +312,11 @@ static void readPage(Assets &a, int p, QDomDocument &doc, const QVector<QRectF> 
     QRectF page = renderer.viewBoxF();
     if (!renderer.isValid() || !page.isValid() || renderer.animated())
         throw badScore("SVG drawing");
-    a.pages.append(Page{svg, page, {}, {}});
+    auto &made = a.pages[p];
+    made = Page{svg, page, {}, {}};
     if (!drawnElements(doc, {"image"}).isEmpty()) {
-        a.pages.last().notes = without(doc, {"image"});
-        a.pages.last().pictures = without(
+        made.notes = without(doc, {"image"});
+        made.pictures = without(
             doc, {"path", "text", "polyline", "use", "polygon", "line", "rect", "circle", "ellipse"});
     }
     double upper = page.bottom(), lower = page.top();
@@ -313,7 +359,7 @@ static void readPage(Assets &a, int p, QDomDocument &doc, const QVector<QRectF> 
             continue;
         }
         marks.pageTexts.append(rect);
-        if (!p && rect.bottom() < a.firstStaff - 10)
+        if (!p && rect.bottom() < a.firstStaff - 10 * a.unit)
             a.headerEnd = qMax(a.headerEnd, rect.bottom());
     }
     for (int i = 0; i < staves.size(); ++i) {
@@ -353,18 +399,37 @@ static void readPage(Assets &a, int p, QDomDocument &doc, const QVector<QRectF> 
 void readPages(Assets &a, const QStringList &files, const QString &positions, QList<int> numbers) {
     if (files.empty() || files.size() > 500)
         throw badScore("page count");
-    const auto staves = readPositions(a, positions, int(files.size()), numbers);
+    auto staves = readPositions(a, positions, int(files.size()), numbers);
     qint64 total = 0;
-    for (int p = 0; p < files.size(); ++p) {
-        const auto bytes = readSmall(files[p]);
-        total += bytes.size();
+    QList<QByteArray> contents;
+    for (const auto &file : files) {
+        contents.append(readSmall(file));
+        total += contents.last().size();
         if (total > 320000000)
             throw badScore("size");
-        QDomDocument doc;
-        if (!doc.setContent(bytes))
-            throw badScore("SVG");
-        readPage(a, p, doc, staves);
     }
+    fitPositions(a, staves, contents.at(a.systems.first().page));
+    a.pages.resize(files.size());
+    // Nobody else may hold these lists, or each page would be written to a copy of its own.
+    a.pages.detach();
+    a.systems.detach();
+    QVector<QString> errors(files.size());
+    const auto found = errors.data();
+    each(int(files.size()), 8, [&, found](int p) {
+        try {
+            QDomDocument doc;
+            if (!doc.setContent(contents.at(p)))
+                throw badScore("SVG");
+            readPage(a, p, doc, staves);
+        } catch (const QString &error) {
+            found[p] = error;
+        } catch (const std::exception &) { // no memory left
+            found[p] = badScore("memory");
+        }
+    });
+    for (const auto &error : errors)
+        if (!error.isEmpty())
+            throw error;
 }
 
 int Plan::index(int ms) const {
@@ -378,13 +443,16 @@ int Plan::index(int ms) const {
 Change Plan::change(int ms) const {
     if (edit.fade <= 0 || scenes.empty())
         return {};
-    const int i = index(ms), last = int(scenes.size()) - 1;
-    const int start = i < 0 ? 0 : sceneStart(i), end = i < 0 ? sceneStart(0) : sceneEnd(i);
-    const bool opens = start > 0 || edit.fadeIn, closes = i == last && edit.fadeOut;
+    const int i = index(ms);
+    const int start = qMax(from, i < 0 ? 0 : sceneStart(i));
+    const int end = qMin(to, i < 0 ? sceneStart(0) : sceneEnd(i));
+    // A title that moves brings itself in.
+    const bool enters = i < 0 && start == 0 && edit.opening.moves();
+    const bool opens = start > from || (edit.fadeIn && !enters), closes = end == to && edit.fadeOut;
     // A short last screen shares its time between both transitions.
     const int length = qMin(edit.fade, (end - start) / (opens && closes ? 2 : 1));
     if (opens && ms < start + length)
-        return {start, length, start == 0 ? int(Change::Blank) : i - 1, i};
+        return {start, length, start == from ? int(Change::Blank) : i - 1, i};
     if (closes && ms >= end - length)
         return {end - length, length, i, Change::Blank};
     return {};
@@ -411,6 +479,10 @@ int Plan::soundAt(int ms) const {
 
 int Plan::videoAt(int ms) const { return intro + ms - (edit.audioPath.isEmpty() ? 0 : edit.audioStart); }
 
+QString titleOf(const Assets &a) {
+    return a.credits.title.isEmpty() ? QFileInfo(a.source).completeBaseName() : a.credits.title;
+}
+
 // The least space between the lines of a staff, in a picture with 1080 rows, for
 // two systems above a piano.
 constexpr double smallest = 8;
@@ -418,10 +490,11 @@ constexpr double smallest = 8;
 Plan arrange(const Assets &a, const Edit &e) {
     Plan p;
     p.edit = e;
-    p.cut = e.boundary < 0
-                ? (a.headerEnd > 0 ? a.headerEnd + qMin(65., (a.firstStaff - a.headerEnd) * .3) : 0)
-                : e.boundary * a.firstStaff / 100.;
-    p.intro = p.cut > 0 ? e.intro : 0;
+    p.cut =
+        e.boundary < 0
+            ? (a.headerEnd > 0 ? a.headerEnd + qMin(65. * a.unit, (a.firstStaff - a.headerEnd) * .3) : 0)
+            : e.boundary * a.firstStaff / 100.;
+    p.intro = p.cut > 0 || !e.opening.printed() ? e.intro : 0;
     p.scoreDuration = a.duration;
     p.duration = p.intro + a.duration;
     if (!e.audioPath.isEmpty())
@@ -487,6 +560,24 @@ Plan arrange(const Assets &a, const Edit &e) {
         p.scenes.append(Scene{i, used, start, unit, measure});
         i += used;
     }
+    p.to = p.duration;
+    return p;
+}
+
+Plan cut(Plan p, const Extent &part, const Music &music) {
+    constexpr int least = Extent::shortest;
+    if (part.kind == Extent::Times) {
+        p.from = part.from;
+        p.to = part.to;
+    } else if (part.kind == Extent::Bars && !music.bars.isEmpty()) {
+        const int first = qMax(0, music.find(part.first));
+        // The last measure is looked for behind the first one, which may be a repeat.
+        const int last = qMax(first, music.find(qMax(part.first, part.last), first));
+        p.from = p.intro + music.bars[first].ms;
+        p.to = last + 1 < music.bars.size() ? p.intro + music.bars[last + 1].ms : p.duration;
+    }
+    p.from = qBound(0, p.from, qMax(0, p.duration - least));
+    p.to = qBound(qMin(p.from + least, p.duration), p.to, p.duration);
     return p;
 }
 

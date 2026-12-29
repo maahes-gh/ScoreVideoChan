@@ -14,7 +14,7 @@ try {
     if ($LASTEXITCODE) { throw 'CMakeの設定に失敗しました。' }
     cmake --build out/build --config Release --parallel 4
     if ($LASTEXITCODE) { throw 'ビルドに失敗しました。' }
-    ctest --test-dir out/build -C Release --output-on-failure
+    ctest --test-dir out/build -C Release --parallel 4 --output-on-failure
     if ($LASTEXITCODE) { throw 'テストに失敗しました。' }
     if ($Package -or $Installer) {
         cmake --install out/build --config Release --prefix out/app

@@ -1,4 +1,4 @@
-#include "templatelist.h"
+#include "tilelist.h"
 #include <QtConcurrent>
 
 namespace {
@@ -7,31 +7,28 @@ constexpr int columns = 6, edge = 5, nameHeight = 24;
 
 // Pictures that were drawn before, by what is on them.
 QCache<QByteArray, QImage> &known() {
-    static QCache<QByteArray, QImage> all(500);
+    static QCache<QByteArray, QImage> all(800);
     return all;
 }
 } // namespace
 
-// One template: its picture with the name below.
-class TemplateList::Tile : public QAbstractButton {
+// One choice: its picture with the name below.
+class TileList::Tile : public QAbstractButton {
   public:
-    Tile(TemplateList *l, const Templates::Look &t) : look(t), list(l) {
+    Tile(TileList *l, const Choice &c) : choice(c), list(l) {
         setFixedSize(pictureSize + QSize(2 * edge, 2 * edge + nameHeight));
         setCheckable(true);
         setAttribute(Qt::WA_Hover);
-        setAccessibleName(look.name);
-        setAccessibleDescription(look.about);
-        // The names on the pictures of the thumbnails depend on the language.
-        id = QByteArray::number(int(list->kind)) + (english ? "e" : "j") +
-             QJsonDocument(encodeEdit(look.edit, Gallery::home())).toJson(QJsonDocument::Compact);
+        setAccessibleName(choice.name);
+        setAccessibleDescription(choice.about);
         connect(this, &QAbstractButton::clicked, this, [this] {
             list->close();
-            list->picked(look.key);
+            list->picked(choice.key);
         });
     }
-    const Templates::Look look;
-    QByteArray id;
+    const Choice choice;
     QImage picture;
+    QImage frame; // of the moving picture, null while it is still
     bool usual = false;
 
   protected:
@@ -52,10 +49,10 @@ class TemplateList::Tile : public QAbstractButton {
         shape.addRoundedRect(place, 3, 3);
         painter.save();
         painter.setClipPath(shape);
-        if (picture.isNull())
+        if (const auto &shown = frame.isNull() ? picture : frame; shown.isNull())
             painter.fillRect(place, colours.color(QPalette::AlternateBase));
         else
-            painter.drawImage(place, picture);
+            painter.drawImage(place, shown);
         painter.restore();
         auto line = muted; // white ones have to end somewhere
         line.setAlpha(110);
@@ -75,14 +72,14 @@ class TemplateList::Tile : public QAbstractButton {
         }
         painter.setPen(ink);
         painter.drawText(words, Qt::AlignLeft | Qt::AlignVCenter,
-                         fontMetrics().elidedText(look.name, Qt::ElideRight, words.width()));
+                         fontMetrics().elidedText(choice.name, Qt::ElideRight, words.width()));
     }
-    void enterEvent(QEnterEvent *) override { list->describe(this); }
-    void leaveEvent(QEvent *) override { list->describe(nullptr); }
+    void enterEvent(QEnterEvent *) override { list->point(this); }
+    void leaveEvent(QEvent *) override { list->point(nullptr); }
     void focusInEvent(QFocusEvent *e) override {
         QAbstractButton::focusInEvent(e);
         list->scroll->ensureWidgetVisible(this, 0, 40);
-        list->describe(this);
+        list->point(this);
     }
     void keyPressEvent(QKeyEvent *e) override {
         switch (e->key()) {
@@ -99,18 +96,21 @@ class TemplateList::Tile : public QAbstractButton {
         }
     }
     void contextMenuEvent(QContextMenuEvent *e) override {
-        list->asked(look.key, e->reason() == QContextMenuEvent::Keyboard ? mapToGlobal(rect().center())
-                                                                         : e->globalPos());
+        if (list->asked)
+            list->asked(choice.key, e->reason() == QContextMenuEvent::Keyboard
+                                        ? mapToGlobal(rect().center())
+                                        : e->globalPos());
     }
 
   private:
-    TemplateList *const list;
+    TileList *const list;
 };
 
-TemplateList::TemplateList(Templates::Kind k, QWidget *parent) : QFrame(parent, Qt::Popup), kind(k) {
+TileList::TileList(QWidget *parent, const QString &name, const QString &h)
+    : QFrame(parent, Qt::Popup), hint(h) {
     setObjectName("templates");
     setAttribute(Qt::WA_NoMouseReplay); // the click on the button that closes it must not open it again
-    setAccessibleName(say("テンプレートの一覧", "List of templates"));
+    setAccessibleName(name);
     pool.setMaxThreadCount(qMax(1, QThread::idealThreadCount() / 2));
     auto layout = new QVBoxLayout(this);
     layout->setContentsMargins(12, 8, 6, 10);
@@ -124,13 +124,16 @@ TemplateList::TemplateList(Templates::Kind k, QWidget *parent) : QFrame(parent, 
     about->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     about->setContentsMargins(edge, 0, edge, 0);
     layout->addWidget(about);
-    describe(nullptr);
+    point(nullptr);
+    timer.setInterval(33);
+    connect(&timer, &QTimer::timeout, this, [this] { nextFrame(); });
 }
 
 // The rest of the pictures is not needed any more.
-TemplateList::~TemplateList() { pool.clear(); }
+TileList::~TileList() { pool.clear(); }
 
-void TemplateList::fill(const QList<Templates::Look> &looks) {
+void TileList::fill(const QList<Choice> &choices) {
+    point(nullptr);
     tiles.clear();
     inside = new QWidget;
     auto layout = new QVBoxLayout(inside);
@@ -138,11 +141,10 @@ void TemplateList::fill(const QList<Templates::Look> &looks) {
     layout->setSpacing(2);
     QGridLayout *grid = nullptr;
     QString group;
-    for (int place = 0; const auto &look : looks) {
-        const auto name = look.preset ? look.group : say("保存したテンプレート", "Your templates");
-        if (!grid || name != group) {
-            group = name;
-            auto heading = new QLabel(name);
+    for (int place = 0; const auto &choice : choices) {
+        if (!grid || choice.group != group) {
+            group = choice.group;
+            auto heading = new QLabel(group);
             heading->setObjectName("heading");
             heading->setContentsMargins(edge, 0, 0, 2);
             layout->addWidget(heading);
@@ -152,7 +154,7 @@ void TemplateList::fill(const QList<Templates::Look> &looks) {
             layout->addLayout(grid);
             place = 0;
         }
-        auto tile = new Tile(this, look);
+        auto tile = new Tile(this, choice);
         grid->addWidget(tile, place / columns, place % columns);
         ++place;
         tiles.append(tile);
@@ -163,52 +165,82 @@ void TemplateList::fill(const QList<Templates::Look> &looks) {
         draw(tile);
 }
 
-void TemplateList::mark(const QString &now, const QString &usual) {
+void TileList::mark(const QString &now, const QString &usual) {
     for (auto tile : tiles) {
-        tile->setChecked(tile->look.key == now);
-        tile->usual = tile->look.key == usual;
+        tile->setChecked(tile->choice.key == now);
+        tile->usual = tile->choice.key == usual;
         tile->update();
     }
 }
 
 // Takes a picture from before, or has it drawn while the list is already open.
-void TemplateList::draw(Tile *tile) {
-    if (const auto picture = known().object(tile->id)) {
+void TileList::draw(Tile *tile) {
+    const auto &id = tile->choice.id;
+    if (const auto picture = known().object(id)) {
         tile->picture = *picture;
         return;
     }
-    if (drawing.contains(tile->id))
+    if (drawing.contains(id))
         return;
-    drawing.insert(tile->id);
+    drawing.insert(id);
     const auto size = pictureSize * devicePixelRatio();
-    QtConcurrent::run(&pool, [kind = kind, look = tile->look, size] {
-        try {
-            return Templates::sample(kind, look, size);
-        } catch (const QString &) { // an image is missing; choosing the template tells which
-            return QImage();
-        }
-    }).then(this, [this, id = tile->id](const QImage &picture) {
+    QtConcurrent::run(&pool, [draw = tile->choice.draw, size] {
+        return draw(size, -1);
+    }).then(this, [this, id](const QImage &picture) {
         drawing.remove(id);
         if (picture.isNull())
             return;
         known().insert(id, new QImage(picture));
         for (auto other : tiles)
-            if (other->id == id) {
+            if (other->choice.id == id) {
                 other->picture = picture;
                 other->update();
             }
     });
 }
 
-void TemplateList::describe(const Tile *tile) {
-    about->setText(tile && !tile->look.about.isEmpty()
-                       ? tile->look.about
-                       : say("右クリックすると、新しい楽譜で最初に使う既定のテンプレートにできます。",
-                             "Right-click one to make it the default for new scores."));
+void TileList::point(Tile *tile) {
+    about->setText(tile && !tile->choice.about.isEmpty() ? tile->choice.about : hint);
+    if (tile == playing)
+        return;
+    if (playing) {
+        playing->frame = {};
+        playing->update();
+    }
+    playing = tile && tile->choice.lasts && animated() ? tile : nullptr;
+    if (!playing) {
+        timer.stop();
+        return;
+    }
+    clock.start();
+    timer.start();
+}
+
+// One at a time. A slow computer shows fewer of them.
+void TileList::nextFrame() {
+    if (busy)
+        return;
+    busy = true;
+    const auto size = pictureSize * devicePixelRatio();
+    const int ms = int(clock.elapsed() % playing->choice.lasts);
+    QtConcurrent::run(&pool, [draw = playing->choice.draw, size, ms] {
+        return draw(size, ms);
+    }).then(this, [this, id = playing->choice.id](const QImage &frame) {
+        busy = false;
+        if (!playing || playing->choice.id != id)
+            return;
+        playing->frame = frame;
+        playing->update();
+    });
+}
+
+void TileList::hideEvent(QHideEvent *e) {
+    QFrame::hideEvent(e);
+    point(nullptr);
 }
 
 // Moves to the nearest tile in the direction of an arrow key.
-void TemplateList::step(const Tile *from, int key) {
+void TileList::step(const Tile *from, int key) {
     const auto centre = [this](const Tile *tile) { return tile->mapTo(inside, tile->rect().center()); };
     const bool level = key == Qt::Key_Left || key == Qt::Key_Right;
     const int sign = key == Qt::Key_Left || key == Qt::Key_Up ? -1 : 1;
@@ -231,7 +263,7 @@ void TemplateList::step(const Tile *from, int key) {
         best->setFocus();
 }
 
-void TemplateList::open(const QWidget *button) {
+void TileList::open(const QWidget *button) {
     const auto room = button->screen()->availableGeometry();
     about->setFixedHeight(2 * about->fontMetrics().lineSpacing() + 4);
     layout()->activate();

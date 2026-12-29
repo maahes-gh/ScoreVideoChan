@@ -1,67 +1,99 @@
 #include "templatebar.h"
 
-namespace {
-// Looks like a list, because it opens one.
-class MenuButton : public QPushButton {
-  protected:
-    void paintEvent(QPaintEvent *) override {
-        // The style leaves no room before the text of a button with a menu.
-        QStyleOptionButton option;
-        initStyleOption(&option);
-        const auto words = std::exchange(option.text, {});
-        QStylePainter painter(this);
-        painter.drawControl(QStyle::CE_PushButton, option);
-        const auto role = isEnabled() ? QPalette::WindowText : QPalette::PlaceholderText;
-        painter.setPen(palette().color(role));
-        const auto room = rect().adjusted(11, 0, -28, 0);
-        painter.drawText(room, Qt::AlignLeft | Qt::AlignVCenter,
-                         fontMetrics().elidedText(words, Qt::ElideRight, room.width()));
-        paintArrow(painter, this);
-    }
-};
-} // namespace
+static QString sharedFilter() {
+    return typeFilter(say("ScoreVideoChanのテンプレート", "ScoreVideoChan template"),
+                      {Templates::sharedType});
+}
 
 TemplateBar::TemplateBar(Templates::Kind k)
-    : kind(k), presets(Templates::presets(k)), button(new MenuButton), list(new TemplateList(k, this)) {
+    : kind(k), presets(Templates::presets(k)), button(new MenuButton),
+      moreButton(iconButton(
+          "more", say("テンプレートの保存、共有、初期化", "Save, share or reset the template"))),
+      list(new TileList(this, say("テンプレートの一覧", "List of templates"),
+                        say("右クリックすると、新しい楽譜で最初に使う既定のテンプレートにできます。",
+                            "Right-click one to make it the default for new scores."))) {
     list->picked = [this](const QString &key) { choose(key); };
     list->asked = [this](const QString &key, QPoint place) { offerDefault(key, place); };
     auto layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(8);
+    layout->setSpacing(4);
+    auto row = new QHBoxLayout;
+    row->setSpacing(2);
+    layout->addLayout(row);
     button->setObjectName("menu");
     button->setAutoDefault(false);
     button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     connect(button, &QPushButton::clicked, this, [this] { open(); });
-    layout->addWidget(button);
+    row->addWidget(button, 1);
     button->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(button, &QWidget::customContextMenuRequested, this, [this](QPoint place) {
         if (!now.isEmpty())
             offerDefault(now, button->mapToGlobal(place));
     });
+    moreButton->setFixedSize(33, 33);
+    row->addWidget(moreButton);
+    connect(moreButton, &QPushButton::clicked, this, [this] {
+        read(); // another window may have changed them
+        menu->popup(moreButton->mapToGlobal(
+            QPoint(moreButton->width() - menu->sizeHint().width(), moreButton->height() + 4)));
+    });
     note->setObjectName("hint");
     note->setWordWrap(true);
     note->hide();
     layout->addWidget(note);
-    auto row = new QHBoxLayout;
-    row->setSpacing(6);
-    layout->addLayout(row);
-    saveButton->setText(say("今の設定を保存", "Save current"));
-    saveButton->setToolTip(say("今の設定に名前を付けて、ほかの楽譜でも使えるようにします。",
-                               "Gives the current settings a name, to use them for other scores."));
-    connect(saveButton, &QPushButton::clicked, this, [this] { save(); });
-    removeButton->setText(say("テンプレートを削除", "Delete templates"));
-    connect(removeButton, &QPushButton::clicked, this, [this] { remove(); });
-    resetButton->setText(say("すべて初期値に戻す", "All defaults"));
-    connect(resetButton, &QPushButton::clicked, this, [this] { reset(); });
-    for (auto each : {saveButton, removeButton, resetButton})
-        each->setAutoDefault(false);
-    // What takes something away is less prominent than what adds something.
-    removeButton->setObjectName("quiet");
-    resetButton->setObjectName("quiet");
-    row->addWidget(saveButton);
-    row->addWidget(removeButton);
-    layout->addWidget(resetButton);
+    menu->setObjectName("icons");
+    menu->setToolTipsVisible(true);
+    saveAction = addAction(
+        "keep", say("今の設定を保存", "Save current"), [this] { save(); },
+        say("今の設定に名前を付けて、ほかの楽譜でも使えるようにします。",
+            "Gives the current settings a name, to use them for other scores."));
+    removeAction = addAction("bin", say("テンプレートを削除", "Delete templates"), [this] { remove(); });
+    menu->addSeparator();
+    shareAction = addAction(
+        "send", say("今の設定を出力", "Export current"), [this] { share(); },
+        say("今の設定を、使っている画像ごと1つのファイルにします。\n"
+            "ほかの人に渡すと、同じ見た目を使ってもらえます。",
+            "Writes the current settings and their images into one file.\nGive it to "
+            "others to share the look."));
+    receiveAction = addAction(
+        "fetch", say("テンプレートを読み込み", "Import template"),
+        [this] {
+            receive(QFileDialog::getOpenFileName(window(), receiveAction->text(), {}, sharedFilter()));
+        },
+        say("もらったテンプレートのファイル(.svtemplate)を読み込みます。\n"
+            "ウィンドウにドロップしても読み込めます。",
+            "Reads a template file (.svtemplate) that you were given.\nYou can also "
+            "drop it on the window."));
+    menu->addSeparator();
+    backAction = addAction("undo", {}, [this] {
+        if (const auto look = origin())
+            choose(look->key);
+    });
+    resetAction = addAction("reset", say("すべて初期値に戻す", "All defaults"), [this] { reset(); });
+    colourIcons();
     read();
+}
+
+QAction *TemplateBar::addAction(const QString &shape, const QString &text, std::function<void()> action,
+                                const QString &tip) {
+    auto entry = menu->addAction(text, this, std::move(action));
+    entry->setToolTip(tip);
+    shapes[entry] = shape;
+    return entry;
+}
+
+// Icons do not follow the colours of the program by themselves.
+void TemplateBar::colourIcons() {
+    for (auto it = shapes.cbegin(); it != shapes.cend(); ++it)
+        it.key()->setIcon(lineIcon(it.value(), palette().color(QPalette::WindowText),
+                                   palette().color(QPalette::PlaceholderText)));
+    setShape(moreButton, "more");
+}
+
+void TemplateBar::changeEvent(QEvent *e) {
+    QWidget::changeEvent(e);
+    if (e->type() == QEvent::PaletteChange)
+        colourIcons();
 }
 
 void TemplateBar::read() {
@@ -70,32 +102,71 @@ void TemplateBar::read() {
     } catch (const QString &) { // told when one is saved
         own.clear();
     }
-    removeButton->setEnabled(!own.isEmpty());
-    removeButton->setToolTip(
+    removeAction->setEnabled(!own.isEmpty());
+    removeAction->setToolTip(
         own.isEmpty() ? say("保存したテンプレートはまだありません。プリセットは削除できません。",
                             "You have not saved any templates yet. Presets cannot be deleted.")
                       : say("保存したテンプレートを選んで削除します。",
                             "Lets you choose which of your templates to delete."));
 }
 
-// The one that was chosen last wins if several have the same settings.
-void TemplateBar::refresh(bool usual) {
-    resetButton->setEnabled(!usual);
+const Templates::Look *TemplateBar::find(const QString &key) const {
+    for (const auto *looks : {&presets, &own})
+        for (const auto &look : *looks)
+            if (look.key == key)
+                return &look;
+    return nullptr;
+}
+
+std::optional<Templates::Look> TemplateBar::origin() const {
+    auto shown = settings();
+    const auto &key = Templates::originIn(kind, shown);
+    const auto look = key == Templates::standard ? nullptr : find(key);
+    return look ? std::optional(*look) : std::nullopt;
+}
+
+std::optional<Back> TemplateBar::back(const Copy &copy, const std::function<QString(Edit &)> &words,
+                                      const std::function<void(const Edit &)> &apply) const {
+    auto look = origin();
+    if (!look)
+        return {};
     const auto shown = settings();
-    now.clear();
-    QString name = say("カスタム", "Custom");
-    for (const auto &look : presets + own)
-        if ((now.isEmpty() || look.key == last) && Templates::apply(kind, shown, look) == shown) {
-            now = look.key;
-            name = look.name;
-        }
-    button->setText(name);
-    button->setAccessibleName(say("テンプレート: ", "Template: ") + name);
+    auto next = shown;
+    copy(next, look->edit);
+    const auto value = words(look->edit);
+    return Back{say("テンプレート「%1」の値に戻す", "Use the value of “%1”").arg(look->name) +
+                    (value.isEmpty() ? QString() : " (" + value + ")"),
+                next == shown, [apply, next] { apply(next); }};
+}
+
+// The one that the settings began with wins if several have the same settings.
+void TemplateBar::refresh(bool usual) {
+    resetAction->setEnabled(!usual);
+    auto shown = settings();
+    const auto begun = find(Templates::originIn(kind, shown));
+    const Templates::Look *same = begun && Templates::fits(kind, shown, *begun) ? begun : nullptr;
+    for (const auto *looks : {&presets, &std::as_const(own)})
+        for (const auto &look : *looks)
+            if (!same && Templates::fits(kind, shown, look))
+                same = &look;
+    now = same ? same->key : QString();
+    name = same    ? same->name
+           : begun ? QString(begun->name).remove(recommended({}))
+                   : say("カスタム", "Custom");
+    const auto text = same || !begun ? name : name + say(" (変更あり)", " (changed)");
+    button->setText(text);
+    button->setAccessibleName(say("テンプレート: ", "Template: ") + text);
     button->setToolTip(
         say("テンプレートを選ぶと、設定がまとめて変わります。\n"
             "右クリックすると、新しい楽譜で最初に使う「既定」にできます。",
             "A template changes all settings at once.\nRight-click to make one the default "
             "for new scores."));
+    const auto start = origin();
+    backAction->setVisible(start.has_value());
+    if (start) {
+        backAction->setText(say("「%1」の値に戻す", "Back to “%1”").arg(start->name));
+        backAction->setEnabled(!Templates::fits(kind, shown, *start));
+    }
     if (!(told == shown))
         note->hide();
 }
@@ -108,7 +179,22 @@ void TemplateBar::tell(const QString &text) {
 
 void TemplateBar::open() {
     read(); // another window may have changed them
-    list->fill(presets + own);
+    QList<Choice> choices;
+    for (const auto &look : presets + own)
+        choices.append(
+            {look.key, look.name, look.about,
+             look.preset ? look.group : say("保存したテンプレート", "Your templates"),
+             // The names on the pictures of the thumbnails depend on the language.
+             QByteArray::number(int(kind)) + (english ? "e" : "j") +
+                 QJsonDocument(encodeEdit(look.edit, Gallery::home())).toJson(QJsonDocument::Compact),
+             [kind = kind, look](QSize size, int) {
+                 try {
+                     return Templates::sample(kind, look, size);
+                 } catch (const QString &) { // choosing the template tells what is wrong
+                     return QImage();
+                 }
+             }});
+    list->fill(choices);
     list->mark(now, Templates::chosen(kind));
     list->open(button);
 }
@@ -133,12 +219,10 @@ void TemplateBar::offerDefault(const QString &key, QPoint place) {
 }
 
 void TemplateBar::choose(const QString &key) {
-    const auto all = presets + own;
-    const auto look = std::ranges::find(all, key, &Templates::Look::key);
-    if (look == all.end())
-        return;
-    last = key;
-    chosen(Templates::apply(kind, settings(), *look), *look);
+    if (const auto found = find(key)) {
+        const auto look = *found; // the list may be read again meanwhile
+        chosen(Templates::apply(kind, settings(), look), look);
+    }
 }
 
 // Asks for a name. One that is taken already replaces that template.
@@ -159,8 +243,8 @@ void TemplateBar::save() {
                                        "入力した文字と楽譜の場所は含みません。",
                                        "Saves the current settings of the thumbnail as a template.\n"
                                        "The texts and the place in the score are left out.")));
-    const auto mine = std::ranges::find(own, last, &Templates::Look::key);
-    auto input = new QLineEdit(mine != own.end() ? mine->name : QString());
+    const auto begun = origin();
+    auto input = new QLineEdit(begun && !begun->preset ? begun->name : QString());
     input->setMaxLength(60);
     input->setAccessibleName(say("名前", "Name"));
     input->selectAll();
@@ -196,12 +280,57 @@ void TemplateBar::save() {
         return;
     try {
         Templates::save(kind, typed(), shown);
-        last = "own/" + typed();
+        read();
+        kept("own/" + typed());
     } catch (const QString &error) {
         showWarning(window(), title, error);
     }
-    read();
-    refresh(!resetButton->isEnabled());
+}
+
+void TemplateBar::share() {
+    const auto base = now.isEmpty() ? say("テンプレート", "Template") : name;
+    static const QRegularExpression forbidden("[\\\\/:*?\"<>|]");
+    auto file = QSettings().value("templateFolder").toString();
+    file = QDir(file).filePath(QString(base).replace(forbidden, "_") + "." + Templates::sharedType);
+    file = QFileDialog::getSaveFileName(window(), shareAction->text(), file, sharedFilter());
+    if (file.isEmpty())
+        return;
+    QSettings().setValue("templateFolder", QFileInfo(file).absolutePath());
+    try {
+        Templates::share(kind, settings(), file);
+        tell(say("「%1」に出力しました。", "Exported to “%1”.").arg(QFileInfo(file).fileName()));
+    } catch (const QString &error) {
+        showWarning(window(), shareAction->text(), error);
+    }
+}
+
+// It is one of the own templates from then on, and is used at once if it can be.
+void TemplateBar::receive(const QString &file) {
+    if (file.isEmpty())
+        return;
+    try {
+        const auto [other, look] = Templates::receive(file);
+        read();
+        const bool fits = other == kind && isEnabled();
+        if (fits)
+            choose(look.key);
+        const auto done = say("「%1」を読み込みました。", "“%1” was imported.").arg(look.name);
+        if (fits) {
+            tell(done);
+            return;
+        }
+        QMessageBox box(QMessageBox::Information, receiveAction->text(),
+                        done + "\n" +
+                            (other == Templates::Video
+                                 ? say("編集画面の「テンプレート」で選べます。",
+                                       "Choose it in Template beside the preview.")
+                                 : say("サムネイルの画面の「テンプレート」で選べます。",
+                                       "Choose it in Template in the window for the thumbnail.")),
+                        QMessageBox::NoButton, window());
+        showBox(box, box.addButton("OK", QMessageBox::AcceptRole));
+    } catch (const QString &error) {
+        showWarning(window(), receiveAction->text(), error);
+    }
 }
 
 // Shows the user's own templates. Presets are not listed, because they stay.
@@ -253,5 +382,5 @@ void TemplateBar::remove() {
         showWarning(window(), "ScoreVideoChan", error);
     }
     read();
-    refresh(!resetButton->isEnabled());
+    refresh(!resetAction->isEnabled());
 }

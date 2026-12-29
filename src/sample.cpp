@@ -82,12 +82,15 @@ QImage Templates::sample(Kind kind, const Look &look, QSize size) {
     QImage image;
     if (kind == Video) {
         edit.fade = 0; // nothing is on its way at this moment
-        Renderer renderer(*example());
+        edit.intro = 0;
+        // Whoever draws many of them reads the score only once.
+        thread_local Renderer renderer(*example());
         image = renderer.frame(arrange(*example(), edit), 1200, 640);
     } else {
         edit.cover.title = say("曲名 Title", "Song title");
         edit.cover.subtitle = say("作曲者 Composer", "Composer");
-        image = Thumbnail(example()).draw(edit.cover);
+        thread_local Thumbnail thumbnail(example());
+        image = thumbnail.draw(edit.cover);
     }
     return image.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 }

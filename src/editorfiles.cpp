@@ -1,5 +1,8 @@
 // The parts of the editor that deal with files, settings and background work.
 #include "editor.h"
+#include "captiondialog.h"
+#include "exportdialog.h"
+#include "shortsdialog.h"
 #include "thumbnaildialog.h"
 #include <QtConcurrent>
 #include <algorithm>
@@ -46,8 +49,9 @@ Editor *Editor::rebuild() {
         next->redo = redo;
         next->relinked = relinked;
         next->video = video;
+        next->upright = upright;
         next->picture = picture;
-        next->seek(pos);
+        next->player.seek(player.pos);
     }
     next->setWindowState(windowState());
     next->show();
@@ -98,7 +102,7 @@ bool Editor::missingFfmpeg(const QString &purpose, std::function<void()> retry) 
                     purpose + "\n\n" + ffmpegOffer() +
                         say("\nすでに持っている場合は、「設定」でffmpeg.exeを選んでください。",
                             "\nIf you already have it, choose ffmpeg.exe in Settings."),
-                    QMessageBox::NoButton, this);
+                    QMessageBox::NoButton, front());
     auto install = box.addButton(say("インストール", "Install"), QMessageBox::AcceptRole);
     auto site = box.addButton(say("配布サイトを開く", "Open website"), QMessageBox::ActionRole);
     box.addButton(say("キャンセル", "Cancel"), QMessageBox::RejectRole);
@@ -168,6 +172,28 @@ static QLineEdit *addProgram(QVBoxLayout *layout, const QString &title, const QS
     return input;
 }
 
+// Without a folder, exports lie beside the score.
+static QLineEdit *addFolder(QFormLayout *layout, const QString &path) {
+    auto input = new QLineEdit(QDir::toNativeSeparators(path));
+    input->setPlaceholderText(say("楽譜と同じ場所", "Beside the score"));
+    input->setClearButtonEnabled(true);
+    offerUsual(input, {[] { return say("楽譜と同じ場所", "beside the score"); },
+                       [input] { return input->text().isEmpty(); }, [input] { input->clear(); }});
+    auto button = new QPushButton(say("選ぶ", "Browse"));
+    button->setAutoDefault(false);
+    auto row = new QHBoxLayout;
+    row->addWidget(input);
+    row->addWidget(button);
+    layout->addRow(say("出力の保存先", "Folder for exports"), row);
+    QObject::connect(button, &QPushButton::clicked, input, [input] {
+        const auto chosen = QFileDialog::getExistingDirectory(
+            input, say("出力の保存先を選ぶ", "Choose the folder for exports"), input->text());
+        if (!chosen.isEmpty())
+            input->setText(QDir::toNativeSeparators(chosen));
+    });
+    return input;
+}
+
 // Offers to install FFmpeg as long as the path does not lead to it.
 QWidget *Editor::ffmpegRow(QLineEdit *path) {
     auto offer = new QWidget;
@@ -207,8 +233,8 @@ bool Editor::setLanguage(const QString &code) {
 
 void Editor::setup() {
     const auto now = tools(false);
-    setup({now.engine, tools(true).engine, now.ffmpeg, now.sound, dark,
-           settings.value("language").toString()});
+    setup({now.engine, tools(true).engine, now.ffmpeg, settings.value("exportFolder").toString(),
+           now.sound, dark, settings.value("language").toString()});
 }
 
 // The appearance and the language are used as soon as they are chosen, the
@@ -253,6 +279,7 @@ void Editor::setup(Preferences shown) {
     sound->setCurrentIndex(shown.sound);
     choices->addRow(say("楽譜の音声を作る音源", "Sounds for the score"), sound);
     offer(sound, 0);
+    auto folder = addFolder(choices, shown.folder);
     auto heading = new QLabel(say("使用するソフト", "Programs"));
     heading->setObjectName("heading");
     layout->addSpacing(8);
@@ -284,6 +311,14 @@ void Editor::setup(Preferences shown) {
                 box->setFocus();
                 return;
             }
+        if (const auto text = folder->text().trimmed();
+            !text.isEmpty() && (!QFileInfo(text).isAbsolute() || !QFileInfo(text).isDir())) {
+            showWarning(&dialog, say("設定", "Settings"),
+                        say("出力の保存先が見つかりません。あるフォルダーを選んでください。",
+                            "The folder for exports was not found. Please choose one that exists."));
+            folder->setFocus();
+            return;
+        }
         dialog.accept();
     });
     if (shown.place) {
@@ -292,8 +327,8 @@ void Editor::setup(Preferences shown) {
     }
     const int result = dialog.exec();
     if (result == reopen) {
-        const Preferences entered{regular->text(), fork->text(),   ffmpeg->text(), sound->currentIndex(),
-                                  shown.dark,      shown.language, dialog.pos()};
+        const Preferences entered{regular->text(),       fork->text(), ffmpeg->text(), folder->text(),
+                                  sound->currentIndex(), shown.dark,   shown.language, dialog.pos()};
         auto next = rebuild();
         QTimer::singleShot(0, next, [next, entered] { next->setup(entered); });
         return;
@@ -306,6 +341,8 @@ void Editor::setup(Preferences shown) {
         settings.setValue("musechan", fork->text());
         settings.setValue("ffmpeg", ffmpeg->text());
         settings.setValue("sound", sound->currentIndex());
+        settings.setValue("exportFolder", QDir::fromNativeSeparators(folder->text().trimmed()));
+        refresh();
     } else {
         if (dark != shown.dark)
             setDark(shown.dark);
@@ -315,10 +352,10 @@ void Editor::setup(Preferences shown) {
     window->openWaiting();
 }
 
-void Editor::warn(const QString &message) { showWarning(this, "ScoreVideoChan", message); }
+void Editor::warn(const QString &message) { showWarning(front(), "ScoreVideoChan", message); }
 
 bool Editor::ask(const QString &title, const QString &question, const QString &yes) {
-    return confirm(this, title, question, yes);
+    return confirm(front(), title, question, yes);
 }
 
 // What a new dialog belongs to: another open dialog or the main window.
@@ -345,7 +382,7 @@ static QString stageText(Progress::Stage stage) {
     case Progress::Decoding:
         return say("音声ファイルを読み込んでいます…", "Reading the audio file…");
     case Progress::Matching:
-        return say("楽譜の演奏と音量の変化を比べています…", "Comparing the loudness with the score…");
+        return say("楽譜の音と音量の変化を比べています…", "Comparing the loudness with the score…");
     case Progress::Downloading:
         return say("FFmpegをダウンロードしています…", "Downloading FFmpeg…");
     }
@@ -403,7 +440,7 @@ void Editor::task(std::function<Outcome(Progress &)> work, std::function<void(Da
 // was added afterwards has to be checked here.
 QString Editor::askSaveName(const QString &title, const QString &start, const QString &filter,
                             const QStringList &suffixes) {
-    auto file = QFileDialog::getSaveFileName(this, title, start, filter);
+    auto file = QFileDialog::getSaveFileName(front(), title, start, filter);
     const auto matches = [&](const QString &suffix) {
         return file.endsWith(suffix, Qt::CaseInsensitive);
     };
@@ -532,6 +569,10 @@ bool Editor::locateFiles(Project &opened) {
         say("移動した背景画像を選ぶ", "Find the moved background image"),
         [](const QString &file) { readBackground(file); },
         say("\n背景を白い紙に戻します。", "\nThe background goes back to white paper."));
+    find(
+        Gallery::Icons, e.opening.icon, say("移動したアイコンの画像を選ぶ", "Find the moved icon"),
+        [](const QString &file) { readBackground(file); },
+        say("\nアイコンなしで開きます。", "\nThe project opens without it."));
     if (!e.piano.midi.isEmpty() &&
         !locate(e.piano.midi, say("移動したMIDIを選ぶ", "Find the moved MIDI file"),
                 typeFilter(say("MIDIファイル", "MIDI files"), midiTypes)))
@@ -570,9 +611,13 @@ static QString dropMissing(Edit &e, const Edit &before = {}) {
 }
 
 void Editor::open(QString file) {
-    if (busy || file.isEmpty())
+    if (locked() || file.isEmpty())
         return;
-    pause();
+    if (file.endsWith("." + Templates::sharedType, Qt::CaseInsensitive)) {
+        templates->receive(file);
+        return;
+    }
+    player.pause();
     if (!leave())
         return;
     Project opened;
@@ -649,8 +694,16 @@ void Editor::open(QString file) {
                 settings.setValue("basicScores", remembered.mid(0, 64));
             }
             auto e = isProject ? opened.edit : Templates::fresh();
-            if (!isProject)
+            if (!isProject) {
                 dropMissing(e);
+                // As in the last video
+                e.fps = settings.value("fps").toInt() == 60 ? 60 : 30;
+                e.opening.maker = settings.value("maker").toString();
+                e.opening.icon = settings.value("makerIcon").toString();
+                e.opening.shape = qBound(0, settings.value("makerShape").toInt(), int(Opening::Square));
+                if (!QFileInfo::exists(e.opening.icon))
+                    e.opening.icon.clear();
+            }
             if (!audioError->isEmpty()) {
                 e.audioPath.clear();
                 e.audioStart = e.audioEnd = 0;
@@ -676,19 +729,23 @@ void Editor::open(QString file) {
 }
 
 void Editor::showData(Data result, const Edit &e, const QString &path) {
-    pause();
-    soundFile.clear();
-    player.setSource({});
+    player.pause();
+    player.load({});
     audioNote->clear();
     data = result;
     project = path;
-    video.clear();
+    video = upright = {};
     picture.clear();
-    edit = saved = e;
+    edit = e;
+    // Older projects do not tell where their looks come from.
+    for (auto kind : {Templates::Video, Templates::Thumbnails})
+        if (auto &origin = Templates::originIn(kind, edit); origin.isEmpty())
+            origin = Templates::match(kind, edit);
+    saved = edit;
     relinked = false;
     undo.clear();
     redo.clear();
-    pos = 0;
+    player.pos = 0;
     plan = arrange(*data, edit);
     timeline->letGo();
     timeline->plan = &plan;
@@ -696,54 +753,212 @@ void Editor::showData(Data result, const Edit &e, const QString &path) {
     refresh();
 }
 
-void Editor::output() {
+void Editor::offerExports() {
+    auto menu = new QMenu(this);
+    menu->setObjectName("icons");
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    const auto add = [&](const QString &shape, const QString &text, const QString &tip, auto action) {
+        auto entry = menu->addAction(lineIcon(shape, palette().color(QPalette::WindowText),
+                                              palette().color(QPalette::PlaceholderText)),
+                                     text, this, action);
+        entry->setToolTip(tip);
+        return entry;
+    };
+    // One of each kind at a time
+    const auto addVideo = [&](Exports::Kind kind, const QString &shape, const QString &text,
+                              const QString &tip, auto action) {
+        const bool writing = exports->running(kind);
+        add(shape, writing ? say("%1 (出力しています)", "%1 (exporting)").arg(text) : text, tip, action)
+            ->setEnabled(!writing);
+    };
+    addVideo(Exports::Usual, "video", say("通常動画", "Video"), say("横長の動画です。", "The wide one"),
+             [this] { makeVideo(); });
+    addVideo(Exports::Upright, "upright", say("Shorts動画", "Shorts video"),
+             say("縦長の動画です。動画の上か下にタイトルが入ります。", "An upright video with a title"),
+             [this] { makeShorts(); });
+    menu->addSeparator();
+    add("picture", say("サムネイル", "Thumbnail"),
+        say("動画に付ける画像です。", "The picture that goes with the video"),
+        [this] { makeThumbnail(); });
+    add("text", say("概要欄", "Description"),
+        say("曲の情報とチャプターを、動画の説明文にします。",
+            "Facts about the piece and its chapters, as a text for the video"),
+        [this] { makeCaption(); });
+    if (exports->hiddenPercent() >= 0) {
+        menu->addSeparator();
+        menu->addAction(say("進み具合を表示", "Show progress"), this, [this] { exports->reveal(); });
+    }
+    menu->setToolTipsVisible(true);
+    const int wide = menu->sizeHint().width();
+    menu->popup(
+        exportButton->mapToGlobal(QPoint(exportButton->width() - wide, exportButton->height() + 4)));
+}
+
+// The folder from the settings may be on a drive that is not there now.
+QString Editor::newFile(const QString &ending) const {
+    const QFileInfo source(data->source);
+    const auto usual = settings.value("exportFolder").toString();
+    const QDir folder = usual.isEmpty() || !QFileInfo(usual).isDir() ? source.absoluteDir() : QDir(usual);
+    return folder.filePath(source.completeBaseName() + ending);
+}
+
+QString Editor::askVideo(const QString &title, const QString &start) {
+    return askSaveName(title, start, say("動画 (*.mp4)", "Video (*.mp4)"), {".mp4"});
+}
+
+bool Editor::writable(const Target &target) {
+    if (exports->writes(target.file)) {
+        warn(say("このファイルには、別の動画を出力しています。別の名前にしてください。",
+                 "Another video is being written to this file. Please choose another name."));
+        return false;
+    }
+    return target.agreed || !QFileInfo::exists(target.file) ||
+           ask(say("上書きの確認", "Replace file"),
+               say("同じ名前のファイルがあります。上書きしますか?\n",
+                   "A file with this name already exists. Replace it?\n") +
+                   QDir::toNativeSeparators(target.file),
+               say("上書き", "Replace"));
+}
+
+bool Editor::noFfmpeg(std::function<void()> retry) {
+    return missingFfmpeg(say("動画の出力にはFFmpegが必要です。", "Exporting a video needs FFmpeg."),
+                         std::move(retry));
+}
+
+// A last look at the settings, which the page for the video has as well.
+void Editor::makeVideo() {
+    if (!data || busy || exports->running(Exports::Usual))
+        return;
+    player.pause();
+    if (noFfmpeg([this] { makeVideo(); }))
+        return;
+    const auto &[from, to] = timeline->part;
+    const auto length = timeText(to - from, false);
+    const auto words = edit.extent.kind == Extent::All
+                           ? say("全体 (%1)", "Everything (%1)").arg(length)
+                           : say("%1から%2まで (%3)", "%1 to %2 (%3)")
+                                 .arg(timeText(from, false), timeText(to, false), length);
+    ExportDialog dialog(this, edit.fps, words, videoPlace->target());
+    dialog.place->ask = videoPlace->ask;
+    dialog.allowed = [this](const Target &target) { return writable(target); };
+    dialog.chooseRange = [this] { showPage(videoPage); };
+    dialog.place->changed = [&] { video = dialog.place->target(); };
+    const bool go = dialog.exec() == QDialog::Accepted;
+    settings.setValue("fps", dialog.fps());
+    change([&](Edit &e) { e.fps = dialog.fps(); });
+    if (go)
+        writeVideo();
+}
+
+// At once, with the settings of the page for the video.
+void Editor::startVideo() {
+    if (!data || busy || exports->running(Exports::Usual) || noFfmpeg([this] { startVideo(); }))
+        return;
+    player.pause();
+    if (writable(videoPlace->target()))
+        writeVideo();
+}
+
+void Editor::writeVideo() {
+    exports->start({Exports::Usual,
+                    data,
+                    cut(plan, edit.extent, data->music),
+                    {},
+                    tools(false).ffmpeg,
+                    videoPlace->target().file});
+    video.agreed = false; // the next one asks again
+    refresh();
+}
+
+void Editor::makeShorts() {
+    if (!data || busy || exports->running(Exports::Upright))
+        return;
+    player.pause();
+    ShortsDialog dialog(this, data, plan);
+    dialog.place->set(upright.file.isEmpty() ? Target{newFile("-shorts.mp4")} : upright);
+    dialog.place->ask = [this](const QString &start) {
+        return askVideo(say("Shorts動画の保存先", "Save Shorts video"), start);
+    };
+    dialog.place->changed = [&] { upright = dialog.place->target(); };
+    dialog.exportNow = [&] {
+        const auto target = dialog.place->target();
+        if (noFfmpeg([] {}) || !writable(target))
+            return false;
+        upright.agreed = false; // the next one asks again
+        auto shown = plan;
+        shown.edit.fps = dialog.fps();
+        exports->start({Exports::Upright, data, cut(shown, dialog.result().extent, data->music),
+                        dialog.result(), tools(false).ffmpeg, target.file});
+        return true;
+    };
+    dialog.exec();
+    settings.setValue("fps", dialog.fps());
+    playBar->refresh(); // the volume may be another one
+    auto shorts = dialog.result();
+    if (!shorts.named) // the texts still come from the score
+        shorts.title = edit.shorts.title, shorts.subtitle = edit.shorts.subtitle;
+    change([&](Edit &e) {
+        e.fps = dialog.fps();
+        e.shorts = shorts;
+    });
+}
+
+void Editor::makeCaption() {
     if (!data || busy)
         return;
-    pause();
-    if (missingFfmpeg(say("動画の書き出しにはFFmpegが必要です。", "Exporting a video needs FFmpeg."),
-                      [this] { output(); }))
-        return;
-    const auto ffmpeg = tools(false).ffmpeg;
-    const QFileInfo source(data->source);
-    const auto file = askSaveName(
-        say("動画の保存先", "Save video"),
-        video.isEmpty() ? source.absoluteDir().filePath(source.completeBaseName() + ".mp4") : video,
-        say("動画 (*.mp4)", "Video (*.mp4)"), {".mp4"});
+    player.pause();
+    settings.beginGroup("caption");
+    CaptionStyle style;
+    const std::initializer_list<std::pair<const char *, bool CaptionStyle::*>> switches{
+        {"facts", &CaptionStyle::facts},
+        {"details", &CaptionStyle::details},
+        {"chapters", &CaptionStyle::chapters},
+        {"tidy", &CaptionStyle::tidy}};
+    for (const auto &[key, member] : switches)
+        style.*member = settings.value(key, style.*member).toBool();
+    style.footer = settings.value("footer").toString();
+    settings.endGroup();
+    CaptionDialog dialog(this, data, cut(plan, edit.extent, data->music), edit.caption, style);
+    dialog.save = [this](const QString &text) { return saveCaption(text); };
+    dialog.exec();
+    settings.beginGroup("caption");
+    for (const auto &[key, member] : switches)
+        settings.setValue(key, dialog.style().*member);
+    settings.setValue("footer", dialog.style().footer);
+    settings.endGroup();
+    auto caption = dialog.result();
+    if (!caption.named) { // the facts still come from the score
+        const auto &before = edit.caption;
+        caption.title = before.title;
+        caption.subtitle = before.subtitle;
+        caption.composer = before.composer;
+        caption.arranger = before.arranger;
+        caption.lyricist = before.lyricist;
+    }
+    change([&](Edit &e) { e.caption = caption; });
+}
+
+QString Editor::saveCaption(const QString &text) {
+    const auto file = askSaveName(say("概要欄の保存先", "Save description"), newFile(".txt"),
+                                  say("テキスト (*.txt)", "Text (*.txt)"), {".txt"});
     if (file.isEmpty())
-        return;
-    auto made = std::make_shared<QString>();
-    task(
-        [d = data, p = plan, ffmpeg, file, made](Progress &job) {
-            *made = exportVideo(*d, p, ffmpeg, file, job);
-            return Outcome{};
-        },
-        [this, file, made](Data) {
-            video = file;
-            auto text = say("動画を保存しました。\n", "The video was saved.\n") + *made;
-            if (*made != file)
-                text += say(
-                    "\n\n同じ名前の動画がほかのソフトで使われていたため、別の名前で保存しました。",
-                    "\n\nThe existing video is in use by another program, so this one got a new name.");
-            notify(say("動画の書き出しが終わりました", "Your video is ready"),
-                   QFileInfo(*made).fileName());
-            QMessageBox box(QMessageBox::Information, say("書き出し完了", "Export finished"), text,
-                            QMessageBox::NoButton, this);
-            auto folder = box.addButton(say("フォルダーを開く", "Open folder"), QMessageBox::ActionRole);
-            showBox(box, box.addButton(say("閉じる", "Close"), QMessageBox::AcceptRole));
-            if (box.clickedButton() == folder)
-                QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(*made).absolutePath()));
-        });
+        return {};
+    QSaveFile target(file);
+    if (!target.open(QIODevice::WriteOnly) || target.write(text.toUtf8()) < 0 || !target.commit())
+        return say("保存できません。保存先を確認してください。",
+                   "It could not be saved. Check the folder.");
+    return say("保存しました。 ", "Saved. ") + QFileInfo(file).fileName();
 }
 
 void Editor::makeThumbnail() {
     if (!data || busy)
         return;
-    pause();
+    player.pause();
     ThumbnailDialog dialog(this, data, edit.cover, settings.value("figureFolder").toString());
-    dialog.save = [&](const QImage &image) { return saveThumbnail(image, dialog.cover()); };
+    dialog.save = [&](const QImage &image) { return saveThumbnail(image, dialog.result()); };
     dialog.exec();
     settings.setValue("figureFolder", dialog.folder());
-    auto cover = dialog.cover();
+    auto cover = dialog.result();
     if (!cover.named) // the texts still come from the score
         cover.title = edit.cover.title, cover.subtitle = edit.cover.subtitle;
     forgetImages();
@@ -752,10 +967,8 @@ void Editor::makeThumbnail() {
 
 // Returns what to tell in the dialog, or nothing if no file was chosen.
 QString Editor::saveThumbnail(const QImage &image, const Cover &cover) {
-    const QFileInfo source(data->source);
     const auto file = askSaveName(
-        say("サムネイルの保存先", "Save thumbnail"),
-        picture.isEmpty() ? source.absoluteDir().filePath(source.completeBaseName() + ".jpg") : picture,
+        say("サムネイルの保存先", "Save thumbnail"), picture.isEmpty() ? newFile(".jpg") : picture,
         say("JPEG画像 (*.jpg *.jpeg);;PNG画像 (*.png)", "JPEG image (*.jpg *.jpeg);;PNG image (*.png)"),
         {".jpg", ".jpeg", ".png"});
     if (file.isEmpty())
@@ -798,7 +1011,7 @@ void Editor::applyTemplate(Edit next, const Templates::Look &look) {
 }
 
 void Editor::useMidi(const QString &path) {
-    if (!data || busy || path.isEmpty())
+    if (!data || locked() || path.isEmpty())
         return;
     const auto file = QFileInfo(path).absoluteFilePath();
     settings.setValue("midiFolder", QFileInfo(file).absolutePath());
@@ -823,10 +1036,10 @@ void Editor::useMidi(const QString &path) {
 }
 
 void Editor::replaceAudio(const QString &path, bool reuse) {
-    if (!data || busy || path.isEmpty())
+    if (!data || locked() || path.isEmpty())
         return;
     const auto file = QFileInfo(path).absoluteFilePath();
-    pause();
+    player.pause();
     if (missingFfmpeg(say("音声の差し替えにはFFmpegが必要です。", "Replacing the audio needs FFmpeg."),
                       [=, this] { replaceAudio(path, reuse); }))
         return;
@@ -854,11 +1067,11 @@ void Editor::replaceAudio(const QString &path, bool reuse) {
                 e.audioEnd = match->end;
             });
             if (!match->matched)
-                warn(say("音量の変化が楽譜の演奏と合いませんでした。\n別の曲か、テンポや構成の違う演奏の"
+                warn(say("音量の変化が楽譜の音と合いませんでした。\n別の曲か、テンポや構成の違う音源の"
                          "可能性があります。\n最初に音が出る位置だけを合わせたので、再生しながら「開始位"
                          "置」を調整してください。",
-                         "The loudness does not match the score.\nThis may be another piece, or a "
-                         "performance with a different tempo or structure.\nOnly the first sound was "
+                         "The loudness does not match the score.\nThis may be another piece, or "
+                         "audio with a different tempo or structure.\nOnly the first sound was "
                          "aligned. Please play it and adjust Start."));
             else if (qAbs(match->drift) > 150)
                 warn(say("曲の終わりまでに約%"
