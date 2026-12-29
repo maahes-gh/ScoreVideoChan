@@ -18,12 +18,23 @@ Edit restyled(const Edit &edit, Edit look) {
     look.opening.colour = style.colour;
     look.opening.japanese = style.japanese;
     look.opening.latin = style.latin;
+    look.ending = restyled(edit.ending, look.ending);
     look.cover = edit.cover;
     look.fps = edit.fps;
     look.extent = edit.extent;
     look.shorts = edit.shorts;
     look.caption = edit.caption;
     return look;
+}
+
+Ending restyled(const Ending &ending, const Ending &look) {
+    auto result = ending;
+    result.design = look.design;
+    result.motion = look.motion;
+    result.colour = look.colour;
+    result.japanese = look.japanese;
+    result.latin = look.latin;
+    return result;
 }
 
 Cover restyled(const Cover &cover, Cover look) {

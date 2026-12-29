@@ -3,7 +3,7 @@
 
 // The description that goes with a video: facts about the piece and its chapters.
 struct Chapter {
-    static constexpr int title = -2, opening = -1;
+    static constexpr int ending = -3, title = -2, opening = -1;
     static constexpr int shortest = 10; // seconds, YouTube shows no chapters otherwise
     static constexpr int fewest = 3;
     int mark; // index of its rehearsal mark, or one of the above

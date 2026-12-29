@@ -86,7 +86,8 @@ void Player::tick() {
     }
     const auto &edit = plan.edit;
     ran((!edit.keys.empty() && poseAt(plan, pos) != poseAt(plan, before)) || edit.piano.on ||
-        edit.backdrop.moving() || plan.change(before) || plan.change(pos));
+        edit.backdrop.moving() || plan.change(before) || plan.change(pos) ||
+        (pos < plan.intro && edit.opening.moves()) || pos >= plan.musicEnd());
 }
 
 void Player::toggle() {
@@ -138,6 +139,8 @@ void Player::stepMeasure(int direction) {
         const auto next = std::upper_bound(beats.begin(), beats.end(), now);
         if (next != beats.end())
             seek(plan.intro + *next);
+        else if (plan.outro > 0 && plan.inMusic(pos))
+            seek(plan.musicEnd());
     } else {
         const auto next = std::lower_bound(beats.begin(), beats.end(), now);
         seek(next == beats.begin() ? 0 : plan.intro + *std::prev(next));

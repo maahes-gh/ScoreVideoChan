@@ -656,6 +656,14 @@ QList<Group> groups() {
 }
 } // namespace
 
+// The end card that goes with a title, by its index in endings().
+static int endingFor(int title) {
+    static constexpr std::array<int, Ticket + 1> all{
+        0,  1,  2,  4,  5,  21, 15, 16, 14, 12, 8, 6,  7,  3,  30, 33, 20, 9,  10, 32, 19,
+        16, 28, 11, 23, 31, 29, 24, 25, 12, 18, 5, 27, 20, 28, 3,  29, 26, 13, 17, 30};
+    return all[size_t(title)];
+}
+
 QList<Templates::Look> Templates::presets(Kind kind) {
     const QList<int> ownLetters{Typed, Glowing, Retro, Magazine, Vertical, StaffLines};
     QList<Look> result;
@@ -695,10 +703,13 @@ QList<Templates::Look> Templates::presets(Kind kind) {
                 look.edit.opening.design = style.title;
                 look.edit.opening.motion = int(style.moves);
                 look.edit.opening.colour = style.colour;
+                look.edit.ending.design = endingFor(style.title);
+                look.edit.ending.motion = int(style.moves);
+                look.edit.ending.colour = style.colour;
                 // The same letters as on the thumbnail, where the design has none of its own
                 if (style.title != Printed && !ownLetters.contains(int(style.title))) {
-                    look.edit.opening.japanese = mood.cover.japanese;
-                    look.edit.opening.latin = mood.cover.latin;
+                    look.edit.opening.japanese = look.edit.ending.japanese = mood.cover.japanese;
+                    look.edit.opening.latin = look.edit.ending.latin = mood.cover.latin;
                 }
                 if (keys.height) {
                     auto &piano = look.edit.piano;

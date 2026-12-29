@@ -88,6 +88,9 @@ QIcon lineIcon(const QString &name, const QColor &normal, const QColor &disabled
         {"title", "<path d='M5 7.5V4.5h14v3M12 4.5V16M9.5 16h5' fill='none' stroke='C' "
                   "stroke-width='1.9'/>"
                   "<path d='M6 20h12' stroke='C' stroke-width='1.6'/>"},
+        {"ending", "<path d='M3.5 5h17v14h-17z' fill='none' stroke='C' stroke-width='1.8'/>"
+                   "<path d='M7 9h5M7 12h3' stroke='C' stroke-width='1.6'/>"
+                   "<path d='M13 12.5h4.5v3.5H13z' fill='C' stroke='C' stroke-width='1'/>"},
         {"backdrop", "<path d='M3.5 5h17v14h-17z' fill='none' stroke='C' stroke-width='1.8'/>"
                      "<circle cx='8.6' cy='9.6' r='1.7' fill='C' stroke='C' stroke-width='.4'/>"
                      "<path d='m4 17.5 5-4.6 3.4 3 3-2.8 4.8 4.4' fill='none' stroke='C' "
@@ -396,14 +399,17 @@ Tab::Tab(const QString &s, const QString &text) : shape(s) {
     setCheckable(true);
     setAttribute(Qt::WA_Hover);
     setCursor(Qt::PointingHandCursor);
-    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Maximum);
 }
 
-QSize Tab::sizeHint() const {
-    auto bold = font();
-    bold.setBold(true);
-    return {QFontMetrics(bold).horizontalAdvance(text()) + 10, 54};
+QFont Tab::letters(bool bold) const {
+    auto result = font();
+    result.setPixelSize(12);
+    result.setBold(bold);
+    return result;
 }
+
+QSize Tab::sizeHint() const { return {QFontMetrics(letters(true)).horizontalAdvance(text()) + 10, 54}; }
 
 void Tab::paintEvent(QPaintEvent *) {
     QPainter painter(this);
@@ -424,17 +430,15 @@ void Tab::paintEvent(QPaintEvent *) {
     }
     const auto shade = isChecked() || lit ? ink : colours.color(QPalette::Text);
     lineIcon(shape, shade, muted)
-        .paint(&painter, QRect(width() / 2 - 11, 6, 22, 22), Qt::AlignCenter,
+        .paint(&painter, QRect(width() / 2 - 11, height() / 2 - 20, 22, 22), Qt::AlignCenter,
                isEnabled() ? QIcon::Normal : QIcon::Disabled);
-    auto words = font();
-    words.setBold(isChecked());
-    painter.setFont(words);
+    painter.setFont(letters(isChecked()));
     painter.setPen(isEnabled() ? shade : muted);
-    painter.drawText(QRect(0, 29, width(), 18), Qt::AlignCenter, text());
+    painter.drawText(QRect(0, height() / 2 + 3, width(), 17), Qt::AlignCenter, text());
     if (isChecked()) {
         painter.setPen(Qt::NoPen);
         painter.setBrush(isEnabled() ? colours.color(QPalette::Accent) : muted);
-        painter.drawRoundedRect(QRectF(width() / 2. - 12, height() - 5.5, 24, 3), 1.5, 1.5);
+        painter.drawRoundedRect(QRectF(width() - 5.5, height() / 2. - 11, 3, 22), 1.5, 1.5);
     }
     if (hasFocus()) {
         painter.setPen(QPen(ink, 1));
@@ -559,7 +563,9 @@ void Timeline::point() {
                 "measures.");
     } else if (plan && inRow(pointer.y())) {
         const int i = plan->index(timeAt(pointer.x()));
-        tip = i < 0 ? say("タイトル", "Title") : describe(plan->scenes[i]);
+        tip = i == Change::Title     ? say("タイトル", "Title")
+              : i == Change::Closing ? say("エンドカード", "End card")
+                                     : describe(plan->scenes[i]);
         if (i >= 0 && edited(i))
             tip += say("\n分け方、時刻、大きさのどれかを手で変えています。",
                        "\nIts division, time or size was changed by hand.");
@@ -722,8 +728,11 @@ void Timeline::paintEvent(QPaintEvent *) {
                    label);
     };
     const bool dark = palette().color(QPalette::Window).lightness() < 128;
-    if (plan->intro) // another colour, because there is no music yet
-        block(-1, 0, plan->intro, dark ? "#3b4470" : "#c5cfee", say("タイトル", "Title"));
+    const QColor silent(dark ? "#3b4470" : "#c5cfee"); // where there is no music
+    if (plan->intro)
+        block(Change::Title, 0, plan->intro, silent, say("タイトル", "Title"));
+    if (plan->outro)
+        block(Change::Closing, plan->musicEnd(), plan->duration, silent, say("エンドカード", "End card"));
     // Every screen shows the number of its first measure.
     for (int i = 0; i < plan->scenes.size(); ++i) {
         const int measure = plan->scenes[i].measure;

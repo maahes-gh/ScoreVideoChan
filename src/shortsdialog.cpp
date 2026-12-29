@@ -7,8 +7,8 @@ static constexpr int longest = 180000; // what YouTube takes as a Short
 
 ShortsDialog::ShortsDialog(QWidget *parent, Data d, const Plan &plan)
     : PartDialog(parent, plan.edit.shorts, Shorts::size, &Shorts::video, videoZoom, "shorts"), data(d),
-      whole(plan), shown(plan), painter(std::make_shared<Upright>(*d)), part(new ExtentBox(d, plan)),
-      rate(rateBox(plan.edit.fps)) {
+      whole(upToMusic(plan)), shown(whole), painter(std::make_shared<Upright>(*d)),
+      part(new ExtentBox(d, whole)), rate(rateBox(plan.edit.fps)) {
     setWindowTitle(say("Shorts動画", "Shorts video"));
     pool.setMaxThreadCount(1);
     canvas->setToolTip(PartCanvas::tip(say("動画", "video")));

@@ -1,5 +1,5 @@
 #include "lettering.h"
-#include "opening.h"
+#include "ending.h"
 #include "passage.h"
 #include <QImageReader>
 
@@ -245,7 +245,7 @@ QImage Renderer::part(Layer wanted, QSize size, const Plan &p, int idx, int ms) 
 }
 
 // On its own layer, which keeps all of its colours. A plain video has no layers.
-Sheet Renderer::designed(QSize size, const Plan &p, int ms) {
+Sheet Renderer::designed(QSize size, const Plan &p, int idx, int ms) {
     if (!card)
         card = std::make_unique<TitleCard>();
     static const auto paper = groundOf(Backdrop{}, {16, 9});
@@ -255,14 +255,19 @@ Sheet Renderer::designed(QSize size, const Plan &p, int ms) {
         result.pictures = part(Pictures, size, p, Change::Blank, ms);
     QPainter painter(p.edit.plain() ? &result.notes : &result.pictures);
     painter.scale(size.width() / 1920., size.width() / 1920.);
-    card->paint(painter, wordsOf(data, p.edit.opening),
-                {ms / 1000., p.intro / 1000., p.stage, p.edit.titleZoom}, behind.tone, behind.accent);
+    if (idx == Change::Title)
+        card->paint(painter, wordsOf(data, p.edit.opening),
+                    {ms / 1000., p.intro / 1000., p.stage, p.edit.titleZoom}, behind.tone, behind.accent);
+    else
+        card->paint(painter, p.edit.ending, p.edit.opening,
+                    {p.closingTime(ms) / 1000., (p.outro - p.closingLead()) / 1000., p.stage},
+                    behind.tone, behind.accent);
     return result;
 }
 
 Sheet Renderer::scene(QSize size, const Plan &p, int idx, int ms) {
-    if (idx == Change::Title && !p.edit.opening.printed())
-        return designed(size, p, ms);
+    if (idx == Change::Closing || (idx == Change::Title && !p.edit.opening.printed()))
+        return designed(size, p, idx, ms);
     bool pictures = idx == Change::Title && !data.pages[0].pictures.isEmpty();
     for (int k = 0; idx >= 0 && k < p.scenes[idx].count; ++k)
         pictures |=
@@ -272,12 +277,17 @@ Sheet Renderer::scene(QSize size, const Plan &p, int idx, int ms) {
     return {part(Notes, size, p, idx, ms), part(Pictures, size, p, idx, ms)};
 }
 
+// Until a title or an end card has settled, every moment of it looks different.
+static int momentOf(const Plan &plan, int index, int ms) {
+    return index == Change::Title ? qMin(ms, TitleCard::settled(plan.edit.opening, plan.intro))
+           : index == Change::Closing
+               ? qMin(plan.closingTime(ms), TitleCard::settled(plan.edit.ending, plan.outro))
+               : 0;
+}
+
 // Draws a screen unless that is what the last drawing shows.
 const Sheet &Renderer::keep(Screen &screen, QSize size, const Plan &plan, int index, int ms) {
-    // Until a title has settled, every moment of it looks different.
-    const int moment =
-        index == Change::Title ? qMin(ms, TitleCard::settled(plan.edit.opening, plan.intro)) : 0;
-    const std::array what{size.width(), index, moment};
+    const std::array what{size.width(), index, momentOf(plan, index, ms)};
     const auto pose = index < 0 ? Pose{} : poseAt(plan, ms);
     const auto shows = [&](const Screen &s) {
         return s.what == what && s.pose == pose && s.edit == plan.edit;
@@ -329,9 +339,8 @@ void Renderer::blend(Sheet &next, Sheet previous, const Plan &plan, const Change
 bool Renderer::drawSheet(QSize size, const Plan &plan, int ms) {
     const auto change = plan.change(ms);
     const int index = plan.index(ms);
-    // Until a title has settled, every moment of it looks different.
-    const int still = index < 0 ? qMin(ms, TitleCard::settled(plan.edit.opening, plan.intro)) : 0;
-    const std::array moment{size.width(), index, change ? ms : -1 - still, plan.from, plan.to};
+    const std::array moment{size.width(), index, change ? ms : -1 - momentOf(plan, index, ms), plan.from,
+                            plan.to};
     const auto pose = poseAt(plan, ms);
     if (moment == sheetMoment && pose == sheetPose && plan.edit == sheetEdit)
         return false;

@@ -153,8 +153,8 @@ void CaptionDialog::addChapters(QVBoxLayout *layout) {
         name->setMinimumHeight(32);
         name->setAccessibleName(say("%1のチャプター名", "Name of the chapter at %1").arg(used->text()));
         name->setCurrentIndex(-1);
-        name->setEditText(caption.names.value(chapter.mark));
-        name->lineEdit()->setPlaceholderText(chapter.name); // as in the score
+        name->setEditText(caption.names.value(chapter.mark, chapter.name));
+        name->lineEdit()->setPlaceholderText(chapter.name); // as in the score, once it is cleared
         grid->addWidget(used, i, 0);
         grid->addWidget(name, i, 1);
         rows.append({chapter.mark, used, name});
@@ -166,8 +166,8 @@ void CaptionDialog::addChapters(QVBoxLayout *layout) {
             refresh();
         });
         connect(name, &QComboBox::editTextChanged, this,
-                [this, mark = chapter.mark](const QString &words) {
-                    if (words.trimmed().isEmpty())
+                [this, mark = chapter.mark, usual = chapter.name](const QString &words) {
+                    if (words.trimmed().isEmpty() || words == usual)
                         caption.names.remove(mark);
                     else
                         caption.names[mark] = words;

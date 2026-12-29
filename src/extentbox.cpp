@@ -36,7 +36,9 @@ class ExtentBox::Strip : public QWidget {
     Strip(const Plan &p, const Music &m) : whole(p), music(m) {
         for (const auto &bar : music.bars)
             stops.append(p.intro + bar.ms);
-        stops.append(p.duration);
+        stops.append(p.musicEnd());
+        if (p.outro > 0)
+            stops.append(p.duration);
         if (stops.first() > 0)
             stops.prepend(0);
         setFixedHeight(46);
@@ -199,7 +201,7 @@ ExtentBox::ExtentBox(Data d, const Plan &plan)
     const auto &marks = music.marks;
     for (int i = 0; i < marks.size(); ++i)
         sections.append({plan.intro + marks[i].ms,
-                         i + 1 < marks.size() ? plan.intro + marks[i + 1].ms : plan.duration});
+                         i + 1 < marks.size() ? plan.intro + marks[i + 1].ms : plan.musicEnd()});
     section->addItem(say("リハーサルマークから選ぶ", "Choose a rehearsal mark"));
     for (const auto &mark : marks)
         section->addItem(say("%1の区間", "Section %1").arg(mark.text));

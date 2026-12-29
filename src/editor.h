@@ -10,6 +10,9 @@
 #include <QFontDatabase>
 #include <QSystemTrayIcon>
 
+struct Design;
+QStringList colourNames(); // of the glows, for a list
+
 struct Outcome {
     Data data;
     QString error;
@@ -55,6 +58,7 @@ class Editor : public QWidget {
     void buildTransition();
     void buildTitle();
     void buildWords();
+    void buildEnding();
     void buildAudio();
     void buildVideo();
     void connectTimeline();
@@ -64,9 +68,10 @@ class Editor : public QWidget {
     void setShape(QPushButton *, const QString &shape);
     QHBoxLayout *addRow();
     void addPage(const QString &shape, const QString &title);      // with a tab, what follows goes there
+    void addGap();                                                 // between two groups of tabs
     void addForm();                                                // for a page without sections
     Section *addSection(const QString &title, const QString &key); // what follows goes there
-    void showPage(int);
+    void showPage(const QString &shape);
     void addSetting(const QString &label, QWidget *input, const Usual &);
     // The value of the template on a right click. "copy" takes it from the second one.
     using Offer = std::function<std::optional<Back>()>;
@@ -75,11 +80,13 @@ class Editor : public QWidget {
                      const Offer & = {});
     template <class T> using Place = std::function<T &(Edit &)>; // where a setting is kept
     SpinBox *addField(const QString &, Range, int step, const QString &unit, const Place<int> &);
-    // The first item is the usual one.
     QComboBox *addChoice(const QString &, const QStringList &, const Place<int> &);
     void addSwitch(QCheckBox *, const Place<bool> &);
-    void addWords(const QString &, QLineEdit *, QString Opening::*);
-    FontBox *addFont(const QString &, QFontDatabase::WritingSystem, QString Opening::*);
+    void addWords(const QString &, QLineEdit *, const std::function<QString()> &written,
+                  const QString &back, const std::function<void(const QString &, const void *where)> &);
+    void showWords(const QList<QPair<QLineEdit *, QString>> &);
+    FontBox *addFont(const QString &, QFontDatabase::WritingSystem, const Place<QString> &);
+    void addDesigns(QPushButton *, const QList<Design> &, const Place<int> &);
     void applyTheme();
 
     // Settings, files and background work
@@ -151,8 +158,20 @@ class Editor : public QWidget {
     void chooseTransition(const QString &key);
     void chooseBackdrop(const QString &key);
     void changeOpening(const std::function<void(Opening &)> &, const void *typed = nullptr);
+    void changeEnding(const std::function<void(Ending &)> &, const void *typed = nullptr);
+    void keepEnding();
+    Ending keptEnding() const;
+    void applyTyped(const Edit &, const void *where);
     void chooseIcon(const QString &file);
     void openDesigns();
+    void openEndings();
+    // What a picture in a list of designs plays. All but "from" count from there, in ms.
+    struct Clip {
+        int from, still, last;
+        bool moves;
+    };
+    void showDesigns(TileList *&, const QPushButton *, const QList<Design> &, Edit look,
+                     const Place<int> &, const std::function<Clip(const Plan &)> &);
     void forgetImages();
     Edit unedited() const; // as if the score had just been opened, but with the thumbnail
     bool usual() const;    // it is like that now
@@ -165,6 +184,7 @@ class Editor : public QWidget {
     void refresh();
     void refreshSound();
     void refreshTitle();
+    void refreshEnding();
     void refreshTransition();
     void refreshBackdrop();
     void refreshPiano();
@@ -200,9 +220,10 @@ class Editor : public QWidget {
     Timeline *timeline = new Timeline;
     Exports *exports = new Exports(this);
     QWidget *head = new QWidget; // stays in sight above the pages
+    QWidget *rail = new QWidget; // beside the pages, has their tabs
     QScrollArea *scroll = new QScrollArea;
     QWidget *panel = new QWidget; // inside scroll, has the pages
-    QHBoxLayout *tabs = nullptr;
+    QVBoxLayout *tabs = nullptr;
     QList<QPair<Tab *, QWidget *>> pages; // with their tabs
     QVBoxLayout *column = nullptr;        // where sections go
     QFormLayout *form = nullptr;          // of the section that is being built
@@ -237,14 +258,24 @@ class Editor : public QWidget {
     QLabel *videoNote = new QLabel;
     SaveBox *videoPlace = new SaveBox;
     QPushButton *exportNow;
-    int videoPage = 0;
-    std::tuple<const Assets *, int, int> rangeOf{}; // the piece, its title and its length
-    bool pulling = false;                           // an end of the range, which is a single step to undo
+    std::tuple<const Assets *, int, int, int> rangeOf{}; // the piece, its title, end card and length
+    bool pulling = false; // an end of the range, which is a single step to undo
     QLabel *titleNote = new QLabel;
     QComboBox *titleMotion, *titleColour, *iconShape;
     QLineEdit *titleText = new QLineEdit, *subtitleText = new QLineEdit, *creditText = new QLineEdit,
               *makerText = new QLineEdit;
     FontBox *titleJapanese, *titleLatin;
+    // The end card
+    QPushButton *endingButton = new MenuButton;
+    TileList *endingList = nullptr;
+    QLabel *endingNote = new QLabel;
+    QLineEdit *thanksText = new QLineEdit, *requestText = new QLineEdit, *headingText = new QLineEdit;
+    QComboBox *endingMotion, *endingColour, *endingVideos;
+    QCheckBox *endingSign =
+        new CheckBox(recommended(say("登録ボタンの場所を空ける", "Subscribe button")));
+    FontBox *endingJapanese, *endingLatin;
+    SpinBox *outro;
+    QWidgetList endingParts;      // mean nothing without a card
     const void *typing = nullptr; // where text was typed last
     QElapsedTimer typed;
     QCheckBox *pianoBox = new CheckBox(say("鍵盤を表示する", "Show a keyboard"));

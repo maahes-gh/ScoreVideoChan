@@ -2,27 +2,298 @@
 #include "designs.h"
 #include "lettering.h"
 
-namespace {
-constexpr Face plex{"IBM Plex Sans JP", "IBM Plex Sans JP"},
-    heavy{"Zen Kaku Gothic New", "Zen Kaku Gothic New", QFont::Black},
-    rounded{"LINE Seed JP", "LINE Seed JP", QFont::Bold}, serif{"Zen Old Mincho", "Tenor Sans"},
-    carved{"Zen Old Mincho", "Marcellus"}, printed{"Zen Antique", "Playfair Display"},
-    brushed{"Shippori Mincho B1", "Shippori Mincho B1", QFont::Bold},
-    broad{"IBM Plex Sans JP", "Krona One"}, deco{"Kaisei Decol", "Limelight", QFont::Bold};
-
-Face spaced(Face face, double spacing) {
-    face.spacing = spacing;
-    return face;
-}
-
-QColor mixOf(const QColor &a, const QColor &b, double part) {
-    const auto mix = [part](double x, double y) { return float(x + (y - x) * part); };
-    return QColor::fromRgbF(mix(a.redF(), b.redF()), mix(a.greenF(), b.greenF()),
-                            mix(a.blueF(), b.blueF()));
-}
-
+using namespace Faces;
 using Column = Board::Column;
-} // namespace
+
+namespace Ornaments {
+void edges(Board &b) {
+    const QRectF box = QRectF(0, 0, W, b.H).adjusted(72, 72, -72, -72);
+    QPainterPath half, other; // from the middle of the upper edge to that of the lower one
+    for (auto [path, x] : {std::pair{&half, box.left()}, {&other, box.right()}}) {
+        path->moveTo(W / 2, box.top());
+        path->lineTo(x, box.top());
+        path->lineTo(x, box.bottom());
+        path->lineTo(W / 2, box.bottom());
+        b.trace(*path, b.colours.accent, 3, b.in(0, 1.5));
+    }
+}
+
+void doubleEdges(Board &b) {
+    const QRectF outer = QRectF(0, 0, W, b.H).adjusted(64, 58, -64, -58);
+    const double part = b.in(0, 1.4);
+    for (const auto &[inset, wide] : {std::pair{0., 3.}, {14., 1.4}}) {
+        QPainterPath path;
+        path.addRect(outer.adjusted(inset, inset, -inset, -inset));
+        b.trace(path, faint(b.colours.ink, .5), wide, part);
+    }
+}
+
+void suns(Board &b) {
+    b.p.save();
+    b.p.setClipRect(QRectF(0, 0, W, b.H), Qt::IntersectClip);
+    b.p.setPen(Qt::NoPen);
+    const double part = b.in(0, 1.3), high = b.H * .36;
+    const std::array<std::pair<double, QColor>, 4> rings{{{1., b.colours.field},
+                                                          {.76, faint(b.colours.accent, .38)},
+                                                          {.52, faint(b.colours.second, .38)},
+                                                          {.28, b.colours.field}}};
+    for (int i = 0; i < int(rings.size()); ++i) {
+        const double r = high * 1.5 * rings[size_t(i)].first * b.in(.08 * i, 1.2);
+        b.p.setBrush(rings[size_t(i)].second);
+        b.p.setOpacity(part);
+        b.p.drawEllipse(QPointF(W / 2, b.H + high * .25), r, r);
+    }
+    b.p.restore();
+}
+
+void moonlight(Board &b) {
+    const double part = b.near(0, 2.1), r = b.H * .3;
+    const QPointF at(W * .74, b.H * (.62 - .2 * part));
+    b.p.save();
+    b.p.setClipRect(QRectF(0, 0, W, b.H), Qt::IntersectClip);
+    QRadialGradient around(at, r * 1.9);
+    around.setColorAt(.5, faint(b.colours.accent, .2 * part));
+    around.setColorAt(1, faint(b.colours.accent, 0));
+    b.disc(at, r * 1.9, around);
+    QLinearGradient face(at - QPointF(r, r), at + QPointF(r, r));
+    face.setColorAt(0, faint(b.colours.accent, (b.colours.dark ? .62 : .42) * part));
+    face.setColorAt(1, faint(b.colours.second, (b.colours.dark ? .3 : .16) * part));
+    b.disc(at, r, face);
+    b.p.restore();
+}
+
+void octaves(Board &b, double y, int count) {
+    const double wide = 58 * b.scale, high = 176 * b.scale, top = y - high / 2;
+    const auto key = [&](double x, double width, double height, double delay, const QColor &colour) {
+        const double part = b.near(delay, .8);
+        b.p.setOpacity(even((b.time - delay) / .3));
+        b.p.setBrush(colour);
+        b.p.drawRoundedRect(QRectF(x, top + 46 * (1 - part), width, height), 5, 5);
+    };
+    b.p.save();
+    b.p.setPen(Qt::NoPen);
+    const double left = W / 2 - count * wide / 2, later = qMin(.035, 1. / count); // than the one before
+    const auto white = b.colours.dark ? faint(b.colours.ink, .82) : faint(b.colours.ink, .13);
+    for (int i = 0; i < count; ++i)
+        key(left + i * wide + 2, wide - 4, high, .2 + i * later, i == 9 ? b.colours.accent : white);
+    const auto black =
+        b.colours.dark ? mixOf(b.colours.paper, b.colours.ink, .1) : faint(b.colours.ink, .78);
+    for (int i = 0; i + 1 < count; ++i)
+        if (const int tone = i % 7; tone != 2 && tone != 6)
+            key(left + (i + 1) * wide - wide * .3, wide * .6, high * .6, .32 + i * later, black);
+    b.p.restore();
+}
+
+void lines(Board &b, double y) {
+    const double gap = 19 * b.scale;
+    for (int i = 0; i < 5; ++i)
+        b.line({0, y + (i - 2) * gap}, {W, y + (i - 2) * gap}, faint(b.colours.ink, .45), 1.8,
+               b.in(i * .07, 1.25));
+    // A few notes on it, the last one in the colour of the light
+    static constexpr std::array places{-1, 0, 2, 1, 3, 2};
+    for (int i = 0; i < int(places.size()); ++i) {
+        const double part = Pace::spring((b.time - .5 - i * .1) / .5);
+        if (b.time < .5 + i * .1)
+            continue;
+        const QPointF at(W / 2 + (i - 2.5) * 118 * b.scale, y - places[size_t(i)] * gap / 2);
+        const auto colour = i + 1 == int(places.size()) ? b.colours.accent : b.colours.ink;
+        b.p.save();
+        b.p.translate(at);
+        b.p.scale(qMax(.01, part), qMax(.01, part));
+        const bool up = places[size_t(i)] < 1;
+        b.p.fillRect(
+            QRectF(up ? gap * .52 : -gap * .62, up ? -gap * 3.3 : gap * .1, gap * .11, gap * 3.2),
+            colour);
+        b.p.rotate(-22);
+        b.p.setPen(Qt::NoPen);
+        b.p.setBrush(colour);
+        b.p.drawEllipse(QPointF(), gap * .66, gap * .48);
+        b.p.restore();
+    }
+}
+
+void rings(Board &b, QPointF centre) {
+    b.p.save();
+    b.p.setClipRect(QRectF(0, 0, W, b.H), Qt::IntersectClip);
+    b.p.setBrush(Qt::NoBrush);
+    for (int i = 0; i < 6; ++i) {
+        const double part = b.near(i * .11, 1.6);
+        const double r = b.H * (.2 + .15 * i) * part + 7 * b.swing(7, -i * .12);
+        b.p.setPen(QPen(faint(b.colours.accent, part * (.62 - i * .095)), 3.2 - i * .3));
+        b.p.drawEllipse(centre, r * 1.12, r);
+    }
+    b.p.restore();
+}
+
+void meter(Board &b, double y) {
+    const int count = 57;
+    const double step = 15 * b.scale;
+    b.p.setPen(Qt::NoPen);
+    b.p.setBrush(b.colours.accent);
+    for (int i = 0; i < count; ++i) {
+        const double from = i - (count - 1) / 2., near = std::exp(-from * from / 260);
+        const double sway = .55 + .45 * std::sin(i * 1.9) * std::cos(i * .7 + 1);
+        const double alive = 1 + .35 * b.swing(1.1 + i % 5 * .17, i * .37);
+        const double high =
+            (6 + 92 * near * sway * alive * Pace::spring((b.time - .25 - qAbs(from) * .012) / .8)) *
+            b.scale * b.in(.2);
+        b.p.drawRoundedRect(QRectF(W / 2 + from * step - 3, y - high / 2, 6 * b.scale, qMax(0., high)), 3,
+                            3);
+    }
+}
+
+void ribbons(Board &b) {
+    static constexpr std::array<std::pair<double, double>, 5> all{
+        {{.36, .1}, {.27, .3}, {.41, 0}, {.23, .4}, {.32, .2}}}; // length and delay
+    const double high = b.H / double(all.size());
+    for (size_t i = 0; i < all.size(); ++i) {
+        const double part = b.in(all[i].second, 1), x = W * (1 - all[i].first * part);
+        b.p.fillRect(QRectF(x, double(i) * high, W - x, high + 1),
+                     faint(b.colours.field, (i % 2) ? .62 : .9));
+        b.p.fillRect(QRectF(x, double(i) * high, 6 * part, high + 1), b.colours.accent);
+    }
+}
+
+void leaning(Board &b) {
+    const double part = b.in(0, 1.2);
+    b.p.save();
+    b.p.setClipRect(QRectF(0, 0, W, b.H), Qt::IntersectClip);
+    b.p.setPen(Qt::NoPen);
+    const auto band = [&](double x, double wide, const QColor &colour, double shown) {
+        const double lean = b.H * .55;
+        QPolygonF shape({{x + lean, 0}, {x + lean + wide, 0}, {x + wide, b.H}, {x, b.H}});
+        shape.translate((1 - shown) * 900, 0);
+        b.p.setBrush(colour);
+        b.p.drawPolygon(shape);
+    };
+    band(1130, 900, faint(b.colours.field, .75), part);
+    band(1070, 14, b.colours.accent, b.in(.15, 1.2));
+    band(1030, 5, faint(b.colours.accent, .6), b.in(.3, 1.2));
+    b.p.restore();
+}
+
+void confetti(Board &b) {
+    const auto &c = b.colours;
+    b.p.save();
+    const auto put = [&](double x, double y, double delay, double turn, auto draw) {
+        const double part = Pace::spring((b.time - delay) / .7);
+        if (b.time <= delay)
+            return;
+        b.p.save();
+        b.p.translate(W * x, b.H * y + 9 * b.swing(5.5, x + y));
+        b.p.rotate(turn + 5 * b.swing(8, x));
+        b.p.scale(qMax(.01, part), qMax(.01, part));
+        draw();
+        b.p.restore();
+    };
+    const auto solid = [&](const QColor &colour) {
+        b.p.setPen(Qt::NoPen);
+        b.p.setBrush(colour);
+    };
+    const auto hollow = [&](const QColor &colour, double wide) {
+        b.p.setPen(QPen(colour, wide, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        b.p.setBrush(Qt::NoBrush);
+    };
+    put(.13, .2, 0, 0, [&] {
+        solid(faint(c.accent, .55));
+        b.p.drawEllipse(QPointF(), 74, 74);
+    });
+    put(.215, .13, .1, 0, [&] {
+        hollow(c.second, 9);
+        b.p.drawEllipse(QPointF(), 34, 34);
+    });
+    put(.88, .22, .15, 18, [&] {
+        solid(faint(c.second, .5));
+        b.p.drawRoundedRect(QRectF(-58, -58, 116, 116), 14, 14);
+    });
+    put(.1, .8, .2, -12, [&] {
+        hollow(c.accent, 9);
+        QPolygonF wave;
+        for (int i = 0; i <= 60; ++i)
+            wave.append(QPointF(i * 3 - 90, 16 * std::sin(i / 60. * 6 * std::numbers::pi)));
+        b.p.drawPolyline(wave);
+    });
+    put(.9, .78, .25, 0, [&] {
+        solid(faint(c.accent, .5));
+        b.p.drawPie(QRectF(-86, -86, 172, 172), 0, 180 * 16);
+    });
+    put(.8, .86, .35, 0, [&] {
+        solid(faint(c.second, .8));
+        for (int i = 0; i < 9; ++i)
+            b.p.drawEllipse(QPointF(i % 3 * 26 - 26, i / 3 * 26 - 26), 5, 5);
+    });
+    put(.76, .13, .3, 30, [&] {
+        hollow(c.accent, 8);
+        b.p.drawPolygon(QPolygonF({{0, -30}, {28, 20}, {-28, 20}}));
+    });
+    b.p.restore();
+}
+
+void shine(Board &b, const Board::Placed &all) {
+    for (const auto &[words, at, brush, delay, title] : all.words) {
+        if (!title)
+            continue;
+        b.halo(*words, at, b.colours.dark ? b.colours.accent : b.colours.field,
+               b.in(.5, 1.2) * (.8 + .2 * b.swing(3.4)));
+    }
+}
+
+void passing(Board &b) {
+    if (b.move != Still) {
+        const double tail = b.in(.55, .95);
+        for (const auto &[head, colour] :
+             {std::pair{b.in(0, .85), b.colours.field}, {b.in(.16, .85), faint(b.colours.accent, .55)}})
+            b.p.fillRect(QRectF(W * tail, 0, W * qMax(0., head - tail), b.H), colour);
+    }
+    const double stay = b.in(.75, .8);
+    b.p.fillRect(QRectF(W - 40 * stay, 0, 40 * stay, b.H), b.colours.field);
+    b.p.fillRect(QRectF(W - 40 * stay - 6, 0, 6, b.H * stay), b.colours.accent);
+}
+
+void highlight(Board &b, const Board::Placed &all) {
+    if (!all.words.isEmpty() && all.words.first().title) {
+        const auto &[words, at, brush, delay, title] = all.words.first();
+        for (int i = 0; i < words->lines.size(); ++i) {
+            const auto line = words->lines[i].translated(at);
+            const QRectF stroke(line.left() - 22, line.bottom() - words->size * .36, line.width() + 44,
+                                words->size * .44);
+            b.p.fillRect(
+                QRectF(stroke.x(), stroke.y(), stroke.width() * b.in(.45 + i * .15, .9), stroke.height()),
+                faint(b.colours.accent, b.colours.dark ? .45 : .42));
+        }
+    }
+}
+
+void twoColours(Board &b, Board::Placed &all) {
+    if (!all.words.isEmpty() && all.words.first().title) {
+        auto &words = all.words.first();
+        QLinearGradient shades(0, 0, words.shape->area.width(), words.shape->area.height());
+        const double drift = .06 * b.swing(9);
+        shades.setColorAt(0, b.colours.accent);
+        shades.setColorAt(qBound(0., .55 + drift, 1.), b.colours.second);
+        shades.setColorAt(1, b.colours.accent);
+        words.brush = shades;
+    }
+}
+
+void ghost(Board &b, const QString &text) {
+    if (!text.isEmpty()) {
+        // An outline of the same words, far too large for the picture
+        const auto &ghost = b.shape(text, heavy, qMin(520., b.H * .52), 1e5, 1, 0);
+        const double x = 40 - 26 * b.seconds * (b.move == Still ? 0 : 1);
+        b.p.save();
+        b.p.setOpacity(b.near(0, 1.4) * (b.colours.dark ? .3 : .34));
+        b.p.translate(x, b.H * .1);
+        b.p.setBrush(Qt::NoBrush);
+        b.p.setPen(QPen(b.colours.accent, 2.4));
+        for (const auto &letter : ghost.letters)
+            if (letter.box.left() + x < W)
+                b.p.drawPath(letter.outline());
+        b.p.restore();
+    }
+}
+} // namespace Ornaments
+using namespace Ornaments;
 
 namespace Designs {
 void centre(Board &b) {
@@ -78,15 +349,7 @@ void cinema(Board &b) {
 }
 
 void frame(Board &b) {
-    const QRectF box = QRectF(0, 0, W, b.H).adjusted(72, 72, -72, -72);
-    QPainterPath half, other; // from the middle of the upper edge to that of the lower one
-    for (auto [path, x] : {std::pair{&half, box.left()}, {&other, box.right()}}) {
-        path->moveTo(W / 2, box.top());
-        path->lineTo(x, box.top());
-        path->lineTo(x, box.bottom());
-        path->lineTo(W / 2, box.bottom());
-        b.trace(*path, b.colours.accent, 3, b.in(0, 1.5));
-    }
+    edges(b);
     b.write(b.place(
         {.width = W - 480, .face = serif, .small = serif, .size = 98, .room = b.H - 260, .delay = .5}));
 }
@@ -141,20 +404,7 @@ void blocks(Board &b) {
 }
 
 void large(Board &b) {
-    if (!b.opening.title.isEmpty()) {
-        // An outline of the same words, far too large for the picture
-        const auto &ghost = b.shape(b.opening.title, heavy, qMin(520., b.H * .52), 1e5, 1, 0);
-        const double x = 40 - 26 * b.seconds * (b.move == Still ? 0 : 1);
-        b.p.save();
-        b.p.setOpacity(b.near(0, 1.4) * (b.colours.dark ? .3 : .34));
-        b.p.translate(x, b.H * .1);
-        b.p.setBrush(Qt::NoBrush);
-        b.p.setPen(QPen(b.colours.accent, 2.4));
-        for (const auto &letter : ghost.letters)
-            if (letter.box.left() + x < W)
-                b.p.drawPath(letter.outline());
-        b.p.restore();
-    }
+    ghost(b, b.opening.title);
     b.write(b.place({.x = side,
                      .align = 0,
                      .y = .88,
@@ -168,31 +418,13 @@ void large(Board &b) {
 
 void marker(Board &b) {
     const auto all = b.place({.face = rounded, .small = rounded, .size = 100});
-    if (!all.words.isEmpty() && all.words.first().title) {
-        const auto &[words, at, brush, delay, title] = all.words.first();
-        for (int i = 0; i < words->lines.size(); ++i) {
-            const auto line = words->lines[i].translated(at);
-            const QRectF stroke(line.left() - 22, line.bottom() - words->size * .36, line.width() + 44,
-                                words->size * .44);
-            b.p.fillRect(
-                QRectF(stroke.x(), stroke.y(), stroke.width() * b.in(.45 + i * .15, .9), stroke.height()),
-                faint(b.colours.accent, b.colours.dark ? .45 : .42));
-        }
-    }
+    highlight(b, all);
     b.write(all);
 }
 
 void gradient(Board &b) {
     auto all = b.place({.face = heavy, .small = clear, .size = 128});
-    if (!all.words.isEmpty() && all.words.first().title) {
-        auto &words = all.words.first();
-        QLinearGradient shades(0, 0, words.shape->area.width(), words.shape->area.height());
-        const double drift = .06 * b.swing(9);
-        shades.setColorAt(0, b.colours.accent);
-        shades.setColorAt(qBound(0., .55 + drift, 1.), b.colours.second);
-        shades.setColorAt(1, b.colours.accent);
-        words.brush = shades;
-    }
+    twoColours(b, all);
     b.write(all);
 }
 
@@ -299,21 +531,7 @@ void circle(Board &b) {
 }
 
 void slant(Board &b) {
-    const double part = b.in(0, 1.2);
-    b.p.save();
-    b.p.setClipRect(QRectF(0, 0, W, b.H), Qt::IntersectClip);
-    b.p.setPen(Qt::NoPen);
-    const auto band = [&](double x, double wide, const QColor &colour, double shown) {
-        const double lean = b.H * .55;
-        QPolygonF shape({{x + lean, 0}, {x + lean + wide, 0}, {x + wide, b.H}, {x, b.H}});
-        shape.translate((1 - shown) * 900, 0);
-        b.p.setBrush(colour);
-        b.p.drawPolygon(shape);
-    };
-    band(1130, 900, faint(b.colours.field, .75), part);
-    band(1070, 14, b.colours.accent, b.in(.15, 1.2));
-    band(1030, 5, faint(b.colours.accent, .6), b.in(.3, 1.2));
-    b.p.restore();
+    leaning(b);
     const auto all = b.place({.x = side,
                               .align = 0,
                               .y = .2,
@@ -330,109 +548,19 @@ void slant(Board &b) {
 }
 
 void shapes(Board &b) {
-    const auto &c = b.colours;
-    b.p.save();
-    const auto put = [&](double x, double y, double delay, double turn, auto draw) {
-        const double part = Pace::spring((b.time - delay) / .7);
-        if (b.time <= delay)
-            return;
-        b.p.save();
-        b.p.translate(W * x, b.H * y + 9 * b.swing(5.5, x + y));
-        b.p.rotate(turn + 5 * b.swing(8, x));
-        b.p.scale(qMax(.01, part), qMax(.01, part));
-        draw();
-        b.p.restore();
-    };
-    const auto solid = [&](const QColor &colour) {
-        b.p.setPen(Qt::NoPen);
-        b.p.setBrush(colour);
-    };
-    const auto hollow = [&](const QColor &colour, double wide) {
-        b.p.setPen(QPen(colour, wide, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        b.p.setBrush(Qt::NoBrush);
-    };
-    put(.13, .2, 0, 0, [&] {
-        solid(faint(c.accent, .55));
-        b.p.drawEllipse(QPointF(), 74, 74);
-    });
-    put(.215, .13, .1, 0, [&] {
-        hollow(c.second, 9);
-        b.p.drawEllipse(QPointF(), 34, 34);
-    });
-    put(.88, .22, .15, 18, [&] {
-        solid(faint(c.second, .5));
-        b.p.drawRoundedRect(QRectF(-58, -58, 116, 116), 14, 14);
-    });
-    put(.1, .8, .2, -12, [&] {
-        hollow(c.accent, 9);
-        QPolygonF wave;
-        for (int i = 0; i <= 60; ++i)
-            wave.append(QPointF(i * 3 - 90, 16 * std::sin(i / 60. * 6 * std::numbers::pi)));
-        b.p.drawPolyline(wave);
-    });
-    put(.9, .78, .25, 0, [&] {
-        solid(faint(c.accent, .5));
-        b.p.drawPie(QRectF(-86, -86, 172, 172), 0, 180 * 16);
-    });
-    put(.8, .86, .35, 0, [&] {
-        solid(faint(c.second, .8));
-        for (int i = 0; i < 9; ++i)
-            b.p.drawEllipse(QPointF(i % 3 * 26 - 26, i / 3 * 26 - 26), 5, 5);
-    });
-    put(.76, .13, .3, 30, [&] {
-        hollow(c.accent, 8);
-        b.p.drawPolygon(QPolygonF({{0, -30}, {28, 20}, {-28, 20}}));
-    });
-    b.p.restore();
+    confetti(b);
     b.write(b.place({.width = W - 760, .face = rounded, .small = rounded, .size = 104, .delay = .25}));
 }
 
 void level(Board &b) {
     const auto all = b.place({.face = clear, .small = clear, .size = 100, .rule = 170});
-    const int count = 57;
-    const double y = all.rule, step = 15 * b.scale;
-    b.p.setPen(Qt::NoPen);
-    b.p.setBrush(b.colours.accent);
-    for (int i = 0; i < count; ++i) {
-        const double from = i - (count - 1) / 2., near = std::exp(-from * from / 260);
-        const double sway = .55 + .45 * std::sin(i * 1.9) * std::cos(i * .7 + 1);
-        const double alive = 1 + .35 * b.swing(1.1 + i % 5 * .17, i * .37);
-        const double high =
-            (6 + 92 * near * sway * alive * Pace::spring((b.time - .25 - qAbs(from) * .012) / .8)) *
-            b.scale * b.in(.2);
-        b.p.drawRoundedRect(QRectF(W / 2 + from * step - 3, y - high / 2, 6 * b.scale, qMax(0., high)), 3,
-                            3);
-    }
+    meter(b, all.rule);
     b.write(all);
 }
 
 void staff(Board &b) {
     const auto all = b.place({.face = serif, .small = serif, .size = 104, .rule = 190});
-    const double gap = 19 * b.scale, y = all.rule;
-    for (int i = 0; i < 5; ++i)
-        b.line({0, y + (i - 2) * gap}, {W, y + (i - 2) * gap}, faint(b.colours.ink, .45), 1.8,
-               b.in(i * .07, 1.25));
-    // A few notes on it, the last one in the colour of the light
-    static constexpr std::array places{-1, 0, 2, 1, 3, 2};
-    for (int i = 0; i < int(places.size()); ++i) {
-        const double part = Pace::spring((b.time - .5 - i * .1) / .5);
-        if (b.time < .5 + i * .1)
-            continue;
-        const QPointF at(W / 2 + (i - 2.5) * 118 * b.scale, y - places[size_t(i)] * gap / 2);
-        const auto colour = i + 1 == int(places.size()) ? b.colours.accent : b.colours.ink;
-        b.p.save();
-        b.p.translate(at);
-        b.p.scale(qMax(.01, part), qMax(.01, part));
-        const bool up = places[size_t(i)] < 1;
-        b.p.fillRect(
-            QRectF(up ? gap * .52 : -gap * .62, up ? -gap * 3.3 : gap * .1, gap * .11, gap * 3.2),
-            colour);
-        b.p.rotate(-22);
-        b.p.setPen(Qt::NoPen);
-        b.p.setBrush(colour);
-        b.p.drawEllipse(QPointF(), gap * .66, gap * .48);
-        b.p.restore();
-    }
+    lines(b, all.rule);
     b.write(all);
 }
 
@@ -481,27 +609,7 @@ void band(Board &b) {
 
 void glow(Board &b) {
     const auto all = b.place({.face = spaced(broad, .04), .small = spaced(clear, .1), .size = 92});
-    for (const auto &[words, at, brush, delay, title] : all.words) {
-        if (!title)
-            continue;
-        auto layer = emptyLayer(QSize(b.p.device()->width(), b.p.device()->height()));
-        QPainter part(&layer);
-        part.setRenderHint(QPainter::Antialiasing);
-        part.setTransform(b.p.transform());
-        part.translate(at);
-        part.setPen(Qt::NoPen);
-        part.setBrush(b.colours.dark ? b.colours.accent : b.colours.field);
-        for (const auto &letter : words->letters)
-            part.drawPath(letter.path);
-        part.end();
-        const double unit = b.p.transform().m11();
-        b.p.save();
-        b.p.resetTransform();
-        b.p.setOpacity(b.in(.5, 1.2) * (.8 + .2 * b.swing(3.4)));
-        for (const double radius : {44., 16.})
-            b.p.drawImage(0, 0, blurred(layer, radius * unit));
-        b.p.restore();
-    }
+    shine(b, all);
     b.write(all);
 }
 
@@ -552,13 +660,7 @@ void vertical(Board &b) {
 }
 
 void ornament(Board &b) {
-    const QRectF outer = QRectF(0, 0, W, b.H).adjusted(64, 58, -64, -58);
-    const double part = b.in(0, 1.4);
-    for (const auto &[inset, wide] : {std::pair{0., 3.}, {14., 1.4}}) {
-        QPainterPath path;
-        path.addRect(outer.adjusted(inset, inset, -inset, -inset));
-        b.trace(path, faint(b.colours.ink, .5), wide, part);
-    }
+    doubleEdges(b);
     const auto all = b.place({.width = W - 520,
                               .face = printed,
                               .small = serif,
@@ -582,21 +684,7 @@ void ornament(Board &b) {
 }
 
 void retro(Board &b) {
-    b.p.save();
-    b.p.setClipRect(QRectF(0, 0, W, b.H), Qt::IntersectClip);
-    b.p.setPen(Qt::NoPen);
-    const double part = b.in(0, 1.3), high = b.H * .36;
-    const std::array<std::pair<double, QColor>, 4> rings{{{1., b.colours.field},
-                                                          {.76, faint(b.colours.accent, .38)},
-                                                          {.52, faint(b.colours.second, .38)},
-                                                          {.28, b.colours.field}}};
-    for (int i = 0; i < int(rings.size()); ++i) {
-        const double r = high * 1.5 * rings[size_t(i)].first * b.in(.08 * i, 1.2);
-        b.p.setBrush(rings[size_t(i)].second);
-        b.p.setOpacity(part);
-        b.p.drawEllipse(QPointF(W / 2, b.H + high * .25), r, r);
-    }
-    b.p.restore();
+    suns(b);
     b.write(b.place({.y = .12,
                      .anchor = 0,
                      .face = spaced(deco, .06),
@@ -615,15 +703,7 @@ void sheets(Board &b) {
                               .small = plex,
                               .size = 120,
                               .delay = .62});
-    if (b.move != Still) {
-        const double tail = b.in(.55, .95);
-        for (const auto &[head, colour] :
-             {std::pair{b.in(0, .85), b.colours.field}, {b.in(.16, .85), faint(b.colours.accent, .55)}})
-            b.p.fillRect(QRectF(W * tail, 0, W * qMax(0., head - tail), b.H), colour);
-    }
-    const double stay = b.in(.75, .8);
-    b.p.fillRect(QRectF(W - 40 * stay, 0, 40 * stay, b.H), b.colours.field);
-    b.p.fillRect(QRectF(W - 40 * stay - 6, 0, 6, b.H * stay), b.colours.accent);
+    passing(b);
     b.write(all);
 }
 
@@ -675,40 +755,12 @@ void opposite(Board &b) {
 // A row of keys, one of which is held.
 void keys(Board &b) {
     const auto all = b.place({.face = rounded, .small = clear, .size = 100, .rule = 230});
-    constexpr int count = 14;
-    const double wide = 58 * b.scale, high = 176 * b.scale, top = all.rule - high / 2;
-    const auto key = [&](double x, double width, double height, double delay, const QColor &colour) {
-        const double part = b.near(delay, .8);
-        b.p.setOpacity(even((b.time - delay) / .3));
-        b.p.setBrush(colour);
-        b.p.drawRoundedRect(QRectF(x, top + 46 * (1 - part), width, height), 5, 5);
-    };
-    b.p.save();
-    b.p.setPen(Qt::NoPen);
-    const double left = W / 2 - count * wide / 2;
-    const auto white = b.colours.dark ? faint(b.colours.ink, .82) : faint(b.colours.ink, .13);
-    for (int i = 0; i < count; ++i)
-        key(left + i * wide + 2, wide - 4, high, .2 + i * .035, i == 9 ? b.colours.accent : white);
-    const auto black =
-        b.colours.dark ? mixOf(b.colours.paper, b.colours.ink, .1) : faint(b.colours.ink, .78);
-    for (int i = 0; i + 1 < count; ++i)
-        if (const int tone = i % 7; tone != 2 && tone != 6)
-            key(left + (i + 1) * wide - wide * .3, wide * .6, high * .6, .32 + i * .035, black);
-    b.p.restore();
+    octaves(b, all.rule, 14);
     b.write(all);
 }
 
 void ripples(Board &b) {
-    b.p.save();
-    b.p.setClipRect(QRectF(0, 0, W, b.H), Qt::IntersectClip);
-    b.p.setBrush(Qt::NoBrush);
-    for (int i = 0; i < 6; ++i) {
-        const double part = b.near(i * .11, 1.6);
-        const double r = b.H * (.2 + .15 * i) * part + 7 * b.swing(7, -i * .12);
-        b.p.setPen(QPen(faint(b.colours.accent, part * (.62 - i * .095)), 3.2 - i * .3));
-        b.p.drawEllipse(QPointF(W / 2, b.H / 2), r * 1.12, r);
-    }
-    b.p.restore();
+    rings(b, {W / 2, b.H / 2});
     b.write(b.place(
         {.width = W - 700, .face = spaced(serif, .04), .small = serif, .size = 96, .delay = .35}));
 }
@@ -787,19 +839,7 @@ void obi(Board &b) {
 }
 
 void moon(Board &b) {
-    const double part = b.near(0, 2.1), r = b.H * .3;
-    const QPointF at(W * .74, b.H * (.62 - .2 * part));
-    b.p.save();
-    b.p.setClipRect(QRectF(0, 0, W, b.H), Qt::IntersectClip);
-    QRadialGradient around(at, r * 1.9);
-    around.setColorAt(.5, faint(b.colours.accent, .2 * part));
-    around.setColorAt(1, faint(b.colours.accent, 0));
-    b.disc(at, r * 1.9, around);
-    QLinearGradient face(at - QPointF(r, r), at + QPointF(r, r));
-    face.setColorAt(0, faint(b.colours.accent, (b.colours.dark ? .62 : .42) * part));
-    face.setColorAt(1, faint(b.colours.second, (b.colours.dark ? .3 : .16) * part));
-    b.disc(at, r, face);
-    b.p.restore();
+    moonlight(b);
     b.write(b.place({.x = side,
                      .align = 0,
                      .y = .84,
@@ -813,15 +853,7 @@ void moon(Board &b) {
 
 // Five strips of different lengths, each at its own moment.
 void strips(Board &b) {
-    static constexpr std::array<std::pair<double, double>, 5> all{
-        {{.36, .1}, {.27, .3}, {.41, 0}, {.23, .4}, {.32, .2}}}; // length and delay
-    const double high = b.H / double(all.size());
-    for (size_t i = 0; i < all.size(); ++i) {
-        const double part = b.in(all[i].second, 1), x = W * (1 - all[i].first * part);
-        b.p.fillRect(QRectF(x, double(i) * high, W - x, high + 1),
-                     faint(b.colours.field, (i % 2) ? .62 : .9));
-        b.p.fillRect(QRectF(x, double(i) * high, 6 * part, high + 1), b.colours.accent);
-    }
+    ribbons(b);
     b.write(b.place({.x = side,
                      .align = 0,
                      .width = W * .56,

@@ -83,6 +83,7 @@ QImage Templates::sample(Kind kind, const Look &look, QSize size) {
     if (kind == Video) {
         edit.fade = 0; // nothing is on its way at this moment
         edit.intro = 0;
+        edit.ending = {};
         // Whoever draws many of them reads the score only once.
         thread_local Renderer renderer(*example());
         image = renderer.frame(arrange(*example(), edit), 1200, 640);

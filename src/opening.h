@@ -32,15 +32,21 @@ class TitleCard {
     // The painter counts in pixels of a picture that is 1920 wide. The opening has to have
     // its words already. Throws if its icon cannot be read.
     void paint(QPainter &, const Opening &, const Moment &, const Tone &, const QColor &accent);
+    // The end card, with the name and the icon of the title. It fills in its usual words.
+    void paint(QPainter &, const Ending &, const Opening &maker, const Moment &, const Tone &,
+               const QColor &accent);
     // When everything stands still, in ms from the beginning. Some designs never do.
     static int settled(const Opening &, int lasts);
+    static int settled(const Ending &, int lasts);
     static constexpr int never = INT_MAX;
     // A moment for a picture of it, when everything is there.
     static int complete(const Opening &, int lasts);
+    static int complete(const Ending &, int lasts);
 
     struct Store;
 
   private:
+    Store &prepared(); // for the next picture
     std::unique_ptr<Store> store;
 };
 

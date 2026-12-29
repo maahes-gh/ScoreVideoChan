@@ -191,6 +191,25 @@ struct Opening {
     bool moves() const { return !printed() && motion != still; }
     bool operator==(const Opening &) const = default;
 };
+// The end card: words of thanks after the music, with places for what YouTube lays over the
+// last seconds of a video. See ending.h.
+struct Ending {
+    int design = 0;          // index in endings(), 0 leaves it out
+    int motion = 0;          // index in motions(), 0 goes with the design
+    int colour = 0;          // see glows
+    QString japanese, latin; // fonts, empty for those of the design
+    // What belongs to the maker and stays for the next videos. The name and the icon are
+    // those of the title.
+    static constexpr Range lengths{3000, 30000};
+    static constexpr int most = 2; // videos
+    int lasts = 10000;             // ms
+    int videos = 1;
+    bool button = true; // to subscribe
+    bool named = false; // the texts were entered, otherwise they are the usual ones
+    QString title, subtitle, heading;
+    bool on() const { return design > 0; }
+    bool operator==(const Ending &) const = default;
+};
 // The part of the piece that a video shows.
 struct Extent {
     enum Kind { All, Bars, Times };
@@ -247,6 +266,7 @@ struct Edit {
     Backdrop backdrop;
     Piano piano;
     Opening opening;
+    Ending ending;
     QString origin; // the key of the template that the look comes from, may be empty
     Cover cover;
     Extent extent;
@@ -260,6 +280,8 @@ struct Edit {
 // screens, keyframes, audio, MIDI file, the words of its title, its thumbnail and all about
 // its export.
 Edit restyled(const Edit &edit, Edit look);
+// An end card that looks like the second one and says and shows what the first one does.
+Ending restyled(const Ending &ending, const Ending &look);
 // The same for a thumbnail: its texts and the place in the score stay, and also
 // the character if look has none.
 Cover restyled(const Cover &cover, Cover look);
@@ -271,23 +293,29 @@ struct Scene {
     double scale;
     int measure = 0; // number of the first measure on the screen
 };
-// The transition running at one moment. Screens are scene indexes, Title or Blank.
+// The transition running at one moment. Screens are scene indexes or one of these.
 struct Change {
-    enum { Blank = -2, Title = -1 };
+    enum { Closing = -3, Blank = -2, Title = -1 };
     int start = 0, length = 0, from = 0, to = 0;
     explicit operator bool() const { return length > 0; }
 };
 struct Plan {
     Edit edit;
     QList<Scene> scenes;
-    int intro = 0, duration = 0, scoreDuration = 0;
+    int intro = 0, outro = 0; // the title and the end card
+    int duration = 0, scoreDuration = 0;
     double cut = 0;
-    int stage = 1080;     // height of the part for the score, above the piano
-    int from = 0, to = 0; // the part that is shown, everything unless it was cut
-    int index(int videoMs) const;
+    int stage = 1080;             // height of the part for the score, above the piano
+    int from = 0, to = 0;         // the part that is shown, everything unless it was cut
+    int index(int videoMs) const; // of the scene, Change::Title or Change::Closing
     Change change(int videoMs) const;
+    int musicEnd() const { return duration - outro; }
+    bool inMusic(int videoMs) const { return videoMs >= intro && videoMs < musicEnd(); }
     int sceneStart(int i) const { return intro + scenes[i].ms; }
-    int sceneEnd(int i) const { return i + 1 < scenes.size() ? sceneStart(i + 1) : duration; }
+    int sceneEnd(int i) const { return i + 1 < scenes.size() ? sceneStart(i + 1) : musicEnd(); }
+    // The time on the clock of the end card, which waits until the transition has come some way.
+    int closingLead() const { return qMin(edit.fade, outro / 2) * 3 / 5; }
+    int closingTime(int videoMs) const { return qMax(0, videoMs - musicEnd() - closingLead()); }
     int adjacent(int videoMs, int direction) const;
     int soundAt(int videoMs) const; // position in the audio file, or -1 for silence
     int videoAt(int soundMs) const;
@@ -303,6 +331,8 @@ int matchNotes(const QList<Note> &score, const QList<Note> &other);
 void readPages(Assets &, const QStringList &, const QString &positions, QList<int> numbers = {});
 QString titleOf(const Assets &); // or the name of the file if the score has none
 Plan arrange(const Assets &, const Edit &);
+// Without the end card, which is of no use in a Short: YouTube lays nothing over it.
+Plan upToMusic(Plan);
 // Leaves only a part, with the fades at its ends.
 Plan cut(Plan, const Extent &, const Music &);
 // Takes back the splits, joins and offsets around one screen. Other parts stay.
@@ -341,7 +371,7 @@ class Renderer {
         Sheet sheet;
         Edit edit;
         Pose pose;
-        std::array<int, 3> what{}; // width, index and the time of a title
+        std::array<int, 3> what{}; // width, index and the time of a title or an end card
     };
     Screen incoming, outgoing;
     QList<TitleBlock> title; // found for titleCut
@@ -363,7 +393,7 @@ class Renderer {
     void drawTitle(QPainter &, const Plan &);
     void drawScene(QPainter &, const Plan &, int, int);
     QImage part(Layer, QSize, const Plan &, int, int);
-    Sheet designed(QSize, const Plan &, int ms); // the title
+    Sheet designed(QSize, const Plan &, int idx, int ms); // the title or the end card
     Sheet scene(QSize, const Plan &, int, int);
     const Sheet &keep(Screen &, QSize, const Plan &, int, int);
     void blend(Sheet &next, Sheet previous, const Plan &, const Change &, int ms);

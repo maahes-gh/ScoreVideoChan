@@ -434,7 +434,9 @@ void readPages(Assets &a, const QStringList &files, const QString &positions, QL
 
 int Plan::index(int ms) const {
     if (ms < intro)
-        return -1;
+        return Change::Title;
+    if (outro > 0 && ms >= musicEnd())
+        return Change::Closing;
     auto it = std::upper_bound(scenes.begin(), scenes.end(), ms - intro,
                                [](int t, const Scene &s) { return t < s.ms; });
     return int(it - scenes.begin()) - 1;
@@ -444,26 +446,29 @@ Change Plan::change(int ms) const {
     if (edit.fade <= 0 || scenes.empty())
         return {};
     const int i = index(ms);
-    const int start = qMax(from, i < 0 ? 0 : sceneStart(i));
-    const int end = qMin(to, i < 0 ? sceneStart(0) : sceneEnd(i));
+    const bool title = i == Change::Title, closing = i == Change::Closing;
+    const int start = qMax(from, title ? 0 : closing ? musicEnd() : sceneStart(i));
+    const int end = qMin(to, title ? sceneStart(0) : closing ? duration : sceneEnd(i));
+    const int before = closing ? int(scenes.size()) - 1 : i - 1;
     // A title that moves brings itself in.
-    const bool enters = i < 0 && start == 0 && edit.opening.moves();
+    const bool enters = title && start == 0 && edit.opening.moves();
     const bool opens = start > from || (edit.fadeIn && !enters), closes = end == to && edit.fadeOut;
     // A short last screen shares its time between both transitions.
     const int length = qMin(edit.fade, (end - start) / (opens && closes ? 2 : 1));
     if (opens && ms < start + length)
-        return {start, length, start == from ? int(Change::Blank) : i - 1, i};
+        return {start, length, start == from ? int(Change::Blank) : before, i};
     if (closes && ms >= end - length)
         return {end - length, length, i, Change::Blank};
     return {};
 }
 
 int Plan::adjacent(int ms, int direction) const {
-    int next = index(ms) + direction;
+    const int now = index(ms), count = int(scenes.size());
+    const int next = (now == Change::Closing ? count : now) + direction;
     if (next < 0)
         return 0;
-    if (next >= scenes.size())
-        return ms;
+    if (next >= count)
+        return next == count && outro > 0 ? musicEnd() : ms;
     return sceneStart(next);
 }
 
@@ -499,6 +504,8 @@ Plan arrange(const Assets &a, const Edit &e) {
     p.duration = p.intro + a.duration;
     if (!e.audioPath.isEmpty())
         p.duration = p.intro + qMax(a.duration, e.audioEnd - e.audioStart);
+    if (e.ending.on())
+        p.duration += p.outro = e.ending.lasts;
     if (e.piano.on)
         p.stage -= e.piano.rows();
     const double w = 1920 - 2 * e.margin, h = p.stage - 2 * e.margin;
@@ -564,6 +571,14 @@ Plan arrange(const Assets &a, const Edit &e) {
     return p;
 }
 
+Plan upToMusic(Plan p) {
+    p.duration = p.musicEnd();
+    p.outro = 0;
+    p.edit.ending.design = 0;
+    p.to = qMin(p.to, p.duration);
+    return p;
+}
+
 Plan cut(Plan p, const Extent &part, const Music &music) {
     constexpr int least = Extent::shortest;
     if (part.kind == Extent::Times) {
@@ -574,7 +589,7 @@ Plan cut(Plan p, const Extent &part, const Music &music) {
         // The last measure is looked for behind the first one, which may be a repeat.
         const int last = qMax(first, music.find(qMax(part.first, part.last), first));
         p.from = p.intro + music.bars[first].ms;
-        p.to = last + 1 < music.bars.size() ? p.intro + music.bars[last + 1].ms : p.duration;
+        p.to = last + 1 < music.bars.size() ? p.intro + music.bars[last + 1].ms : p.musicEnd();
     }
     p.from = qBound(0, p.from, qMax(0, p.duration - least));
     p.to = qBound(qMin(p.from + least, p.duration), p.to, p.duration);

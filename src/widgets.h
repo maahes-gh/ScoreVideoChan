@@ -95,19 +95,20 @@ class FieldLabel : public QLabel {
     bool changed = false;
 };
 
-// Leads to one page of the settings: a picture with its name below. The line under the one
-// that is open belongs to the page.
+// Leads to one page of the settings: a picture with its name below. The line at the one that
+// is open is on the side of the page.
 class Tab : public QAbstractButton {
   public:
     Tab(const QString &shape, const QString &text);
     QSize sizeHint() const override;
-    QSize minimumSizeHint() const override { return sizeHint(); }
+    QSize minimumSizeHint() const override { return {sizeHint().width(), 42}; }
+    const QString shape;
 
   protected:
     void paintEvent(QPaintEvent *) override;
 
   private:
-    const QString shape;
+    QFont letters(bool bold) const;
 };
 
 // The strip below the preview. The title and the screens of the score share one

@@ -6,22 +6,6 @@
 #include "stage.h"
 #include <algorithm>
 
-// A frame of the video in the size of a small picture, on any thread.
-static QImage pictureOf(const Data &data, const Plan &plan, int ms, QSize size) {
-    try {
-        thread_local std::weak_ptr<Assets> last;
-        thread_local std::unique_ptr<Renderer> renderer;
-        if (last.lock() != data) {
-            renderer = std::make_unique<Renderer>(*data);
-            last = data;
-        }
-        return renderer->frame(plan, ms, 480)
-            .scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-    } catch (const QString &) { // the preview tells what is wrong
-        return {};
-    }
-}
-
 // ---------------------------------------------------------------- Pages
 
 // The look as a whole stays in sight. Below it one page for each part of the video.
@@ -31,13 +15,11 @@ void Editor::buildPanel() {
     top->setSpacing(4);
     column = top;
     buildTemplates();
-    auto strip = new QWidget;
-    strip->setObjectName("tabs");
-    strip->setAttribute(Qt::WA_StyledBackground);
-    tabs = new QHBoxLayout(strip);
+    rail->setObjectName("tabs");
+    rail->setAttribute(Qt::WA_StyledBackground);
+    tabs = new QVBoxLayout(rail);
     tabs->setSpacing(1);
     tabs->setContentsMargins(3, 3, 3, 3);
-    top->addWidget(strip);
     auto layout = new QVBoxLayout(panel);
     layout->setContentsMargins(0, 0, 12, 0);
     layout->setSpacing(4);
@@ -45,43 +27,59 @@ void Editor::buildPanel() {
     buildArrangement();
     buildScreen();
     buildPlacement();
-    addPage("title", say("タイトル", "Title"));
-    buildTitle();
     addPage("backdrop", say("背景", "Background"));
     buildBackdrop();
     addPage("piano", say("ピアノ", "Piano"));
     buildPiano();
     addPage("wipe", say("トランジション", "Transition"));
     buildTransition();
+    addGap();
+    addPage("title", say("タイトル", "Title"));
+    buildTitle();
+    addPage("ending", say("エンドカード", "End card"));
+    buildEnding();
+    addGap();
     addPage("sound", say("音声", "Audio"));
     buildAudio();
-    videoPage = int(pages.size());
     addPage("video", say("動画", "Video"));
     buildVideo();
     layout->addStretch();
-    showPage(settings.value("page").toInt());
+    tabs->addStretch();
+    showPage(settings.value("page").toString());
 }
 
 void Editor::addPage(const QString &shape, const QString &title) {
     auto tab = new Tab(shape, title);
-    tabs->addWidget(tab, tab->sizeHint().width()); // wide ones need more room
+    tabs->addWidget(tab);
     auto page = new QWidget;
     column = new QVBoxLayout(page);
     column->setContentsMargins(0, 0, 0, 0);
     column->setSpacing(4);
     panel->layout()->addWidget(page);
-    const int index = int(pages.size());
     pages.append({tab, page});
-    connect(tab, &Tab::clicked, this, [this, index] { showPage(index); });
+    connect(tab, &Tab::clicked, this, [this, shape] { showPage(shape); });
 }
 
-void Editor::showPage(int index) {
-    index = qBound(0, index, int(pages.size()) - 1);
-    for (int i = 0; i < pages.size(); ++i) {
-        pages[i].first->setChecked(i == index);
-        pages[i].second->setVisible(i == index);
+void Editor::addGap() {
+    auto line = new QWidget;
+    line->setObjectName("gap");
+    line->setAttribute(Qt::WA_StyledBackground);
+    line->setFixedHeight(1);
+    tabs->addSpacing(6);
+    tabs->addWidget(line);
+    tabs->addSpacing(6);
+}
+
+// The first one unless there is such a page.
+void Editor::showPage(const QString &shape) {
+    const auto found =
+        std::ranges::find(pages, shape, [](const auto &each) { return each.first->shape; });
+    const auto &open = found == pages.end() ? pages.first() : *found;
+    for (const auto &[tab, page] : pages) {
+        tab->setChecked(tab == open.first);
+        page->setVisible(tab == open.first);
     }
-    settings.setValue("page", index);
+    settings.setValue("page", open.first->shape);
     scroll->verticalScrollBar()->setValue(0);
 }
 
@@ -180,7 +178,7 @@ void Editor::buildPlacement() {
     addButton(
         row, say("キーフレームを追加", "Add keyframe"),
         [this] {
-            if (player.pos < plan.intro)
+            if (!plan.inMusic(player.pos))
                 return;
             mode->setCurrentIndex(2);
             changePose(poseAt(plan, player.pos));
@@ -309,11 +307,8 @@ void Editor::buildPiano() {
     shift->setToolTip(say("増やすと鍵盤の動きが遅れ、マイナスにすると早まります。",
                           "A larger value makes the keys move later, a negative one earlier."));
     tall = add(say("高さ", "Height"), Piano::tall, 1, "%", &Piano::height);
-    QStringList names;
-    for (const auto &colour : glows)
-        names.append(say(colour.japanese, colour.inEnglish));
     lightColour =
-        addChoice(say("光の色", "Light"), names, [](Edit &e) -> int & { return e.piano.colour; });
+        addChoice(say("光の色", "Light"), colourNames(), [](Edit &e) -> int & { return e.piano.colour; });
     barLight = add(say("光のバー", "Bar"), {0, 100}, 5, "%", &Piano::bar);
     barLight->setToolTip(say("鍵盤の上の端に沿って光る線です。", "The line of light along the keys."));
     beam = add(say("光の柱", "Beams"), {0, 100}, 5, "%", &Piano::beam);
@@ -423,114 +418,6 @@ void Editor::buildTransition() {
 }
 
 // The title at the start of the video: a design, its motion, and what it says.
-void Editor::buildTitle() {
-    addForm();
-    designButton->setObjectName("menu");
-    designButton->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    designButton->setToolTip(say("見本の一覧から、タイトルのデザインを選びます。",
-                                 "Opens a list with pictures of all designs."));
-    connect(designButton, &QPushButton::clicked, this, [this] { openDesigns(); });
-    const auto nameOf = [](Edit &e) {
-        const auto &design = designs()[e.opening.design];
-        return say(design.japanese, design.inEnglish);
-    };
-    addSetting(say("デザイン", "Design"), designButton,
-               {[nameOf] {
-                    Edit first;
-                    return nameOf(first);
-                },
-                [this] { return edit.opening.design == Opening{}.design; },
-                [this] { change([](Edit &e) { e.opening.design = Opening{}.design; }); },
-                {},
-                false,
-                fromTemplate([](Edit &a, Edit &b) { a.opening.design = b.opening.design; }, nameOf)});
-    QStringList names;
-    for (const auto &each : motions())
-        names.append(say(each.japanese, each.inEnglish));
-    titleMotion =
-        addChoice(say("動き", "Motion"), names, [](Edit &e) -> int & { return e.opening.motion; });
-    auto row = addRow();
-    addButton(
-        row, say("試す", "Try it"),
-        [this] {
-            player.pause();
-            player.seek(0);
-            player.toggle();
-        },
-        say("動画の最初から再生します。", "Plays from the beginning of the video."));
-    titleNote->setObjectName("hint");
-    titleNote->setWordWrap(true);
-    titleNote->setText(
-        say("楽譜に印刷されたタイトルをそのまま大きく表示しています。文字、動き、アイコンを変"
-            "えると、デザインが「センター」に切り替わります。",
-            "This is the title as it is printed in the score. Changing the texts, the "
-            "motion or the icon takes the design “Centre”."));
-    form->addRow(titleNote);
-    buildWords();
-    addSection(say("見た目と長さ", "Look and length"), "title-look");
-    QStringList colours;
-    for (const auto &colour : glows)
-        colours.append(say(colour.japanese, colour.inEnglish));
-    titleColour =
-        addChoice(say("差し色", "Accent"), colours, [](Edit &e) -> int & { return e.opening.colour; });
-    titleJapanese = addFont(say("日本語", "Japanese"), QFontDatabase::Japanese, &Opening::japanese);
-    titleLatin = addFont(say("英数字", "Latin"), QFontDatabase::Latin, &Opening::latin);
-    titleZoom = addField(say("大きさ", "Size"), {30, 300}, 5, "%", &Edit::titleZoom);
-    titleZoom->setToolTip(say("画面からはみ出す行は、収まる大きさまで拡大します。",
-                              "Lines that would leave the screen only grow until they fit."));
-    intro = addField(say("表示時間", "Duration"), {0, 10000}, 100, " ms", &Edit::intro);
-    boundary = addField(say("切り出し位置", "Crop"), {-1, 99}, 1, "%", &Edit::boundary);
-    boundary->setSpecialValueText(say("自動", "Automatic"));
-    boundary->setToolTip(say("楽譜の1ページ目の上から何%までをタイトルとして切り出すかです。\n"
-                             "デザインが「楽譜のまま」のときに使います。",
-                             "How much of the first page is the title, from the top.\nOnly for the "
-                             "design “As in the score”."));
-}
-
-void Editor::buildWords() {
-    addSection(say("文字", "Texts"), "title-words");
-    addWords(say("曲名", "Title"), titleText, &Opening::title);
-    addWords(say("副題", "Subtitle"), subtitleText, &Opening::subtitle);
-    addWords(say("クレジット", "Credits"), creditText, &Opening::credit);
-    addSection(say("制作者", "Maker"), "title-maker");
-    makerText->setPlaceholderText(say("チャンネル名など", "Such as the name of your channel"));
-    makerText->setToolTip(say("動画を作った人の名前です。次に開く楽譜でも使います。",
-                              "Who made the video. It is kept for the next scores."));
-    connect(makerText, &QLineEdit::textEdited, this, [this](const QString &text) {
-        changeOpening([&](Opening &o) { o.maker = text; }, makerText);
-        settings.setValue("maker", text);
-    });
-    addSetting(say("名前", "Name"), makerText, {});
-    auto files = new QWidget;
-    auto row = new QHBoxLayout(files);
-    row->setContentsMargins(0, 0, 0, 0);
-    row->setSpacing(6);
-    iconChoice->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    iconChoice->setToolTip(
-        say("正方形に近い画像が向いています。この画面を開いて画像をドロップしても選べます。",
-            "A square image works best. You can also drop one while this page is open."));
-    connect(iconChoice, &QPushButton::clicked, this, [this] {
-        const auto file = QFileDialog::getOpenFileName(
-            this, say("アイコンにする画像を選ぶ", "Choose an image for the icon"),
-            settings.value("iconFolder").toString(), imageFilter());
-        if (!file.isEmpty())
-            chooseIcon(file);
-    });
-    row->addWidget(iconChoice, 1);
-    iconRemove->setText(say("外す", "Remove"));
-    iconRemove->setObjectName("quiet");
-    connect(iconRemove, &QPushButton::clicked, this, [this] { chooseIcon({}); });
-    row->addWidget(iconRemove);
-    addSetting(say("アイコン", "Icon"), files, {});
-    iconShape = addChoice(say("アイコンの形", "Icon shape"),
-                          {say("丸", "Circle"), say("角丸", "Rounded"), say("四角", "Square")},
-                          [](Edit &e) -> int & { return e.opening.shape; });
-    connect(iconShape, &QComboBox::currentIndexChanged, this, [this](int shape) {
-        if (!updating)
-            settings.setValue("makerShape", shape);
-    });
-}
-
 void Editor::buildAudio() {
     addForm();
     form->addRow(audioName);
@@ -711,10 +598,12 @@ QComboBox *Editor::addChoice(const QString &label, const QStringList &items, con
     box->addItems(items);
     box->letShrink();
     const auto word = [box](int n) { return box->itemText(n).remove(recommended({})); };
+    Edit first;
+    const int usual = place(first);
     addSetting(label, box,
-               {[=] { return word(0); },
-                [box] { return box->currentIndex() == 0; },
-                [box] { box->setCurrentIndex(0); },
+               {[=] { return word(usual); },
+                [=] { return box->currentIndex() == usual; },
+                [=] { box->setCurrentIndex(usual); },
                 {},
                 false,
                 fromTemplate([place](Edit &a, Edit &b) { place(a) = place(b); },
@@ -723,49 +612,6 @@ QComboBox *Editor::addChoice(const QString &label, const QStringList &items, con
         if (!updating)
             change([&](Edit &e) { place(e) = n; });
     });
-    return box;
-}
-
-// One of the texts that the score gives until somebody writes something else.
-void Editor::addWords(const QString &label, QLineEdit *input, QString Opening::*member) {
-    connect(input, &QLineEdit::textEdited, this, [=, this](const QString &text) {
-        changeOpening(
-            [&](Opening &o) {
-                o = wordsOf(*data, o); // the others stay as they are shown
-                o.*member = text;
-                o.named = true;
-            },
-            input);
-    });
-    const auto written = [=, this] { return data ? wordsOf(*data, {}).*member : QString(); };
-    addSetting(label, input,
-               {written, [=] { return input->text() == written(); },
-                [=, this] {
-                    changeOpening([&](Opening &o) {
-                        o.*member = written();
-                        const auto all = wordsOf(*data, {});
-                        o.named =
-                            o.title != all.title || o.subtitle != all.subtitle || o.credit != all.credit;
-                    });
-                },
-                say("楽譜の文字に戻す", "Use the text of the score"), true});
-}
-
-FontBox *Editor::addFont(const QString &label, QFontDatabase::WritingSystem letters,
-                         QString Opening::*member) {
-    auto box = new FontBox;
-    box->word = recommended(say("デザインに合わせる", "As designed"));
-    box->setEditable(false);
-    box->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    box->setWritingSystem(letters);
-    connect(box, &QComboBox::activated, this,
-            [=, this] { change([&](Edit &e) { e.opening.*member = box->currentText(); }); });
-    addSetting(label, box,
-               {[] { return QString(); }, [=, this] { return (edit.opening.*member).isEmpty(); },
-                [=, this] { change([&](Edit &e) { (e.opening.*member).clear(); }); },
-                say("デザインに合わせる", "Use the font of the design"), true,
-                fromTemplate([=](Edit &a, Edit &b) { a.opening.*member = b.opening.*member; },
-                             [=](Edit &e) { return e.opening.*member; })});
     return box;
 }
 
@@ -797,90 +643,6 @@ void Editor::chooseBackdrop(const QString &key) {
     });
 }
 
-// Words, motion and an icon need a design of the program. Text that is typed in one go is
-// a single step to undo.
-void Editor::changeOpening(const std::function<void(Opening &)> &alter, const void *where) {
-    if (!data)
-        return;
-    const bool goesOn = where && typing == where && typed.elapsed() < 1500;
-    auto next = edit;
-    alter(next.opening);
-    if (next.opening.printed())
-        next.opening.design = 1;
-    apply(next, !goesOn);
-    typing = where;
-    typed.start();
-}
-
-// The image is copied, so it stays for the next scores as well.
-void Editor::chooseIcon(const QString &file) {
-    if (!data || locked())
-        return;
-    QString icon;
-    if (!file.isEmpty())
-        try {
-            icon = Gallery::add(Gallery::Icons, file);
-        } catch (const QString &error) {
-            warn(error);
-            return;
-        }
-    if (!file.isEmpty())
-        settings.setValue("iconFolder", QFileInfo(file).absolutePath());
-    settings.setValue("makerIcon", icon);
-    if (icon.isEmpty())
-        change([](Edit &e) { e.opening.icon.clear(); });
-    else
-        changeOpening([&](Opening &o) { o.icon = icon; });
-}
-
-// Every picture shows the title of this piece on its background.
-void Editor::openDesigns() {
-    if (!data)
-        return;
-    if (!designList) {
-        designList = new TileList(
-            this, say("デザインの一覧", "List of designs"),
-            say("見本に触れると、動きを確かめられます。", "Point at a picture to see how it moves."));
-        designList->picked = [this](const QString &key) {
-            change([&](Edit &e) {
-                e.opening.design = key.toInt();
-                if (!e.intro) // it is chosen to be seen
-                    e.intro = Edit{}.intro;
-            });
-        };
-    }
-    auto look = edit;
-    look.intro = qMax(look.intro, 3000);
-    look.fadeIn = false;
-    look.cover = {};
-    look.shorts = {};
-    look.caption = {};
-    QList<Choice> choices;
-    for (int i = 0; i < designs().size(); ++i) {
-        const auto &design = designs()[i];
-        look.opening.design = i;
-        const auto shown = arrange(*data, look);
-        const int end = qMax(0, shown.intro - 1), still = TitleCard::complete(look.opening, shown.intro);
-        choices.append(
-            {QString::number(i), say(design.japanese, design.inEnglish),
-             say(design.about, design.aboutInEnglish), say(design.group, design.groupInEnglish),
-             data->hash.toLatin1() + data->credits.title.toUtf8() +
-                 QJsonDocument(encodeEdit(look, Gallery::home())).toJson(QJsonDocument::Compact),
-             [d = data, shown, end, still](QSize size, int ms) {
-                 return pictureOf(d, shown, ms < 0 ? still : qMin(ms, end), size);
-             },
-             look.opening.moves() ? end + 700 : 0});
-    }
-    QStringList groups;
-    for (const auto &choice : choices)
-        if (!groups.contains(choice.group))
-            groups.append(choice.group);
-    std::ranges::stable_sort(choices, {}, [&](const Choice &c) { return groups.indexOf(c.group); });
-    designList->fill(choices);
-    designList->mark(QString::number(edit.opening.design));
-    designList->open(designButton);
-}
-
 // ---------------------------------------------------------------- Showing the settings
 
 void Editor::refreshSound() {
@@ -898,35 +660,6 @@ void Editor::refreshSound() {
     for (QWidget *w : std::initializer_list<QWidget *>{audioStart, audioAlign, audioReset})
         w->setEnabled(custom);
     audioNote->setVisible(custom && !audioNote->text().isEmpty());
-}
-
-void Editor::refreshTitle() {
-    const auto &opening = edit.opening;
-    const auto &design = designs()[opening.design];
-    designButton->setText(say(design.japanese, design.inEnglish));
-    titleNote->setVisible(opening.printed());
-    const auto words = wordsOf(*data, opening);
-    for (const auto &[input, text] : {std::pair{titleText, words.title},
-                                      {subtitleText, words.subtitle},
-                                      {creditText, words.credit},
-                                      {makerText, words.maker}})
-        if (input->text() != text) { // the cursor stays while somebody types
-            input->setText(text);
-            input->setCursorPosition(0);
-        }
-    titleMotion->setCurrentIndex(opening.motion);
-    titleColour->setCurrentIndex(opening.colour);
-    titleJapanese->show(opening.japanese, QFontDatabase::Japanese);
-    titleLatin->show(opening.latin, QFontDatabase::Latin);
-    iconShape->setCurrentIndex(opening.shape);
-    iconShape->setEnabled(!opening.icon.isEmpty());
-    iconRemove->setEnabled(!opening.icon.isEmpty());
-    iconChoice->setText(opening.icon.isEmpty() ? say("画像を選ぶ", "Choose image")
-                                               : QFileInfo(opening.icon).completeBaseName());
-    titleZoom->setValue(edit.titleZoom);
-    intro->setValue(edit.intro);
-    boundary->setValue(edit.boundary);
-    boundary->setEnabled(opening.printed());
 }
 
 void Editor::refreshTransition() {
@@ -1005,8 +738,8 @@ void Editor::refreshPiano() {
 void Editor::refreshVideo() {
     const auto shown = cut(plan, edit.extent, data->music);
     // The bar needs to know the piece and where its music begins.
-    if (rangeOf != std::tuple{data.get(), plan.intro, plan.duration}) {
-        rangeOf = {data.get(), plan.intro, plan.duration};
+    if (const std::tuple now{data.get(), plan.intro, plan.outro, plan.duration}; rangeOf != now) {
+        rangeOf = now;
         delete std::exchange(rangeBox, new ExtentBox(data, plan));
         rangeRow->addWidget(rangeBox);
         rangeBox->changed = [this] { chooseRange(rangeBox->extent(), rangeBox->dragging()); };

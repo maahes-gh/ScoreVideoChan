@@ -78,6 +78,16 @@ struct TitleCard::Store {
     // The designs keep references, which stay valid when more is added.
     std::unordered_map<QString, Shape> shapes;
     std::unordered_map<QString, QImage> icons;
+    // The light around a text. It takes long to blur and stays the same while it pulsates.
+    struct Halo {
+        const Shape *text = nullptr;
+        QPointF at;
+        QColor colour;
+        QTransform transform;
+        QSize size;
+        bool operator==(const Halo &) const = default;
+    } halo;
+    std::array<QImage, 2> halos;
     void tidy(); // between two pictures, for words change while they are typed
     const Shape &shape(const QString &key, const std::function<Shape()> &make);
     const QImage &icon(const QString &path); // its middle as a square
@@ -163,6 +173,8 @@ class Board {
                : opening.shape == Opening::Soft ? wide * .18
                                                 : 0;
     }
+    // Light around the letters of a text.
+    void halo(const Shape &text, QPointF at, const QColor &colour, double part);
     // The soft shadow of a box.
     void shade(const QRectF &box, double corner, double part);
     // The icon in its shape. It grows into place.

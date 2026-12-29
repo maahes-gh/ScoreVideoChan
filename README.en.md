@@ -17,6 +17,7 @@ The app is available in English and Japanese. The [Japanese README](README.md) i
 - Has 144 templates to choose from by their previews. In 58 of them, white notes stand on a dark background.
 - Shows an 88-key keyboard below the score and lights up the sounding keys. Louder notes can give taller and brighter light.
 - Opens the video with an animated title. The words come from the score, and you can add your name and icon.
+- Closes it with an end card: words of thanks and frames for other videos, ready for the "End screen" of YouTube.
 - Lets you replace the audio with a file from your DAW. The start is aligned for you, even if the file begins with silence.
 - Exports the whole piece or only a part, chosen by measures or by time.
 
@@ -45,7 +46,7 @@ To update, install the new version over the old one. To uninstall, use Windows S
 
 1. The settings open on the first start. Check where MuseScore Studio is. To open .msczchan files, choose the MuseChan program too. If FFmpeg is not found, press "Install".
 2. Drop a score in the middle of the window, or click there to choose one.
-3. Choose a template at the top right. Play the video with the space bar and adjust what you like in the tabs below the template.
+3. Choose a template at the top right. Play the video with the space bar and adjust what you like in the tabs below the template. The first four are for the picture during the music, the next two for the title and the end card, and the last two for the audio and the export.
 4. Open "Export" at the top right and choose a [video](#video), a [Shorts video](#shorts-video), a [thumbnail](#thumbnail) or a [description](#description).
 
 "Settings" switches between English and Japanese, and between light and dark mode.
@@ -58,7 +59,7 @@ To update, install the new version over the old one. To uninstall, use Windows S
 
 ![Previews of 12 video templates, eight pale ones with black notes and four dark ones with white notes](assets/templates.webp)
 
-A template sets the background, keyboard, transition, title, margin and more at once. Press the button at the top of the settings to open a list with previews. Point at a template to read what kind of music it suits.
+A template sets the background, keyboard, transition, title, end card, margin and more at once. Press the button at the top right to open a list with previews. Point at a template to read what kind of music it suits.
 
 | | Groups |
 |---|---|
@@ -72,11 +73,11 @@ A template sets the background, keyboard, transition, title, margin and more at 
 
 </details>
 
-The six templates in "Simple" show only the score. The other 138 add a keyboard with soft light. Choosing a video template also changes the thumbnail to the one of the same name, but settings you changed in the thumbnail yourself are kept.
+The six templates in "Simple" show only the score. The other 138 add a keyboard with soft light. All but "Standard" also add an end card. Choosing a video template also changes the thumbnail to the one of the same name, but settings you changed in the thumbnail yourself are kept.
 
 The "…" menu next to the template holds the rest:
 
-- "Save current" adds your own settings to the list. Splits, keyframes, replaced audio, the export range, the words of the title and your name and icon are not saved in a template.
+- "Save current" adds your own settings to the list. Splits, keyframes, replaced audio, the export range, the words of the title and the end card, the length and frames of the end card, and your name and icon are not saved in a template.
 - "Export current" writes a .svtemplate file for another person or PC. The images it uses are included, so check that you may share them. "Import template" reads such a file.
 - "All defaults" takes the settings back to their defaults.
 
@@ -89,6 +90,18 @@ A small dot next to a setting means that it differs from the default. Right-clic
 In the "Title" tab, "Design" offers 40 animated designs. Point at one to see it move with the name of your piece. "As in the score" shows the title as it is printed on the first page.
 
 The title, subtitle and credits are filled in from the score and can be changed. Under "Maker" you can add your name and an icon, which are also used for the next score you open. Set "Duration" to 0 to leave out the title.
+
+### End card
+
+![Nine end cards in motion on pale backgrounds, each with words of thanks, a frame for a video and an icon](assets/endcards.webp)
+
+An end card follows the music with words such as "Thank you for watching" and frames for the videos you recommend. "Design" in the "End card" tab offers 33 animated designs. Choose "None" to end the video with the music.
+
+![The End card tab. A white card shows words of thanks and an icon at the left and a frame for a video at the right](assets/ending.webp)
+
+You can change all the words. They are also used for the next score you open, as are the length and the number of frames. The name and icon are those under "Maker" in the "Title" tab.
+
+The frames are empty places. After the upload, open "End screen" in YouTube and lay your videos over the frames and the subscribe button over the circle. [An end screen needs a video of at least 25 seconds and can cover its last 5 to 20 seconds](https://support.google.com/youtube/answer/6388789?hl=en). The end card lasts 10 seconds unless you change "Duration". It has no sound, and Shorts videos leave it out.
 
 ### Screens and timeline
 
@@ -162,7 +175,7 @@ In the "Audio" tab, press "Replace" and choose a WAV, FLAC, MP3 or similar file.
 
 ![The Video tab with the frame rate, range and folder. Measures 43 to 60 are chosen, and the rest of the timeline is dimmed](assets/export.webp)
 
-Videos are MP4 files of 1920×1080 at 30 or 60 fps. The "Video" tab holds the settings, so you can see the preview while you choose the range. Drag the round handles of the bar, or enter measures or times. If the score has rehearsal marks, you can also choose a section by its mark.
+Videos are MP4 files of 1920×1080 at 30 or 60 fps. The "Video" tab holds the settings, so you can see the preview while you choose the range. Drag the round handles of the bar, or enter measures or times. If the score has rehearsal marks, you can also choose a section by its mark. The end card is included with the whole piece, or with a range of times that reaches it, but not with a range of measures.
 
 Press "Export video" to start. The progress appears at the bottom right. You can work on the thumbnail and the description in the meantime, and export a video and a Shorts video at once.
 
@@ -192,7 +205,7 @@ Drag the words and the character in the preview, or drag the right corners of a 
 
 This makes text for the description on YouTube and elsewhere. The title, authors, key, tempo and time signature come from the score, and the time stamps from its rehearsal marks. Rename the marks to something like "Verse" or "Chorus", then press "Copy".
 
-[YouTube shows chapters when there are at least three time stamps, the first is 0:00 and each chapter lasts at least 10 seconds](https://support.google.com/youtube/answer/9884579?hl=en). Shorter sections are joined with the one before.
+[YouTube shows chapters when there are at least three time stamps, the first is 0:00 and each chapter lasts at least 10 seconds](https://support.google.com/youtube/answer/9884579?hl=en). Shorter sections are joined with the one before. An end card of 10 seconds or more becomes a chapter of its own.
 
 ## Keyboard shortcuts
 
@@ -223,6 +236,8 @@ To continue a project on another PC, add images of the same names there before y
 **The app says that it used standard sounds.** The audio could not be made with the sounds set in the score, so the app made it with MuseScore Basic and without VST effects. The sound may differ from MuseScore Studio. After you have fixed the score, choose "Only the sounds of the score" under "Sounds for the score" in "Settings" and open the score again.
 
 **The video has another name.** If another program has the old video open, the new one gets a name like "Title (2).mp4". A failed or cancelled export leaves the old video as it was.
+
+**The template is shown as changed in an older project.** Projects from 0.4.1 or earlier have no end card, while the templates now do. The video looks the same as before. Choose the template again to add the end card.
 
 **There are no chapters in the description.** Add rehearsal marks in MuseScore Studio, save the score and open it again.
 

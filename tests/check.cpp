@@ -1,5 +1,5 @@
 #include "caption.h"
-#include "opening.h"
+#include "ending.h"
 #include "pace.h"
 #include "passage.h"
 #include "stage.h"
@@ -2032,6 +2032,137 @@ static void checkKeyLight() {
     CHECK(same(lit(1400), lit(15400)));
 }
 
+static void checkEnding() {
+    Assets a;
+    fillPiece(a);
+    Edit e;
+    e.count = 1;
+    CHECK(arrange(a, e).outro == 0 && arrange(a, e).duration == 22000);
+    const auto before = encodeEdit(e, {});
+    CHECK(!before.contains("endCard") && decodeEdit(before, {}).ending == Ending{}); // older files
+    e.ending.design = 1;
+    e.ending.lasts = 8000;
+    const auto plan = arrange(a, e);
+    const int last = int(plan.scenes.size()) - 1;
+    CHECK(plan.duration == 30000 && plan.musicEnd() == 22000 && plan.sceneEnd(last) == 22000);
+    CHECK(plan.index(21999) == last && plan.index(22000) == Change::Closing);
+    CHECK(plan.inMusic(21999) && !plan.inMusic(22000) && !plan.inMusic(0) && plan.inMusic(plan.intro));
+    // The music does not fade into the card, but the card comes in and fades out at the very end.
+    CHECK(!plan.change(21999));
+    const auto in = plan.change(22000), out = plan.change(29999);
+    CHECK(in.from == last && in.to == Change::Closing && in.start == 22000 && in.length == e.fade);
+    CHECK(out.from == Change::Closing && out.to == Change::Blank && out.start + out.length == 30000);
+    // Steps from screen to screen reach it and lead back.
+    CHECK(plan.adjacent(21000, 1) == 22000 && plan.adjacent(25000, 1) == 25000);
+    CHECK(plan.adjacent(25000, -1) == plan.sceneStart(last));
+    CHECK(plan.soundAt(25000) < 0 || plan.soundAt(25000) >= a.duration);
+    // Its clock waits for the transition.
+    CHECK(plan.closingTime(22000) == 0 && plan.closingTime(29000) == 7000 - plan.closingLead());
+    // The last measures end with the music, and everything includes the card.
+    auto straight = a.music;
+    straight.bars.resize(8);
+    CHECK(cut(plan, {Extent::Bars, 3, 8}, straight).to == 22000 && cut(plan, {}, a.music).to == 30000);
+    // Shorts leave it out.
+    const auto brief = upToMusic(plan);
+    CHECK(brief.duration == 22000 && brief.to == 22000 && brief.index(21999) == last &&
+          brief.change(21999).to == Change::Blank && !brief.edit.ending.on());
+    // The pictures: something is there with every design, and it differs from the others.
+    const auto frame = [&](const Edit &edit, int ms) {
+        return Renderer(a).frame(arrange(a, edit), ms, 320);
+    };
+    QList<QImage> seen;
+    e.fadeOut = false;
+    for (int design = 1; design < endings().size(); ++design) {
+        e.ending.design = design;
+        const auto shown = arrange(a, e);
+        const int there = 22000 + shown.closingLead() + TitleCard::complete(e.ending, shown.outro);
+        CHECK(there > 22300 && there < 26000);
+        const auto complete = frame(e, there);
+        CHECK(countInk(complete, Qt::white) > 100 && !seen.contains(complete));
+        CHECK(complete != frame(e, 22000 + e.fade));
+        seen.append(complete);
+        e.ending.motion = Opening::still;
+        CHECK(frame(e, 25000) == frame(e, 29000));
+        e.ending.motion = 0;
+        // What counts as still looks the same as when it is drawn anew.
+        if (TitleCard::settled(e.ending, shown.outro) != TitleCard::never) {
+            Renderer kept(a);
+            kept.frame(shown, there, 320);
+            CHECK(kept.frame(shown, 25500, 320) == frame(e, 26500));
+        }
+    }
+    // The order in which frames are drawn does not matter.
+    e.ending.design = 9;
+    const auto moving = arrange(a, e);
+    Renderer one(a), two(a);
+    QList<QImage> forwards;
+    const QList<int> times{21500, 22100, 22400, 22900, 24000, 29000};
+    for (int ms : times)
+        forwards.append(one.frame(moving, ms, 320));
+    for (qsizetype i = times.size(); i-- > 0;)
+        CHECK(two.frame(moving, times[i], 320) == forwards[i]);
+    // The texts, the places and the button can go one by one.
+    const auto whole = frame(e, 25000);
+    for (auto alter : std::initializer_list<void (*)(Ending &)>{[](Ending &x) { x.videos = 0; },
+                                                                [](Ending &x) { x.videos = 2; },
+                                                                [](Ending &x) { x.button = false; },
+                                                                [](Ending &x) {
+                                                                    x.named = true;
+                                                                    x.title = "またね";
+                                                                },
+                                                                [](Ending &x) { x.named = true; }}) {
+        auto other = e;
+        alter(other.ending);
+        CHECK(frame(other, 25000) != whole);
+    }
+    // What is saved comes back, and numbers out of range are refused or bounded.
+    e.ending = {.design = 12,
+                .motion = 2,
+                .colour = 3,
+                .japanese = "Zen Old Mincho",
+                .latin = "Limelight",
+                .lasts = 15000,
+                .videos = 2,
+                .button = false,
+                .named = true,
+                .title = "ありがとう",
+                .subtitle = "",
+                .heading = "次の曲"};
+    CHECK(decodeEdit(encodeEdit(e, {}), {}).ending == e.ending);
+    auto wrong = encodeEnding(e.ending);
+    wrong["design"] = 1000;
+    wrong["videos"] = -1;
+    const auto refused = [&] {
+        try {
+            const auto read = decodeEnding(wrong);
+            return read.design < endings().size() && read.videos >= 0;
+        } catch (const QString &) {
+            return true;
+        }
+    };
+    CHECK(refused());
+    // A template brings the look. What it says stays for the next videos.
+    Edit look;
+    look.ending = {.design = 5, .motion = 1, .colour = 7, .lasts = 5000, .videos = 0, .title = "他人"};
+    const auto both = restyled(e, look).ending;
+    CHECK(both.design == 5 && both.motion == 1 && both.colour == 7 && both.japanese.isEmpty());
+    CHECK(both.title == "ありがとう" && both.lasts == 15000 && both.videos == 2 && !both.button);
+    CHECK(Templates::only(Templates::Video, e).ending.title.isEmpty());
+    // The usual words, until others are entered. Those may be empty.
+    CHECK(!wordsOf(Ending{}).title.isEmpty() && !wordsOf(Ending{}).heading.isEmpty());
+    CHECK(wordsOf(e.ending).subtitle.isEmpty() && wordsOf(e.ending).title == "ありがとう");
+    // Hidden marks change where a text breaks, not what it says.
+    auto shown = phrased("ご視聴ありがとうございました");
+    CHECK(shown.remove(QChar(0x2060)) == "ご視聴ありがとうございました");
+    // A chapter of its own
+    e.ending.design = 1;
+    const auto chapters = chaptersOf(a, arrange(a, e), {});
+    CHECK(chapters.last().mark == Chapter::ending && chapters.last().seconds == 22);
+    // All templates but the simplest one have a card in the style of their title.
+    for (const auto &preset : Templates::presets(Templates::Video))
+        CHECK((preset.edit.ending.design > 0) == (preset.edit.opening.design > 0));
+}
+
 static void checkSharing() {
     using namespace Templates;
     QTemporaryDir dir, first, second;
@@ -2535,12 +2666,12 @@ int main(int argc, char **argv) {
         // "--part 2/4" runs a quarter of the checks, for several programs side by side.
         const auto part = args.value(1) == "--part" ? args.value(2).split('/') : QStringList{"1", "1"};
         const std::array checks{
-            checkEverything, checkLayout,    checkTitle,   checkNumbers,   checkGroups,   checkReset,
-            checkFfmpeg,     checkPlacing,   checkEffects, checkThumbnail, checkColours,  checkGuides,
-            checkGallery,    checkTemplates, checkMidi,    checkBackdrop,  checkPictures, checkPairs,
-            checkPiano,      checkUpdates,   checkAudio,   checkMusic,     checkCut,      checkCaption,
-            checkShorts,     checkMoods,     checkForce,   checkSharing,   checkOpening,  checkOrigins,
-            checkKeyLight,   checkPassages,  checkEngines};
+            checkEverything, checkLayout,    checkTitle,    checkNumbers,   checkGroups,   checkReset,
+            checkFfmpeg,     checkPlacing,   checkEffects,  checkThumbnail, checkColours,  checkGuides,
+            checkGallery,    checkTemplates, checkMidi,     checkBackdrop,  checkPictures, checkPairs,
+            checkPiano,      checkUpdates,   checkAudio,    checkMusic,     checkCut,      checkCaption,
+            checkShorts,     checkMoods,     checkForce,    checkSharing,   checkOpening,  checkOrigins,
+            checkEnding,     checkKeyLight,  checkPassages, checkEngines};
         for (int i = 0; i < int(checks.size()); ++i)
             if (i % part.value(1).toInt() == part[0].toInt() - 1)
                 checks[size_t(i)]();

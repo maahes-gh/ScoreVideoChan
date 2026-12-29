@@ -225,10 +225,17 @@ Colours::Colours(const Tone &tone, const QColor &light, int chosen) {
 }
 
 void TitleCard::Store::tidy() {
-    if (shapes.size() > 200)
+    if (shapes.size() > 200) {
         shapes.clear();
+        halo = {}; // names one of them
+    }
     if (icons.size() > 4)
         icons.clear();
+}
+
+TitleCard::Store &TitleCard::prepared() {
+    store->tidy();
+    return *store;
 }
 
 const Shape &TitleCard::Store::shape(const QString &key, const std::function<Shape()> &make) {
@@ -308,6 +315,32 @@ void Board::sign(double x, double y, double align, double size, double delay) {
         return;
     const auto &name = maker(size);
     write(name, QPointF(x, y + (size - name.area.height()) / 2), colours.ink, delay + .1, false);
+}
+
+void Board::halo(const Shape &text, QPointF at, const QColor &colour, double part) {
+    const auto transform = p.transform();
+    const TitleCard::Store::Halo wanted{&text, at, colour, transform,
+                                        QSize(p.device()->width(), p.device()->height())};
+    if (!(store.halo == wanted)) {
+        auto layer = emptyLayer(wanted.size);
+        QPainter painter(&layer);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setTransform(transform);
+        painter.translate(at);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(colour);
+        for (const auto &letter : text.letters)
+            painter.drawPath(letter.path);
+        painter.end();
+        store.halos = {blurred(layer, 44 * transform.m11()), blurred(layer, 16 * transform.m11())};
+        store.halo = wanted;
+    }
+    p.save();
+    p.resetTransform();
+    p.setOpacity(part);
+    for (const auto &image : store.halos)
+        p.drawImage(0, 0, image);
+    p.restore();
 }
 
 void Board::shade(const QRectF &box, double corner, double part) {

@@ -1,5 +1,5 @@
 #include "caption.h"
-#include "opening.h"
+#include "ending.h"
 #include "parts.h"
 #include "passage.h"
 #include "upright.h"
@@ -365,7 +365,7 @@ static QString soundFilter(const Plan &plan) {
         filter += QString(",atrim=start=%1,asetpts=PTS-STARTPTS").arg(seconds(plan.from));
     if (plan.from > plan.intro)
         filter += ",afade=t=in:d=0.03";
-    if (const int fade = qMin(600, length / 3); plan.to < plan.duration)
+    if (const int fade = qMin(600, length / 3); plan.to < plan.musicEnd())
         filter += QString(",afade=t=out:st=%1:d=%2").arg(seconds(length - fade), seconds(fade));
     return filter;
 }
@@ -651,6 +651,8 @@ QJsonObject encodeEdit(const Edit &e, const QDir &dir) {
                         {"font", o.japanese}, {"latinFont", o.latin},   {"named", o.named},
                         {"title", o.title},   {"subtitle", o.subtitle}, {"credit", o.credit},
                         {"maker", o.maker},   {"icon", image(o.icon)},  {"iconShape", o.shape}};
+    if (!(e.ending == Ending{}))
+        obj["endCard"] = encodeEnding(e.ending);
     if (!e.origin.isEmpty())
         obj["template"] = e.origin;
     if (const auto &c = e.cover; !(c == Cover{}))
@@ -810,6 +812,30 @@ static Opening decodeOpening(const QJsonObject &obj) {
             num(obj["iconShape"], Opening::Round, Opening::Square)};
 }
 
+QJsonObject encodeEnding(const Ending &e) {
+    return {{"design", e.design}, {"motion", e.motion},     {"colour", e.colour},
+            {"font", e.japanese}, {"latinFont", e.latin},   {"ms", e.lasts},
+            {"videos", e.videos}, {"button", e.button},     {"named", e.named},
+            {"title", e.title},   {"subtitle", e.subtitle}, {"heading", e.heading}};
+}
+
+Ending decodeEnding(const QJsonObject &obj) {
+    Ending e;
+    e.design = num(obj["design"], 0, int(endings().size()) - 1);
+    e.motion = num(obj["motion"], 0, int(motions().size()) - 1);
+    e.colour = num(obj["colour"], 0, Piano::colours - 1);
+    e.japanese = obj["font"].toString();
+    e.latin = obj["latinFont"].toString();
+    e.lasts = num(obj["ms"], Ending::lengths.low, Ending::lengths.high);
+    e.videos = num(obj["videos"], 0, Ending::most);
+    e.button = obj["button"].toBool();
+    e.named = obj["named"].toBool();
+    e.title = obj["title"].toString();
+    e.subtitle = obj["subtitle"].toString();
+    e.heading = obj["heading"].toString();
+    return e;
+}
+
 static Extent decodeExtent(const QJsonObject &obj) {
     constexpr int day = 86400000, most = 100000;
     const auto measures = obj["measures"], ms = obj["ms"];
@@ -851,9 +877,9 @@ static Caption decodeCaption(const QJsonObject &obj) {
         *text = obj[key].toString();
     const auto names = obj["chapters"].toObject();
     for (auto it = names.begin(); it != names.end(); ++it)
-        c.names[num(it.key().toInt(), Chapter::title, 100000)] = it.value().toString();
+        c.names[num(it.key().toInt(), Chapter::ending, 100000)] = it.value().toString();
     for (const auto &mark : obj["without"].toArray())
-        c.without.insert(num(mark, Chapter::title, 100000));
+        c.without.insert(num(mark, Chapter::ending, 100000));
     return c;
 }
 
@@ -906,6 +932,8 @@ Edit decodeEdit(const QJsonObject &obj, const QDir &dir) {
         e.opening = decodeOpening(opening);
         e.opening.icon = image(Gallery::Icons, e.opening.icon);
     }
+    if (const auto ending = obj["endCard"].toObject(); !ending.isEmpty())
+        e.ending = decodeEnding(ending);
     e.origin = obj["template"].toString();
     if (const auto cover = obj["thumbnail"].toObject(); !cover.isEmpty()) {
         e.cover = decodeCover(cover);

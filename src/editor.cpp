@@ -1,4 +1,5 @@
 #include "editor.h"
+#include "lettering.h"
 #include "opening.h"
 #include <QtConcurrent>
 #include <algorithm>
@@ -6,10 +7,11 @@
 // ---------------------------------------------------------------- Window
 
 Editor::Editor() {
+    addFonts(); // the lists of fonts would start again at their first one if it came later
     previewPool.setMaxThreadCount(1);
     previewPool.setExpiryTimeout(-1);
     setWindowTitle("ScoreVideoChan");
-    resize(1280, 850);
+    resize(QSize(1380, 860).boundedTo(screen()->availableSize() * .95));
     setMinimumHeight(620); // the layout knows the width it needs
     setAcceptDrops(true);
     setFocusPolicy(Qt::ClickFocus);
@@ -47,7 +49,11 @@ Editor::Editor() {
     right->setSpacing(8);
     right->addWidget(lockNote);
     right->addWidget(head);
-    right->addWidget(scroll, 1);
+    auto below = new QHBoxLayout;
+    below->setSpacing(12);
+    right->addLayout(below, 1);
+    below->addWidget(rail);
+    below->addWidget(scroll, 1);
     buildPanel();
     exports->changed = [this] {
         if (!exports->running())
@@ -67,14 +73,14 @@ Editor::Editor() {
     canvas->clicked = [this] { chooseScore(); };
     canvas->resized = [this] { draw(); };
     canvas->moveBegin = [this] {
-        if (!data || locked() || player.pos < plan.intro)
+        if (!data || locked() || !plan.inMusic(player.pos))
             return;
         player.pause();
         drag = shownPose();
         remember();
     };
     canvas->move = [this](int x, int y) {
-        if (data && !locked() && player.pos >= plan.intro)
+        if (data && !locked() && plan.inMusic(player.pos))
             changePose({drag.zoom, qBound(-100, x + drag.x, 100), qBound(-100, y + drag.y, 100)}, false);
     };
     offerUsual(canvas, {[] { return QString(); },
@@ -320,6 +326,7 @@ void Editor::applyTheme() {
         QLabel#heading { font-weight: bold; font-size: 15px; padding-top: 10px; color: @sign;
             qproperty-indent: 0; }
         QWidget#tabs { background: @fill; border: 1px solid @line; border-radius: 9px; }
+        QWidget#gap { background: @line; margin: 0 10px; }
         QPushButton#section { font-weight: bold; font-size: 15px; background: transparent; border: none;
             padding: 0; }
         QWidget#here { background: @tint; border-radius: 8px; }
@@ -432,12 +439,14 @@ bool Editor::eventFilter(QObject *target, QEvent *event) {
         // The width of the words depends on the language and the fonts of the computer.
         const int bar = scroll->verticalScrollBar()->sizeHint().width();
         // It is the same on every page, so that the picture keeps its size.
-        int widest = qMax(head->minimumSizeHint().width(), panel->minimumSizeHint().width());
+        int widest = panel->minimumSizeHint().width();
         for (const auto &[tab, page] : pages)
             widest = qMax(widest, page->minimumSizeHint().width() + 12);
-        const int width = qMax(310, widest + bar);
+        const int beside = rail->minimumSizeHint().width() + 12;
+        const int width = qMax(beside + qMax(310, widest + bar), head->minimumSizeHint().width());
         head->setFixedWidth(width);
-        scroll->setFixedWidth(width);
+        scroll->setFixedWidth(width - beside);
+        rail->setFixedWidth(beside - 12);
         return false;
     }
     // The boundaries on the timeline can be dragged while Ctrl is held.
@@ -565,7 +574,7 @@ void Editor::changePose(Pose pose, bool record) {
     auto next = edit;
     if (mode->currentIndex() == 0)
         next.base = pose;
-    else if (player.pos < plan.intro)
+    else if (!plan.inMusic(player.pos))
         return;
     else if (mode->currentIndex() == 1 && pose == edit.base) // follows the whole piece again
         next.poses.remove(sceneFirst());
@@ -662,6 +671,7 @@ Edit Editor::unedited() const {
     result.opening.maker = edit.opening.maker;
     result.opening.icon = edit.opening.icon;
     result.opening.shape = edit.opening.shape;
+    result.ending = restyled(edit.ending, result.ending);
     result.cover = edit.cover;
     result.fps = edit.fps;
     result.extent = edit.extent;
@@ -688,13 +698,12 @@ void Editor::reset() {
             "「設定だけ」は、分割と結合、「開始をずらす」、画面ごとの大きさと位置、キーフレーム、"
             "タイトルの文字と切り出し位置、差し替えた音声、選んだMIDIを残します。\n「すべて」は、これらも"
             "元に戻します。"
-            "\n\nどちらもサムネイルの設定は変わりません。",
+            "\n\nどちらも、サムネイルの設定と、エンドカードの文字、枠、表示時間は変わりません。",
             "How much should go back to the first values?\n\nSettings only keeps the splits, joins, "
             "start offsets, sizes and positions of single screens, keyframes, the texts and the crop of "
             "the title, replaced audio and a chosen MIDI file.\nEverything takes these back as "
             "well.\n\nThe "
-            "thumbnail stays in "
-            "both cases."),
+            "thumbnail and the texts, places and duration of the end card stay in both cases."),
         QMessageBox::NoButton, this);
     auto some = box.addButton(say("設定だけ", "Settings only"), QMessageBox::ActionRole);
     auto every = box.addButton(say("すべて", "Everything"), QMessageBox::ActionRole);
@@ -707,18 +716,22 @@ void Editor::reset() {
 }
 
 void Editor::tryTransition() {
-    // The ways into each screen, then the way out of the last one.
-    const int first = plan.intro > 0 ? 0 : 1;
-    const int last = int(plan.scenes.size()) - (edit.fadeOut && edit.fade ? 0 : 1);
-    if (last < first) {
+    // The ways into each screen and the end card, then the way out of the last one.
+    QList<int> starts;
+    for (int i = plan.intro > 0 ? 0 : 1; i < plan.scenes.size(); ++i)
+        starts.append(plan.sceneStart(i));
+    if (plan.outro)
+        starts.append(plan.musicEnd());
+    if (edit.fadeOut && edit.fade)
+        starts.append(plan.change(plan.duration - 1).start);
+    if (starts.isEmpty()) {
         warn(say("画面が1つしかないため、試せるトランジションがありません。",
                  "There is only one screen, so there is no transition to try."));
         return;
     }
-    const int next = qBound(first, plan.index(player.pos) + 1, last);
+    const auto next = std::ranges::upper_bound(starts, player.pos);
     player.pause();
-    player.seek(
-        (next < plan.scenes.size() ? plan.sceneStart(next) : plan.change(plan.duration - 1).start) - 600);
+    player.seek((next == starts.end() ? starts.last() : *next) - 600);
     player.toggle();
 }
 
@@ -732,7 +745,7 @@ void Editor::refresh() {
     for (auto button : shapes.keys())
         button->setEnabled(loaded);
     // Another score, another language or other settings have to wait for the video.
-    for (auto part : {head, panel})
+    for (auto part : {head, rail, panel})
         part->setEnabled(loaded && !exporting);
     openButton->setEnabled(!exporting);
     setupButton->setEnabled(!exporting);
@@ -753,16 +766,18 @@ void Editor::refresh() {
     name->setToolTip(file.absoluteFilePath());
     setWindowTitle(title + " - ScoreVideoChan");
     const int i = plan.index(player.pos), first = sceneFirst();
-    here->setTitle(i < 0 ? say("この画面 (タイトル)", "This screen (title)")
-                         : say("この画面 %1 / %2 (%3)", "This screen %1 / %2 (%3)")
-                               .arg(i + 1)
-                               .arg(plan.scenes.size())
-                               .arg(describe(plan.scenes[i])));
+    here->setTitle(i == Change::Title     ? say("この画面 (タイトル)", "This screen (title)")
+                   : i == Change::Closing ? say("この画面 (エンドカード)", "This screen (end card)")
+                                          : say("この画面 %1 / %2 (%3)", "This screen %1 / %2 (%3)")
+                                                .arg(i + 1)
+                                                .arg(plan.scenes.size())
+                                                .arg(describe(plan.scenes[i])));
     refreshSound();
     refreshTransition();
     refreshBackdrop();
     refreshPiano();
     refreshTitle();
+    refreshEnding();
     refreshVideo();
     templates->refresh(usual());
     margin->setValue(edit.margin);

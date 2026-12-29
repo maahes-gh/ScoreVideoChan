@@ -295,12 +295,18 @@ Opening wordsOf(const Assets &a, const Opening &opening) {
 TitleCard::TitleCard() : store(std::make_unique<Store>()) { addFonts(); }
 TitleCard::~TitleCard() = default;
 
-int TitleCard::complete(const Opening &opening, int lasts) {
-    if (opening.printed() || lasts <= 0)
-        return 0;
-    // The clock of the board, seen from outside
+// The clock of the board, seen from outside
+static int arrived(int motion, int lasts) {
     const int ms = qRound(1000 * qMin(finished, qMax(.3, lasts / 1000. * .68))) + 1;
-    return opening.motion == Still ? 0 : qMin(ms, lasts - 1);
+    return motion == Still ? 0 : qMin(ms, lasts - 1);
+}
+
+int TitleCard::complete(const Opening &opening, int lasts) {
+    return opening.printed() || lasts <= 0 ? 0 : arrived(opening.motion, lasts);
+}
+
+int TitleCard::complete(const Ending &ending, int lasts) {
+    return ending.on() ? arrived(ending.motion, lasts) : 0;
 }
 
 int TitleCard::settled(const Opening &opening, int lasts) {
@@ -319,11 +325,10 @@ void TitleCard::paint(QPainter &painter, const Opening &opening, const Moment &m
     const auto &entry = entries()[opening.design];
     if (!entry.draw)
         return;
-    store->tidy();
     const Colours colours(tone, accent, opening.colour);
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
-    Board board(painter, *store, opening, moment, colours, entry.move);
+    Board board(painter, prepared(), opening, moment, colours, entry.move);
     entry.draw(board);
     painter.restore();
 }

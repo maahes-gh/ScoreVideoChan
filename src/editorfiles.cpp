@@ -703,6 +703,7 @@ void Editor::open(QString file) {
                 e.opening.shape = qBound(0, settings.value("makerShape").toInt(), int(Opening::Square));
                 if (!QFileInfo::exists(e.opening.icon))
                     e.opening.icon.clear();
+                e.ending = restyled(keptEnding(), e.ending);
             }
             if (!audioError->isEmpty()) {
                 e.audioPath.clear();
@@ -841,7 +842,7 @@ void Editor::makeVideo() {
     ExportDialog dialog(this, edit.fps, words, videoPlace->target());
     dialog.place->ask = videoPlace->ask;
     dialog.allowed = [this](const Target &target) { return writable(target); };
-    dialog.chooseRange = [this] { showPage(videoPage); };
+    dialog.chooseRange = [this] { showPage("video"); };
     dialog.place->changed = [&] { video = dialog.place->target(); };
     const bool go = dialog.exec() == QDialog::Accepted;
     settings.setValue("fps", dialog.fps());
@@ -885,7 +886,7 @@ void Editor::makeShorts() {
         if (noFfmpeg([] {}) || !writable(target))
             return false;
         upright.agreed = false; // the next one asks again
-        auto shown = plan;
+        auto shown = upToMusic(plan);
         shown.edit.fps = dialog.fps();
         exports->start({Exports::Upright, data, cut(shown, dialog.result().extent, data->music),
                         dialog.result(), tools(false).ffmpeg, target.file});

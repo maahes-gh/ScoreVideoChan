@@ -33,6 +33,8 @@ QList<Chapter> chaptersOf(const Assets &a, const Plan &plan, const Caption &capt
         add(Chapter::opening, plan.intro, "Intro");
     for (int i = 0; i < marks.size(); ++i)
         add(i, plan.intro + marks[i].ms, marks[i].text);
+    if (plan.outro > 0)
+        add(Chapter::ending, plan.musicEnd(), say("エンドカード", "End card"));
     QList<Chapter> result;
     for (auto chapter : all) {
         if (chapter.seconds >= plan.to)
