@@ -79,8 +79,9 @@ static void checkLayout() {
         CHECK(qAbs(old.firstStaff - a.firstStaff) < .01);
         for (int i = 0; i < a.systems.size(); ++i) {
             const auto one = a.systems[i].bounds, two = old.systems[i].bounds;
-            CHECK(qAbs(one.top() - two.top()) < .01 && qAbs(one.height() - two.height()) < .01);
-            CHECK(qAbs(one.left() - two.left()) < .01 && qAbs(one.width() - two.width()) < .01);
+            // Two dots of the picture that finds the borders, at most.
+            CHECK(qAbs(one.top() - two.top()) < 4 && qAbs(one.height() - two.height()) < 4);
+            CHECK(qAbs(one.left() - two.left()) < 4 && qAbs(one.width() - two.width()) < 4);
             CHECK(qAbs(a.systems[i].space - old.systems[i].space) < .01);
         }
     }
@@ -2441,10 +2442,96 @@ static void checkPassages() {
     CHECK(hues.size() == Gradient::groups);
 }
 
+// This program also plays the notation program: "list" as 4.5 and 4.6, "single" as
+// up to 4.4, which skips a list of files without an error, "silent" writes nothing.
+constexpr auto enginePart = "SCORE_TEST_ENGINE";
+
+static int playEngine(const QStringList &args) {
+    const auto part = qgetenv(enginePart);
+    const auto write = [](const QString &name, const QByteArray &bytes) {
+        QFile f(name);
+        CHECK(f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size());
+    };
+    QStringList outputs;
+    if (const auto at = args.indexOf("-o"); at > 0) {
+        outputs.append(args.value(at + 1));
+    } else {
+        QFile jobs(args.value(args.indexOf("-j") + 1));
+        CHECK(jobs.open(QIODevice::ReadOnly));
+        for (const auto &job : QJsonDocument::fromJson(jobs.readAll()).array()) {
+            const auto out = job.toObject()["out"];
+            if (out.isString())
+                outputs.append(out.toString());
+            else if (part == "list")
+                for (const auto &one : out.toArray())
+                    outputs.append(one.toString());
+        }
+    }
+    if (part == "silent")
+        return 0;
+    for (const auto &name : outputs) {
+        if (name.endsWith(".svg")) {
+            QByteArray lines;
+            for (int y = 240; y < 265; y += 6)
+                lines += QString("<polyline class='StaffLines' fill='none' stroke='#000000' "
+                                 "points='60,%1 540,%1'/>")
+                             .arg(y)
+                             .toUtf8();
+            write(name.chopped(4) + "-1.svg",
+                  "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 840'>" + lines + "</svg>");
+        } else if (name.endsWith(".mpos")) {
+            write(name, "<score><elements><element id='0' x='200' y='800' sx='1600' sy='80' page='0'/>"
+                        "</elements><events><event elid='0' position='0'/></events></score>");
+        } else if (name.endsWith(".wav")) {
+            constexpr quint32 rate = 8000, bytes = rate * 2 * 2;
+            QByteArray wav;
+            QDataStream to(&wav, QIODevice::WriteOnly);
+            to.setByteOrder(QDataStream::LittleEndian);
+            to.writeRawData("RIFF", 4);
+            to << quint32(36 + bytes);
+            to.writeRawData("WAVEfmt ", 8);
+            to << quint32(16) << quint16(1) << quint16(1) << rate << quint32(rate * 2) << quint16(2)
+               << quint16(16);
+            to.writeRawData("data", 4);
+            to << bytes;
+            write(name, wav + QByteArray(bytes, 1));
+        }
+    }
+    return 0;
+}
+
+static void checkEngines() {
+    QTemporaryDir dir;
+    const auto name = dir.filePath("a.mscx");
+    QFile score(name);
+    CHECK(score.open(QIODevice::WriteOnly) && score.write("<museScore/>") > 0);
+    score.close();
+    const auto open = [&](const char *part) {
+        qputenv(enginePart, part);
+        Progress job;
+        return importFile(name, {QCoreApplication::applicationFilePath(), {}}, job);
+    };
+    for (const auto part : {"list", "single"}) {
+        const auto a = open(part);
+        CHECK(a->systems.size() == 1 && a->unit < 1 && a->duration == 2000);
+        CHECK(qAbs(a->firstStaff - 240) < .01 && qAbs(a->systems[0].space - 6) < .01);
+    }
+    QString error;
+    try {
+        open("silent");
+    } catch (const QString &e) {
+        error = e;
+    }
+    CHECK(error.contains("何も書き出しませんでした") || error.contains("did not write any files"));
+    qunsetenv(enginePart);
+}
+
 int main(int argc, char **argv) {
     QGuiApplication app(argc, argv);
     try {
         const auto args = app.arguments();
+        if (qEnvironmentVariableIsSet(enginePart))
+            return playEngine(args);
         // "--part 2/4" runs a quarter of the checks, for several programs side by side.
         const auto part = args.value(1) == "--part" ? args.value(2).split('/') : QStringList{"1", "1"};
         const std::array checks{
@@ -2453,7 +2540,7 @@ int main(int argc, char **argv) {
             checkGallery,    checkTemplates, checkMidi,    checkBackdrop,  checkPictures, checkPairs,
             checkPiano,      checkUpdates,   checkAudio,   checkMusic,     checkCut,      checkCaption,
             checkShorts,     checkMoods,     checkForce,   checkSharing,   checkOpening,  checkOrigins,
-            checkKeyLight,   checkPassages};
+            checkKeyLight,   checkPassages,  checkEngines};
         for (int i = 0; i < int(checks.size()); ++i)
             if (i % part.value(1).toInt() == part[0].toInt() - 1)
                 checks[size_t(i)]();

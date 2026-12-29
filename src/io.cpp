@@ -151,8 +151,8 @@ class Import {
   private:
     QString file(const QString &type) const { return dir.filePath("score." + type); }
     QString write(const QString &type, const QByteArray &) const;
-    QString job(const QString &type, const QStringList &outputs) const;
     void run(const QStringList &) const;
+    void convert(const QStringList &args, const QStringList &outputs) const;
     void exportNotation() const;
     void render(bool basic);
 
@@ -167,14 +167,6 @@ QString Import::write(const QString &type, const QByteArray &bytes) const {
     if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size())
         throw say("楽譜を読み込む準備に失敗しました。", "Preparing to read the score failed.");
     return f.fileName();
-}
-
-QString Import::job(const QString &type, const QStringList &outputs) const {
-    QJsonArray files;
-    for (const auto &output : outputs)
-        files.append(file(output));
-    const QJsonArray jobs{QJsonObject{{"in", a.source}, {"out", files}}};
-    return write(type, QJsonDocument(jobs).toJson());
 }
 
 void Import::run(const QStringList &args) const {
@@ -192,6 +184,25 @@ void Import::run(const QStringList &args) const {
     finish(proc, prog, 1800000);
 }
 
+void Import::convert(const QStringList &args, const QStringList &outputs) const {
+    QJsonArray files, single;
+    for (const auto &output : outputs) {
+        files.append(file(output));
+        single.append(QJsonObject{{"in", a.source}, {"out", file(output)}});
+    }
+    const auto start = [&](const QJsonArray &jobs) {
+        run(args + QStringList{"-j", write("json", QJsonDocument(jobs).toJson())});
+    };
+    // Reading the score once is faster, but up to 4.4 MuseScore Studio skips a
+    // list of files without an error.
+    start({QJsonObject{{"in", a.source}, {"out", files}}});
+    if (!QFile::exists(file("mpos")))
+        start(single);
+    if (!QFile::exists(file("mpos")))
+        throw say("楽譜作成ソフトが何も書き出しませんでした。",
+                  "The notation program did not write any files.");
+}
+
 void Import::exportNotation() const {
     // Only the distance between systems is widened. Measures, line breaks and
     // the source file stay as they are, but marks no longer reach into the
@@ -206,13 +217,13 @@ void Import::exportNotation() const {
     try {
         // The MusicXML file is only used for what the score says beside its notes, the
         // MIDI file only for the piano.
-        run({"-S", style, "-r", "100", "-j", job("json", {"svg", "mpos", "musicxml", "mid"})});
+        convert({"-S", style, "-r", "100"}, {"svg", "mpos", "musicxml", "mid"});
     } catch (const QString &) {
         prog.check();
         for (auto old :
              dir.entryList({"score-*.svg", "score.mpos", "score.musicxml", "score.mid"}, QDir::Files))
             QFile::remove(dir.filePath(old));
-        run({"-r", "100", "-j", job("plain.json", {"svg", "mpos"})});
+        convert({"-r", "100"}, {"svg", "mpos"});
     }
 }
 

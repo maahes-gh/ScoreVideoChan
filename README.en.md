@@ -218,6 +218,8 @@ To continue a project on another PC, add images of the same names there before y
 
 ## Troubleshooting
 
+**A score does not open and the message ends with "(measure coordinates)".** Update ScoreVideoChan with the [latest installer](../../releases/latest). Up to 0.4.0 it could not open scores with MuseScore Studio 4.6 or earlier.
+
 **The app says that it used standard sounds.** The audio could not be made with the sounds set in the score, so the app made it with MuseScore Basic and without VST effects. The sound may differ from MuseScore Studio. After you have fixed the score, choose "Only the sounds of the score" under "Sounds for the score" in "Settings" and open the score again.
 
 **The video has another name.** If another program has the old video open, the new one gets a name like "Title (2).mp4". A failed or cancelled export leaves the old video as it was.
