@@ -1,6 +1,7 @@
 // The pages for the title and the end card: designs of the program with texts that can be
 // changed.
 #include "editor.h"
+#include "finale.h"
 #include "ending.h"
 #include "stage.h"
 #include <algorithm>
@@ -21,27 +22,13 @@ static QImage pictureOf(const Data &data, const Plan &plan, int ms, QSize size) 
     }
 }
 
-static QStringList motionNames() {
-    QStringList names;
-    for (const auto &each : motions())
-        names.append(say(each.japanese, each.inEnglish));
-    return names;
-}
-
-QStringList colourNames() {
-    QStringList names;
-    for (const auto &each : glows)
-        names.append(say(each.japanese, each.inEnglish));
-    return names;
-}
-
 // ---------------------------------------------------------------- The title
 
 void Editor::buildTitle() {
     addForm();
     addDesigns(designButton, designs(), [](Edit &e) -> int & { return e.opening.design; });
     connect(designButton, &QPushButton::clicked, this, [this] { openDesigns(); });
-    titleMotion = addChoice(say("動き", "Motion"), motionNames(),
+    titleMotion = addChoice(say("動き", "Motion"), namesOf(motions()),
                             [](Edit &e) -> int & { return e.opening.motion; });
     auto row = addRow();
     addButton(
@@ -62,7 +49,7 @@ void Editor::buildTitle() {
     form->addRow(titleNote);
     buildWords();
     addSection(say("見た目と長さ", "Look and length"), "title-look");
-    titleColour = addChoice(say("差し色", "Accent"), colourNames(),
+    titleColour = addChoice(say("差し色", "Accent"), namesOf(glows),
                             [](Edit &e) -> int & { return e.opening.colour; });
     titleJapanese = addFont(say("日本語", "Japanese"), QFontDatabase::Japanese,
                             [](Edit &e) -> QString & { return e.opening.japanese; });
@@ -227,7 +214,7 @@ void Editor::buildEnding() {
     };
     addDesigns(endingButton, endings(), [](Edit &e) -> int & { return e.ending.design; });
     connect(endingButton, &QPushButton::clicked, this, [this] { openEndings(); });
-    endingMotion = part(addChoice(say("動き", "Motion"), motionNames(),
+    endingMotion = part(addChoice(say("動き", "Motion"), namesOf(motions()),
                                   [](Edit &e) -> int & { return e.ending.motion; }));
     part(addButton(
         addRow(), say("試す", "Try it"),
@@ -283,7 +270,7 @@ void Editor::buildEnding() {
             "They are those of the maker on the page for the title, which this opens.")));
 
     addSection(say("見た目と長さ", "Look and length"), "ending-look");
-    endingColour = part(addChoice(say("差し色", "Accent"), colourNames(),
+    endingColour = part(addChoice(say("差し色", "Accent"), namesOf(glows),
                                   [](Edit &e) -> int & { return e.ending.colour; }));
     endingJapanese = part(addFont(say("日本語", "Japanese"), QFontDatabase::Japanese,
                                   [](Edit &e) -> QString & { return e.ending.japanese; }));
@@ -317,8 +304,10 @@ void Editor::refreshEnding() {
         widget->setEnabled(ending.on());
     endingNote->setText(
         ending.on()
-            ? say("曲のあとに%1秒続き、その間は音が鳴りません。Shorts動画には入りません。",
-                  "It follows the music for %1 seconds without a sound. Shorts leave it out.")
+            ? say("曲のあとに%1秒続き、その間は音が鳴りません。"
+                  "Shorts動画には、専用のエンドカードを付けられます。",
+                  "It follows the music for %1 seconds without a sound. Shorts have an end card of their "
+                  "own.")
                   .arg(ending.lasts / 1000.)
             : say("曲のあとに、お礼の言葉とおすすめの動画の枠を付けられます。デザインを選ぶか文字を"
                   "変えると付きます。",
@@ -344,13 +333,23 @@ void Editor::keepEnding() {
         QJsonDocument(encodeEnding(restyled(edit.ending, Ending{}))).toJson(QJsonDocument::Compact));
 }
 
-Ending Editor::keptEnding() const {
-    const auto kept = QJsonDocument::fromJson(settings.value("endCard").toByteArray()).object();
-    try {
-        return kept.isEmpty() ? Ending{} : restyled(decodeEnding(kept), Ending{});
-    } catch (const QString &) { // from a newer version
-        return {};
-    }
+void Editor::keepFinale() {
+    settings.setValue("shortsEndCard", QJsonDocument(encodeFinale(restyled(edit.shorts.finale, Finale{})))
+                                           .toJson(QJsonDocument::Compact));
+}
+
+// Lets the cards of a new score say what those of the last one did.
+void Editor::keptCards(Edit &e) const {
+    const auto take = [this](const char *key, auto &card, auto decode) {
+        const auto kept = QJsonDocument::fromJson(settings.value(key).toByteArray()).object();
+        try {
+            if (!kept.isEmpty())
+                card = restyled(decode(kept), card);
+        } catch (const QString &) { // from a newer version
+        }
+    };
+    take("endCard", e.ending, decodeEnding);
+    take("shortsEndCard", e.shorts.finale, decodeFinale);
 }
 
 void Editor::openEndings() {

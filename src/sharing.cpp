@@ -6,8 +6,6 @@ namespace {
 constexpr int version = 1;
 constexpr qint64 largest = 80'000'000;
 
-QString nameOf(Kind kind) { return kind == Video ? "video" : "thumbnail"; }
-
 QString unreadable(const QString &path) {
     return say("このファイルはテンプレートとして読み込めません。\n",
                "This file could not be read as a template.\n") +
@@ -67,13 +65,16 @@ std::pair<Kind, Look> receive(const QString &path) {
     if (!file.open(QIODevice::ReadOnly) || file.size() > largest)
         throw unreadable(path);
     const auto obj = QJsonDocument::fromJson(file.readAll()).object();
-    const auto kind = obj["kind"] == nameOf(Thumbnails) ? Thumbnails : Video;
-    if (obj["format"] != "ScoreVideoChan template" || obj["kind"] != nameOf(kind))
+    if (obj["format"] != "ScoreVideoChan template")
         throw unreadable(path);
     if (obj["version"].toInt() > version)
         throw say("新しい版のScoreVideoChanで作られたテンプレートです。アプリを更新してください。\n",
                   "This template was made with a newer version of ScoreVideoChan. Please update it.\n") +
             QDir::toNativeSeparators(path);
+    const auto found = std::ranges::find(kinds, obj["kind"].toString(), nameOf);
+    if (found == kinds.end())
+        throw unreadable(path);
+    const auto kind = *found;
     QTemporaryDir dir;
     auto edit = only(kind, decodeEdit(obj["settings"].toObject(), dir.path()));
     const auto images = obj["images"].toObject();

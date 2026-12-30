@@ -146,7 +146,7 @@ template <class S> void PartDialog<S>::freeze(Part part, bool x, bool y) {
     if (area.isEmpty())
         return;
     if (x && pose.x == Wording::automatic) {
-        const int side = settings.*aligns[part] = S{}.*aligns[part];
+        const int side = settings.*aligns[part] = canvas->spot(part).align;
         pose.x = qRound((area.left() + area.width() * side / 2) * 1000 / size.width());
     }
     if (y && pose.y == Wording::automatic)
@@ -294,6 +294,35 @@ SpinBox *PartDialog<S>::addSpin(Range range, int step, const QString &name, Numb
     });
     inputs.append([this, spin, number] { spin->setValue(number(settings)); });
     return spin;
+}
+
+// The settings hold the index of the name.
+template <class S>
+ComboBox *PartDialog<S>::addChoice(QFormLayout *form, const QString &label, const QStringList &names,
+                                   Number number) {
+    auto box = new ComboBox;
+    box->addItems(names);
+    connect(box, &QComboBox::activated, this, [this, number](int choice) {
+        number(settings) = choice;
+        changed();
+    });
+    inputs.append([this, box, number] { box->setCurrentIndex(number(settings)); });
+    S first;
+    const int usual = number(first);
+    addSetting(form, label, box,
+               {[=] { return names[usual]; },
+                [=, this] { return number(settings) == usual; },
+                [=, this] {
+                    number(settings) = usual;
+                    showSettings();
+                },
+                {},
+                false,
+                [=, this] {
+                    return back([number](S &a, S &b) { number(a) = number(b); },
+                                [=](S &s) { return names[number(s)]; });
+                }});
+    return box;
 }
 
 template <class S> Usual PartDialog<S>::usualOf(SpinBox *box, Number number, const Copy &alsoCopied) {

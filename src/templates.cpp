@@ -1,4 +1,4 @@
-#include "thumbnail.h"
+#include "finale.h"
 
 Edit restyled(const Edit &edit, Edit look) {
     look.boundary = edit.boundary;
@@ -49,6 +49,15 @@ Cover restyled(const Cover &cover, Cover look) {
     return look;
 }
 
+Shorts restyled(const Shorts &shorts, Shorts look) {
+    look.named = shorts.named;
+    look.title = shorts.title;
+    look.subtitle = shorts.subtitle;
+    look.extent = shorts.extent;
+    look.finale = restyled(shorts.finale, look.finale);
+    return look;
+}
+
 void startAudio(Edit &edit, int start) {
     edit.audioStart = start;
     edit.audioEnd = qMax(edit.audioEnd, qMax(0, start) + 100);
@@ -58,7 +67,8 @@ namespace Templates {
 namespace {
 // Each kind has one file with all templates by their names, in the form of a project.
 QString path(Kind kind) {
-    return Gallery::home() + (kind == Video ? "/templates.json" : "/thumbnails.json");
+    static constexpr std::array names{"/templates.json", "/thumbnails.json", "/shorts.json"};
+    return Gallery::home() + names[kind];
 }
 
 QJsonObject read(Kind kind) {
@@ -108,7 +118,14 @@ void divide() {
 
 } // namespace
 
-QString &originIn(Kind kind, Edit &edit) { return kind == Video ? edit.origin : edit.cover.origin; }
+QString nameOf(Kind kind) {
+    static constexpr std::array names{"video", "thumbnail", "shorts"};
+    return names[kind];
+}
+
+QString &originIn(Kind kind, Edit &edit) {
+    return kind == Video ? edit.origin : kind == Thumbnails ? edit.cover.origin : edit.shorts.origin;
+}
 
 Look named(Look look, Kind kind) {
     originIn(kind, look.edit) = look.key;
@@ -120,6 +137,11 @@ Edit only(Kind kind, const Edit &edit) {
     if (kind == Video) {
         result = restyled(result, edit);
         result.origin.clear();
+        return result;
+    }
+    if (kind == Uprights) {
+        result.shorts = restyled(result.shorts, edit.shorts);
+        result.shorts.origin.clear();
         return result;
     }
     result.cover = restyled(result.cover, edit.cover);
@@ -163,7 +185,10 @@ Edit apply(Kind kind, const Edit &edit, const Look &look) {
     if (kind == Video)
         return restyled(edit, look.edit);
     auto result = edit;
-    result.cover = restyled(edit.cover, look.edit.cover);
+    if (kind == Uprights)
+        result.shorts = restyled(edit.shorts, look.edit.shorts);
+    else
+        result.cover = restyled(edit.cover, look.edit.cover);
     return result;
 }
 
@@ -211,35 +236,34 @@ static QJsonObject choices() {
                                           : QJsonObject();
 }
 
-static QString choiceOf(Kind kind) { return kind == Video ? "video" : "thumbnail"; }
-
-QString chosen(Kind kind) { return choices()[choiceOf(kind)].toString(); }
+QString chosen(Kind kind) { return choices()[nameOf(kind)].toString(); }
 
 void choose(Kind kind, const QString &key) {
     auto all = choices();
     if (key.isEmpty())
-        all.remove(choiceOf(kind));
+        all.remove(nameOf(kind));
     else
-        all[choiceOf(kind)] = key;
+        all[nameOf(kind)] = key;
     store(choicesPath(), all);
 }
 
-std::optional<Look> partner(const Look &video) {
+std::optional<Look> partner(Kind kind, const Look &video) {
     if (video.key == chosen(Video))
-        if (const auto look = find(Thumbnails, chosen(Thumbnails)))
+        if (const auto look = find(kind, chosen(kind)))
             return look;
-    return find(Thumbnails, video.key);
+    return find(kind, kind == Uprights && video.preset ? video.upright : video.key);
 }
 
-bool plain(const Edit &edit) {
-    auto all = presets(Thumbnails);
+bool plain(Kind kind, const Edit &edit) {
+    auto all = presets(kind);
     try {
-        all += own(Thumbnails);
+        all += own(kind);
     } catch (const QString &) {
     }
-    for (const auto &cover : formerCovers())
-        all.append(Look{{}, {}, {.cover = cover}});
-    return std::ranges::any_of(all, [&](const Look &look) { return fits(Thumbnails, edit, look); });
+    if (kind == Thumbnails)
+        for (const auto &cover : formerCovers())
+            all.append(Look{{}, {}, {.cover = cover}});
+    return std::ranges::any_of(all, [&](const Look &look) { return fits(kind, edit, look); });
 }
 
 Edit fresh() {
@@ -247,8 +271,9 @@ Edit fresh() {
     const auto video = find(Video, chosen(Video));
     if (video)
         edit = apply(Video, edit, *video);
-    if (const auto look = video ? partner(*video) : find(Thumbnails, chosen(Thumbnails)))
-        edit = apply(Thumbnails, edit, *look);
+    for (const auto kind : {Thumbnails, Uprights})
+        if (const auto look = video ? partner(kind, *video) : find(kind, chosen(kind)))
+            edit = apply(kind, edit, *look);
     return edit;
 }
 } // namespace Templates

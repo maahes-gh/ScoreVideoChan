@@ -519,7 +519,7 @@ Timeline::Handle Timeline::handleAt(QPoint point, int &scene) const {
         return Handle::None;
     if (plan->intro && near(0, plan->intro, plan->sceneEnd(0)))
         return Handle::Intro;
-    for (int i = 1; i < plan->scenes.size(); ++i)
+    for (int i = 1; i < plan->scenes.size() && !plan->edit.flow.on; ++i)
         if (near(plan->sceneStart(i - 1), plan->sceneStart(i), plan->sceneEnd(i))) {
             scene = i;
             return Handle::Scene;
@@ -577,7 +577,8 @@ void Timeline::point() {
 bool Timeline::edited(int scene) const {
     const auto &e = plan->edit;
     const int first = plan->scenes[scene].first;
-    return e.groups.contains(first) || e.offsets.contains(first) || e.poses.contains(first);
+    return !e.flow.on &&
+           (e.groups.contains(first) || e.offsets.contains(first) || e.poses.contains(first));
 }
 
 void Timeline::mousePressEvent(QMouseEvent *e) {
@@ -697,7 +698,7 @@ void Timeline::paintHandles(QPainter &p) const {
         };
         if (plan->intro && !plan->scenes.empty())
             handle(plan->intro, pointed == Handle::Intro);
-        for (int i = 1; i < plan->scenes.size(); ++i)
+        for (int i = 1; i < plan->scenes.size() && !plan->edit.flow.on; ++i)
             handle(plan->sceneStart(i), pointed == Handle::Scene && item == i);
     }
     if (ghost < 0)

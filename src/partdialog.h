@@ -45,6 +45,7 @@ template <class S> class PartDialog : public QDialog {
     // Such a number with a line of its own.
     SpinBox *addNumber(QFormLayout *, const QString &label, Range, int step, Number,
                        const QString &unit = "%");
+    ComboBox *addChoice(QFormLayout *, const QString &label, const QStringList &names, Number);
     void addPlace(QFormLayout *, Part, const QString &name);
     // Two numbers that belong together
     QList<SpinBox *> addPair(QFormLayout *, const QString &label, std::pair<QString, Number>,
@@ -52,6 +53,7 @@ template <class S> class PartDialog : public QDialog {
     void showSettings(Step = Single);
     void changed(Step = Single);
     void settle() { running = Single; } // the next change is a new step
+    void goOn(const void *where);       // typing at this place is one step for a while
     bool eventFilter(QObject *, QEvent *) override;
     // Changes every step of the history in the same way.
     void changeAll(const std::function<void(S &)> &);
@@ -84,7 +86,6 @@ template <class S> class PartDialog : public QDialog {
     void movePart(Part, QPointF way, double reach);
     void nudge(Part, QPoint steps);
     void align(Part, int side);
-    void goOn(const void *where);
     void freezeTexts() {
         for (auto part : textParts)
             freeze(part);

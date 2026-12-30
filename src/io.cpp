@@ -1,5 +1,6 @@
 #include "caption.h"
 #include "ending.h"
+#include "finale.h"
 #include "parts.h"
 #include "passage.h"
 #include "upright.h"
@@ -216,12 +217,12 @@ void Import::exportNotation() const {
                                     "</Style></museScore>");
     try {
         // The MusicXML file is only used for what the score says beside its notes, the
-        // MIDI file only for the piano.
-        convert({"-S", style, "-r", "100"}, {"svg", "mpos", "musicxml", "mid"});
+        // MIDI file only for the piano, and the places of the notes only for a score that runs.
+        convert({"-S", style, "-r", "100"}, {"svg", "mpos", "spos", "musicxml", "mid"});
     } catch (const QString &) {
         prog.check();
-        for (auto old :
-             dir.entryList({"score-*.svg", "score.mpos", "score.musicxml", "score.mid"}, QDir::Files))
+        for (auto old : dir.entryList(
+                 {"score-*.svg", "score.mpos", "score.spos", "score.musicxml", "score.mid"}, QDir::Files))
             QFile::remove(dir.filePath(old));
         convert({"-r", "100"}, {"svg", "mpos"});
     }
@@ -251,6 +252,7 @@ void Import::readNotation() {
     const auto numbers = readNumbers(file("musicxml"));
     readPages(a, pages.values(), file("mpos"), numbers);
     readMusic(a.music, file("musicxml"), int(numbers.size()));
+    readSteps(a, file("spos"));
     try {
         a.notes = readMidi(file("mid"));
     } catch (const QString &) { // everything but the piano works without it
@@ -360,13 +362,15 @@ static QString soundFilter(const Plan &plan) {
                      .arg(seconds(from), seconds(from + length), seconds(length - fade), seconds(fade));
     }
     filter += QString("adelay=%1:all=1,apad").arg(delay);
-    const int length = plan.to - plan.from;
     if (plan.from > 0)
         filter += QString(",atrim=start=%1,asetpts=PTS-STARTPTS").arg(seconds(plan.from));
     if (plan.from > plan.intro)
         filter += ",afade=t=in:d=0.03";
-    if (const int fade = qMin(600, length / 3); plan.to < plan.musicEnd())
-        filter += QString(",afade=t=out:st=%1:d=%2").arg(seconds(length - fade), seconds(fade));
+    // The music goes on behind the part, so it fades out before the end or before the card.
+    const int sounds = edit.audioPath.isEmpty() ? plan.scoreDuration : edit.audioEnd - edit.audioStart;
+    const int heard = qMin(plan.to, plan.musicEnd()) - plan.from, fade = qMin(600, heard / 3);
+    if (plan.from + heard < plan.intro + sounds)
+        filter += QString(",afade=t=out:st=%1:d=%2").arg(seconds(heard - fade), seconds(fade));
     return filter;
 }
 
@@ -568,7 +572,13 @@ static QJsonObject encodeShorts(const Shorts &s) {
             {"strength", s.strength},
             {"zoom", s.zoom},
             {"light", s.light},
-            {"ink", s.ink}};
+            {"ink", s.ink},
+            {"behind", s.behind},
+            {"frame", s.frame},
+            {"decor", s.decor},
+            {"colour", s.colour},
+            {"endCard", encodeFinale(s.finale)},
+            {"template", s.origin}};
 }
 
 static QJsonObject encodeCaption(const Caption &c) {
@@ -634,6 +644,9 @@ QJsonObject encodeEdit(const Edit &e, const QDir &dir) {
                     {"sheets", e.sheets},
                     {"fadeIn", e.fadeIn},
                     {"fadeOut", e.fadeOut}};
+    if (const auto &f = e.flow; !(f == Flow{}))
+        obj["flow"] =
+            QJsonObject{{"on", f.on}, {"ahead", f.ahead}, {"light", f.light}, {"place", f.place}};
     if (const auto &b = e.backdrop; !(b == Backdrop{}))
         obj["backdrop"] = QJsonObject{
             {"mesh", b.mesh}, {"picture", image(b.picture)}, {"blur", b.blur}, {"strength", b.strength},
@@ -644,7 +657,8 @@ QJsonObject encodeEdit(const Edit &e, const QDir &dir) {
                                    {"colour", p.colour},     {"bar", p.bar},
                                    {"beams", p.beam},        {"sparks", p.sparks},
                                    {"smoke", p.smoke},       {"taller", p.taller},
-                                   {"brighter", p.brighter}, {"keys", p.keys}};
+                                   {"brighter", p.brighter}, {"keys", p.keys},
+                                   {"solid", p.solid}};
     if (const auto &o = e.opening; !(o == Opening{}))
         obj["opening"] =
             QJsonObject{{"design", o.design}, {"motion", o.motion},     {"colour", o.colour},
@@ -794,7 +808,8 @@ static Piano decodePiano(const QJsonObject &obj) {
             percent("smoke"),
             obj["taller"].toBool(),
             obj["brighter"].toBool(),
-            obj["keys"].toBool()};
+            obj["keys"].toBool(),
+            obj["solid"].toBool()};
 }
 
 static Opening decodeOpening(const QJsonObject &obj) {
@@ -836,6 +851,23 @@ Ending decodeEnding(const QJsonObject &obj) {
     return e;
 }
 
+QJsonObject encodeFinale(const Finale &f) {
+    return {{"design", f.design}, {"colour", f.colour}, {"ms", f.lasts},         {"picture", f.picture},
+            {"named", f.named},   {"title", f.title},   {"subtitle", f.subtitle}};
+}
+
+Finale decodeFinale(const QJsonObject &obj) {
+    Finale f;
+    f.design = num(obj["design"], 0, int(finales().size()) - 1);
+    f.colour = num(obj["colour"], 0, Piano::colours - 1);
+    f.lasts = num(obj["ms"], Finale::lengths.low, Finale::lengths.high);
+    f.picture = obj["picture"].toBool();
+    f.named = obj["named"].toBool();
+    f.title = obj["title"].toString();
+    f.subtitle = obj["subtitle"].toString();
+    return f;
+}
+
 static Extent decodeExtent(const QJsonObject &obj) {
     constexpr int day = 86400000, most = 100000;
     const auto measures = obj["measures"], ms = obj["ms"];
@@ -862,6 +894,14 @@ static Shorts decodeShorts(const QJsonObject &obj) {
     s.zoom = num(obj["zoom"], enlarged.low, enlarged.high);
     s.light = num(obj["light"], -Shorts::lightest, Shorts::lightest);
     s.ink = num(obj["ink"], Backdrop::Automatic, Backdrop::White);
+    if (!obj.contains("behind")) // from before version 0.6.0
+        return s;
+    s.behind = num(obj["behind"], Shorts::Enlarged, Shorts::Coloured);
+    s.frame = num(obj["frame"], 0, int(rims().size()) - 1);
+    s.decor = num(obj["decor"], 0, int(decors().size()) - 1);
+    s.colour = num(obj["colour"], 0, Piano::colours - 1);
+    s.finale = decodeFinale(obj["endCard"].toObject());
+    s.origin = obj["template"].toString();
     return s;
 }
 
@@ -920,6 +960,9 @@ Edit decodeEdit(const QJsonObject &obj, const QDir &dir) {
         e.audioStart = num(obj["audioStartMs"], -day, day);
         e.audioEnd = num(obj["audioEndMs"], 0, day);
     }
+    if (const auto flow = obj["flow"].toObject(); !flow.isEmpty())
+        e.flow = {flow["on"].toBool(), num(flow["ahead"], 0, 100), num(flow["light"], 0, 100),
+                  num(flow["place"], Flow::places.low, Flow::places.high)};
     if (const auto backdrop = obj["backdrop"].toObject(); !backdrop.isEmpty()) {
         e.backdrop = decodeBackdrop(backdrop);
         e.backdrop.picture = image(Gallery::Backgrounds, e.backdrop.picture);

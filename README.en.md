@@ -14,10 +14,12 @@ The app is available in English and Japanese. The [Japanese README](README.md) i
 
 - Opens .mscz and .mscx files directly. There are no images or audio to prepare, and the score looks as it does in MuseScore Studio.
 - Splits the score into screens and times the changes for you. Rehearsal marks start a new screen, so the screens follow the sections of the piece.
-- Has 144 templates to choose from by their previews. In 58 of them, white notes stand on a dark background.
-- Shows an 88-key keyboard below the score and lights up the sounding keys. Louder notes can give taller and brighter light.
+- Shows the score in two ways: one screen after another, or as a single line that scrolls with the music and reveals each note as it sounds.
+- Has 152 templates to choose from by their previews. In 62 of them, white notes stand on a dark background.
+- Shows an 88-key keyboard below the score and lights up the sounding keys. The keys can be flat or solid, and louder notes can give taller and brighter light.
 - Opens the video with an animated title. The words come from the score, and you can add your name and icon.
 - Closes it with an end card: words of thanks and frames for other videos, ready for the "End screen" of YouTube.
+- Ends a Shorts video with a card that leads to the full video.
 - Lets you replace the audio with a file from your DAW. The start is aligned for you, even if the file begins with silence.
 - Exports the whole piece or only a part, chosen by measures or by time.
 
@@ -42,7 +44,7 @@ To update, install the new version over the old one. To uninstall, use Windows S
 
 ## Getting started
 
-![The editing window in English and dark mode. White notes on a navy background above a keyboard with light blue light, with the settings on the right and the timeline below](assets/english.webp)
+![The editing window in English and dark mode. White notes on a navy background above a keyboard with golden light, with the settings on the right and the timeline below](assets/english.webp)
 
 1. The settings open on the first start. Check where MuseScore Studio is. To open .msczchan files, choose the MuseChan program too. If FFmpeg is not found, press "Install".
 2. Drop a score in the middle of the window, or click there to choose one.
@@ -63,17 +65,17 @@ A template sets the background, keyboard, transition, title, end card, margin an
 
 | | Groups |
 |---|---|
-| Light backgrounds | Simple 6, Pale colours 12, Scenes 12, Seasons 12, Moods 18, Lines and space 10, Light and air 8, Everyday 8 |
-| Dark backgrounds | Dark colours 12, Dark mode 12, Night scenes 12, Stage and lamps 12, Deep colours 10 |
+| Light backgrounds | Simple 6, Pale colours 12, Scenes 12, Seasons 12, Moods 18, Lines and space 10, Light and air 8, Everyday 8, Scrolling 4 |
+| Dark backgrounds | Dark colours 12, Dark mode 12, Night scenes 12, Stage and lamps 12, Deep colours 10, Scrolling 4 |
 
 <details>
-<summary>Show all 144 video templates</summary>
+<summary>Show all 152 video templates</summary>
 
-![Previews of the 144 video templates in 13 groups](assets/templates-all.webp)
+![Previews of the 152 video templates in 14 groups](assets/templates-all.webp)
 
 </details>
 
-The six templates in "Simple" show only the score. The other 138 add a keyboard with soft light. All but "Standard" also add an end card. Choosing a video template also changes the thumbnail to the one of the same name, but settings you changed in the thumbnail yourself are kept.
+The six templates in "Simple" show only the score. The other 146 add a keyboard with soft light. All but "Standard" also add an end card. Choosing a video template also changes the thumbnail to the one of the same name and the Shorts video to a layout that suits it. A thumbnail or Shorts video that you have adjusted yourself stays as it is.
 
 The "…" menu next to the template holds the rest:
 
@@ -83,31 +85,23 @@ The "…" menu next to the template holds the rest:
 
 A small dot next to a setting means that it differs from the default. Right-click the setting to take back its default or the value of the template. "Undo" (Ctrl+Z) reverses any of these.
 
-### Title
-
-![Nine title designs in motion on pale backgrounds, each with the name of the piece and an icon](assets/titles.webp)
-
-In the "Title" tab, "Design" offers 40 animated designs. Point at one to see it move with the name of your piece. "As in the score" shows the title as it is printed on the first page.
-
-The title, subtitle and credits are filled in from the score and can be changed. Under "Maker" you can add your name and an icon, which are also used for the next score you open. Set "Duration" to 0 to leave out the title.
-
-### End card
-
-![Nine end cards in motion on pale backgrounds, each with words of thanks, a frame for a video and an icon](assets/endcards.webp)
-
-An end card follows the music with words such as "Thank you for watching" and frames for the videos you recommend. "Design" in the "End card" tab offers 33 animated designs. Choose "None" to end the video with the music.
-
-![The End card tab. A white card shows words of thanks and an icon at the left and a frame for a video at the right](assets/ending.webp)
-
-You can change all the words. They are also used for the next score you open, as are the length and the number of frames. The name and icon are those under "Maker" in the "Title" tab.
-
-The frames are empty places. After the upload, open "End screen" in YouTube and lay your videos over the frames and the subscribe button over the circle. [An end screen needs a video of at least 25 seconds and can cover its last 5 to 20 seconds](https://support.google.com/youtube/answer/6388789?hl=en). The end card lasts 10 seconds unless you change "Duration". It has no sound, and Shorts videos leave it out.
-
 ### Screens and timeline
 
-Screens usually show two systems, or one where the music is tall. "Systems" in the "Score" tab allows up to four. To split by systems alone, turn off "Rehearsal marks start a screen".
+"View" in the "Score" tab is "One screen after another" at first. Screens usually show two systems, or one where the music is tall. "Systems" allows up to four. To split by systems alone, turn off "Rehearsal marks start a screen".
 
 The numbers in the timeline are the measures at which the screens start. Choose a screen and use the icons above the timeline to split it, join it with the next one, or go back to automatic. To move a change in time, hold Ctrl and drag the border. It snaps to the start of a measure unless you also hold Alt.
+
+### Scrolling
+
+![A score that moves from right to left on a pale background. Notes glow blue and turn dark as they sound, and the coming ones are faint. The keyboard below lights up with them](assets/scroll.webp)
+
+Choose "Scroll (follow the notes)" in "View" to join the score into one line that moves with the music, without a stop between systems. Notes appear when they sound, together with their ties and marks.
+
+- "Position" is where the notes sound, counted from the left of the picture.
+- "Notes ahead" shows the coming notes faintly. At 0 they are hidden.
+- "Glow" is the light around the notes that have just sounded.
+
+The eight templates in "Scrolling" are made for this view. It has no single screens, so "Systems" and splits do not apply.
 
 ### Zoom and position
 
@@ -119,12 +113,12 @@ Choose the whole piece or the current screen in "Apply to" and change "Zoom". Dr
 
 ![The same score on 12 backgrounds, eight pale ones and four dark ones](assets/backgrounds.webp)
 
-The default is white paper. You can choose one of 160 gradients (92 light, 68 dark) or [your own image](#adding-your-own-images). The notes turn black or white to suit the background. If they are hard to read, lower "Strength" or raise "Blur".
+The default is white paper. You can choose one of 182 gradients (109 light, 73 dark) or [your own image](#adding-your-own-images). The notes turn black or white to suit the background. If they are hard to read, lower "Strength" or raise "Blur".
 
 <details>
-<summary>Show all 160 backgrounds</summary>
+<summary>Show all 182 backgrounds</summary>
 
-![Previews of the 160 backgrounds, sorted into light and dark](assets/backgrounds-all.webp)
+![Previews of the 182 backgrounds, sorted into light and dark](assets/backgrounds-all.webp)
 
 </details>
 
@@ -146,7 +140,11 @@ All of these are off in the "Standard" template. Other templates may turn on the
 
 ![A score on a lavender background above a keyboard that lights up in blue and violet, with beams, sparks and smoke](assets/piano.webp)
 
-"Show a keyboard" puts 88 keys below the score. The two hands have different colours. "Bar", "Beams", "Sparks" and "Smoke" each disappear at 0%.
+"Show a keyboard" puts 88 keys below the score. The two hands have different colours.
+
+![Two close-ups of the keyboard. The flat one on the left, and the solid one on the right with front edges, shadows of the black keys and blue light on the neighbouring keys](assets/keyboards.webp)
+
+"Solid keys" gives the keys height and shadows, and the lit keys shine on their neighbours. "Bar", "Beams", "Sparks" and "Smoke" each disappear at 0%.
 
 The keys follow the MIDI made from the score. To use a MIDI file from your DAW instead, press "Choose MIDI" or drop the file on the window. Its start is aligned for you, and "Delay" corrects it. The audio does not change.
 
@@ -164,6 +162,28 @@ The keys follow the MIDI made from the score. To use a MIDI file from your DAW i
 - "Pace" is how the speed changes. "Lively" gathers itself, rushes and settles slowly. "Gentle" starts and stops softly. "Steady" keeps one speed.
 - "Sheets" sends one or two plain sheets in a colour close to the background ahead of the next screen. It works with the patterns and with your own images.
 - "Invert" turns the direction around.
+
+In the [scrolling view](#scrolling) nothing changes during the piece, so the transition is used only next to the title and the end card.
+
+### Title
+
+![Nine title designs in motion on pale backgrounds, each with the name of the piece and an icon](assets/titles.webp)
+
+In the "Title" tab, "Design" offers 40 animated designs. Point at one to see it move with the name of your piece. "As in the score" shows the title as it is printed on the first page.
+
+The title, subtitle and credits are filled in from the score and can be changed. Under "Maker" you can add your name and an icon, which are also used for the next score you open. Set "Duration" to 0 to leave out the title.
+
+### End card
+
+![Nine end cards in motion on pale backgrounds, each with words of thanks, a frame for a video and an icon](assets/endcards.webp)
+
+An end card follows the music with words such as "Thank you for watching" and frames for the videos you recommend. "Design" in the "End card" tab offers 33 animated designs. Choose "None" to end the video with the music.
+
+![The End card tab. A white card shows words of thanks and an icon at the left and a frame for a video at the right](assets/ending.webp)
+
+You can change all the words. They are also used for the next score you open, as are the length and the number of frames. The name and icon are those under "Maker" in the "Title" tab.
+
+The frames are empty places. After the upload, open "End screen" in YouTube and lay your videos over the frames and the subscribe button over the circle. [An end screen needs a video of at least 25 seconds and can cover its last 5 to 20 seconds](https://support.google.com/youtube/answer/6388789?hl=en). The end card lasts 10 seconds unless you change "Duration". It has no sound. Shorts videos have [end cards of their own](#end-card-for-shorts).
 
 ### Replacing the audio
 
@@ -183,17 +203,38 @@ Files go to the folder of the score at first. To use another one every time, set
 
 ### Shorts video
 
-![The Shorts window. The usual video sits in the middle with the title above and the composer below, in front of a blurred copy](assets/shorts.webp)
+![The Shorts window. The usual video sits in the middle of a pale blue picture, with the title above and the composer below](assets/shorts.webp)
 
-Shorts videos are 1080×1920. The usual video sits in the middle, in front of an enlarged and blurred copy of itself. Drag the words and the video in the preview to move them.
+Shorts videos are 1080×1920. The usual video sits in the middle, with the title and a subtitle around it. Drag the words and the video in the preview to move them.
+
+![Previews of six Shorts templates with different fonts, frames and decorations](assets/shorts-templates.webp)
+
+23 templates set the fonts, the places of the words, the frame and the decoration. The colours follow from the background of the video.
+
+<details>
+<summary>Show all 23 Shorts templates</summary>
+
+![Previews of the 23 Shorts templates: the standard one, 8 with serifs, 8 with sans serifs and 6 with rounded letters](assets/shorts-templates-all.webp)
+
+</details>
+
+Under "Background", "Kind" chooses what lies behind the video: an enlarged and blurred copy of it, or only its background without the notes and the keys.
 
 [YouTube treats square or vertical videos of up to three minutes as Shorts](https://support.google.com/youtube/answer/15424877?hl=en). Choose a section of a longer piece in "Part to export".
+
+### End card for Shorts
+
+![Ten end cards for Shorts in motion. The words "本編はこちら" (watch the full video) and the thumbnail appear, and an arrow grows towards the lower left](assets/shorts-endcards.webp)
+
+This card closes a Shorts video with words such as "Watch the full video" and the thumbnail of the full video. There are 14 designs, and every Shorts template but "Standard" comes with one. Choose "None" under "Design" to leave it out. The card has no sound and lasts 4 seconds unless you change "Duration" (2 to 10 seconds).
+
+The arrow points at the lower left, where YouTube shows the link. The link is not part of the file, so add it after the upload: open the Shorts video under "Content" in YouTube Studio and choose the full video as "Related video". [YouTube Help](https://support.google.com/youtube/answer/14075157?hl=en) explains who can use this.
 
 ### Thumbnail
 
 ![The thumbnail window with a stained glass background, slanted notes, a character and the title at the bottom left](assets/thumbnail.webp)
 
-Thumbnails are 1280×720. The four systems with the most notes and accidentals are laid out at a slant behind the title. There are 144 templates with the same names as those for videos, 174 backgrounds and 15 included fonts for Japanese and Latin text.
+Thumbnails are 1280×720. The four systems with the most notes and accidentals are laid out at a slant behind the title. There are 152 templates with the same names as those for videos, 202 backgrounds and 15 included fonts for Japanese and Latin text.
 
 ![Previews of 12 thumbnail templates](assets/thumbnail-templates.webp)
 
@@ -237,7 +278,9 @@ To continue a project on another PC, add images of the same names there before y
 
 **The video has another name.** If another program has the old video open, the new one gets a name like "Title (2).mp4". A failed or cancelled export leaves the old video as it was.
 
-**The template is shown as changed in an older project.** Projects from 0.4.1 or earlier have no end card, while the templates now do. The video looks the same as before. Choose the template again to add the end card.
+**The template is shown as changed in an older project.** Templates have new colours and end cards in some versions, while your project keeps its own settings. Choose the template again to get the new look.
+
+**In the scrolling view, notes do not appear one by one.** If the places of the notes cannot be read from the score, it moves evenly through each measure. The "Score" tab tells you when this happens.
 
 **There are no chapters in the description.** Add rehearsal marks in MuseScore Studio, save the score and open it again.
 

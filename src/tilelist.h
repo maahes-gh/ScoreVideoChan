@@ -17,7 +17,9 @@ struct Choice {
 class TileList : public QFrame {
   public:
     // The hint is shown while no choice is described.
-    TileList(QWidget *parent, const QString &name, const QString &hint);
+    TileList(QWidget *parent, const QString &name, const QString &hint, QSize picture = wide,
+             int columns = 6);
+    static constexpr QSize wide{132, 74}, upright{90, 160};
     ~TileList() override;
     std::function<void(const QString &key)> picked;
     std::function<void(const QString &key, QPoint)> asked; // a right click, with its place
@@ -35,6 +37,8 @@ class TileList : public QFrame {
     void nextFrame();
     void step(const Tile *, int key);
     const QString hint;
+    const QSize pictureSize;
+    const int columns;
     QList<Tile *> tiles;
     QSet<QByteArray> drawing; // have been asked for
     Tile *playing = nullptr;

@@ -16,12 +16,6 @@ inline Face spaced(Face face, double spacing) {
 }
 } // namespace Faces
 
-inline QColor mixOf(const QColor &a, const QColor &b, double part) {
-    const auto mix = [part](double x, double y) { return float(x + (y - x) * part); };
-    return QColor::fromRgbF(mix(a.redF(), b.redF()), mix(a.greenF(), b.greenF()),
-                            mix(a.blueF(), b.blueF()));
-}
-
 // What lies around the texts, for the title and for the end card.
 namespace Ornaments {
 void edges(Board &);       // a thin frame along the edges
@@ -40,6 +34,10 @@ void shine(Board &, const Board::Placed &);
 void highlight(Board &, const Board::Placed &);
 void twoColours(Board &, Board::Placed &);
 void ghost(Board &, const QString &text); // its outline, far too large
+
+// The place for another video in one of these edges, empty or with a picture of it.
+enum Edge { Thin, Round, Shifted, Marks, Brackets, Twofold, Print, Shining, Open };
+void screen(Board &, const QRectF &box, Edge, double delay, const QImage &picture = {});
 } // namespace Ornaments
 
 // Each of these draws a title at the moment of its board.

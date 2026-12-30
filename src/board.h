@@ -64,6 +64,12 @@ struct Shape {
 double even(double part);
 QColor faint(QColor, double part);
 
+inline QColor mixOf(const QColor &a, const QColor &b, double part) {
+    const auto mix = [part](double x, double y) { return float(x + (y - x) * part); };
+    return QColor::fromRgbF(mix(a.redF(), b.redF()), mix(a.greenF(), b.greenF()),
+                            mix(a.blueF(), b.blueF()));
+}
+
 struct Colours {
     QColor ink, soft; // of the texts
     QColor accent, second;

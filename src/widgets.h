@@ -1,10 +1,18 @@
 #pragma once
+#include "stage.h"
 #include "thumbnail.h"
 #include <QFontDatabase>
 #include <QtWidgets>
 #include <functional>
 
 QString timeText(int ms, bool precise = true);
+// The names of everything in a table, for a list.
+QStringList namesOf(const auto &all) {
+    QStringList names;
+    for (const auto &each : all)
+        names.append(say(each.japanese, each.inEnglish));
+    return names;
+}
 QString describe(const Scene &); // "9小節から、2段"
 // One of the shapes listed in the function, in the given colours.
 QIcon lineIcon(const QString &name, const QColor &normal, const QColor &disabled);

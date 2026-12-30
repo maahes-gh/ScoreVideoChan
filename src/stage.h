@@ -74,6 +74,7 @@ class Keyboard {
     void darken(Ground &) const;
     void placeKeys();
     void paintKeys(Ground &) const;
+    void paintSolid(Ground &);
     void settle(Ground &) const;
     void makePuffs();
     struct Key {
@@ -89,6 +90,9 @@ class Keyboard {
         double since, over; // seconds since it began and since it ended, negative before
     };
     void press(QImage &, const QList<Sounding> &) const;
+    void illuminate(const QList<Sounding> &);
+    const QVector<float> &raysOf(int key);
+    double ringing(double since, double over) const;
     void shine(const QList<Sounding> &, double time);
     void smoke(const QList<Sounding> &);
     void sparks(const QList<Sounding> &);
@@ -113,4 +117,8 @@ class Keyboard {
     QVector<float> light; // red, green and blue of every pixel between from and to
     QVector<float> haze;  // the same for the smoke, with half as many pixels each way
     QVector<float> puffs; // pictures of smoke
+    // Of keys with a height
+    QImage surface; // how much light the white keys (red) and the black ones (green) send back
+    std::array<QVector<float>, 88> rays; // how much of the light of a key gets to the others
+    QVector<float> shone;                // what falls on the white keys at this moment
 };

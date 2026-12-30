@@ -25,6 +25,11 @@ Net plain(QRgb upperLeft, QRgb upperRight, QRgb lowerLeft, QRgb lowerRight) {
     return net;
 }
 
+Net corners(Tint upperLeft, Tint upperRight, Tint lowerLeft, Tint lowerRight) {
+    return plain(colourOf(upperLeft).rgb(), colourOf(upperRight).rgb(), colourOf(lowerLeft).rgb(),
+                 colourOf(lowerRight).rgb());
+}
+
 // One colour, with the light of another one around a place in parts of the picture
 Net lit(Tint base, Tint light, double x, double y) {
     const auto one = labOf(colourOf(base).rgb()), two = labOf(colourOf(light).rgb());
@@ -403,6 +408,49 @@ const QList<Gradient> &gradients() {
          635},
         {"桜の絹", "Cherry silk", false, lit({0.963, 0.012, 358}, {0.937, 0.022, 350}, 0.5, 0.6), .24,
          .022, 639},
+        // Two neighbours or opposites on the colour wheel that melt into each other
+        {"花の雨", "Rain of blossoms", false, lit({0.968, 0.016, 352}, {0.935, 0.034, 262}, 0.85, 0.85),
+         .12, 0, 643},
+        {"真珠貝", "Mother of pearl", false, lit({0.972, 0.008, 70}, {0.948, 0.02, 318}, 0.2, 0.9), .12,
+         0, 647},
+        {"街の灯り", "Lights of a town", false, lit({0.958, 0.012, 62}, {0.925, 0.034, 32}, 0.85, 0.1),
+         .12, 0, 651},
+        {"桃と蜜柑", "Peach and orange", false, lit({0.968, 0.02, 12}, {0.945, 0.044, 76}, 0.9, 0.1), .12,
+         0, 655},
+        {"根雪", "Lasting snow", false, lit({0.975, 0.006, 225}, {0.945, 0.022, 200}, 0.5, 1), .12, 0,
+         659},
+        {"秋桜の野", "Field of cosmos", false, lit({0.968, 0.017, 350}, {0.935, 0.036, 315}, 0.15, 0.9),
+         .12, 0, 663},
+        {"宝石箱", "Jewel box", false, lit({0.968, 0.016, 92}, {0.935, 0.032, 18}, 0.85, 0.85), .12, 0,
+         667},
+        {"電子の空", "Electric sky", false, lit({0.965, 0.015, 285}, {0.93, 0.036, 328}, 0.9, 0.15), .12,
+         0, 671},
+        {"氷の結晶", "Crystal of ice", false, lit({0.97, 0.012, 215}, {0.935, 0.034, 268}, 0.2, 0.2), .12,
+         0, 675},
+        {"画面の空", "Sky on a screen", false, lit({0.968, 0.016, 172}, {0.94, 0.032, 270}, 0.9, 0.9),
+         .12, 0, 679},
+        {"晴天", "Clear day", false, lit({0.974, 0.01, 205}, {0.925, 0.042, 242}, 0.3, 0), .12, 0, 683},
+        {"朝の便り", "Morning letter", false, lit({0.97, 0.012, 85}, {0.945, 0.024, 212}, 0.9, 0.9), .12,
+         0, 687},
+        {"雨上がりの虹", "Rainbow after rain", false,
+         corners({0.962, 0.022, 10}, {0.968, 0.026, 95}, {0.955, 0.024, 290}, {0.958, 0.024, 190}), .12,
+         0, 691},
+        {"砂浜", "Sands", false, lit({0.966, 0.018, 85}, {0.935, 0.034, 205}, 0.5, 0), .12, 0, 695},
+        {"暮れ残り", "Last of the daylight", false, lit({0.964, 0.024, 48}, {0.93, 0.036, 305}, 0.5, 0),
+         .12, 0, 699},
+        {"ひまわりの空", "Sky above sunflowers", false,
+         lit({0.974, 0.02, 95}, {0.928, 0.042, 235}, 0.8, 0), .12, 0, 703},
+        {"色とりどり", "Every colour", false,
+         corners({0.958, 0.024, 230}, {0.96, 0.024, 350}, {0.968, 0.026, 100}, {0.958, 0.024, 160}), .12,
+         0, 707},
+        {"天の川", "Milky Way", true, lit({0.255, 0.05, 268}, {0.37, 0.055, 305}, 0.75, 0.05), .12, 0,
+         711},
+        {"柘榴石", "Garnet", true, lit({0.225, 0.05, 8}, {0.34, 0.075, 42}, 0.8, 0.95), .12, 0, 715},
+        {"胡桃の木", "Walnut tree", true, lit({0.235, 0.026, 58}, {0.33, 0.042, 98}, 0.15, 0.1), .12, 0,
+         719},
+        {"深煎り", "Roasted beans", true, lit({0.225, 0.018, 40}, {0.34, 0.045, 64}, 0.5, 1), .12, 0,
+         723},
+        {"硬玉", "Jadeite", true, lit({0.23, 0.036, 162}, {0.345, 0.05, 200}, 0.85, 0.1), .12, 0, 727},
     };
     return all;
 }

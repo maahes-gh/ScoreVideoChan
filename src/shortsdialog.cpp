@@ -1,15 +1,40 @@
 #include "shortsdialog.h"
-#include "opening.h"
 #include "exportdialog.h"
+#include "opening.h"
 #include <QtConcurrent>
 
-static constexpr int longest = 180000; // what YouTube takes as a Short
+static constexpr int longest = 180000;      // what YouTube takes as a Short
+static constexpr int finaleComplete = 2600; // ms after which nothing arrives on the last card
+
+// A frame in the size of a small picture, on any thread.
+static QImage pictureOf(const Data &data, const Plan &plan, const Shorts &shorts, int ms, QSize size) {
+    try {
+        thread_local std::weak_ptr<Assets> last;
+        thread_local std::unique_ptr<Upright> painter;
+        if (last.lock() != data) {
+            painter = std::make_unique<Upright>(*data);
+            last = data;
+        }
+        return painter->frame(plan, shorts, ms)
+            .scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    } catch (const QString &) { // the preview tells what is wrong
+        return {};
+    }
+}
+
+static QLabel *hintOf(const QString &text) {
+    auto hint = new QLabel(text);
+    hint->setObjectName("hint");
+    hint->setWordWrap(true);
+    return hint;
+}
 
 ShortsDialog::ShortsDialog(QWidget *parent, Data d, const Plan &plan)
     : PartDialog(parent, plan.edit.shorts, Shorts::size, &Shorts::video, videoZoom, "shorts"), data(d),
       whole(upToMusic(plan)), shown(whole), painter(std::make_shared<Upright>(*d)),
       part(new ExtentBox(d, whole)), rate(rateBox(plan.edit.fps)) {
     setWindowTitle(say("Shorts動画", "Shorts video"));
+    setAcceptDrops(true);
     pool.setMaxThreadCount(1);
     canvas->setToolTip(PartCanvas::tip(say("動画", "video")));
     player.load(data);
@@ -130,6 +155,29 @@ bool ShortsDialog::eventFilter(QObject *object, QEvent *event) {
 }
 
 void ShortsDialog::buildSettings(QVBoxLayout *layout) {
+    addSection(layout, say("テンプレート", "Template"), "template")->form->addRow(templates);
+    templates->settings = [this] {
+        auto edit = whole.edit; // its look is behind the pictures in the list
+        edit.shorts = settings;
+        return edit;
+    };
+    templates->chosen = [this](const Edit &edit, const Templates::Look &) {
+        settings = edit.shorts;
+        showSettings();
+    };
+    templates->kept = [this](const QString &key) {
+        settings.origin = key;
+        showSettings();
+    };
+    templates->reset = [this] {
+        settings = usual();
+        showSettings();
+    };
+    templates->setResetTip(
+        say("Shortsの設定をまとめて初期値に戻します。文字と出力する範囲は残ります。\n"
+            "1つだけ戻すときは、その設定を右クリックします。",
+            "Goes back to the defaults for Shorts. The texts and the part to export stay.\nFor a "
+            "single setting, right-click it."));
     addTexts(layout);
     auto form = addFonts(
         layout,
@@ -140,22 +188,14 @@ void ShortsDialog::buildSettings(QVBoxLayout *layout) {
         say("自動では、動画の大きさと位置に合わせて文字を置きます。\n文字を動かすと手動に変わります。",
             "Automatic places the texts beside the video wherever it is.\nMoving a text changes this to "
             "by hand."));
-    auto ink = new ComboBox;
-    ink->addItems({say("自動 (背景に合わせる)", "Automatic (from the background)"), say("黒", "Black"),
-                   say("白", "White")});
-    connect(ink, &QComboBox::activated, this, [this](int choice) {
-        settings.ink = choice;
-        changed();
-    });
-    inputs.append([this, ink] { ink->setCurrentIndex(settings.ink); });
-    addSetting(form, say("文字の色", "Colour"), ink,
-               {[] { return say("自動", "automatic"); }, [this] { return settings.ink == 0; },
-                [this] {
-                    settings.ink = 0;
-                    showSettings();
-                }});
+    addChoice(form, say("文字の色", "Colour"),
+              {say("自動 (背景に合わせる)", "Automatic (from the background)"), say("黒", "Black"),
+               say("白", "White")},
+              [](Shorts &s) -> int & { return s.ink; });
     addVideo(layout);
+    addDecor(layout);
     addGround(layout);
+    addFinale(layout);
     form = addSection(layout, say("出力する範囲", "Part to export"), "extent")->form;
     form->addRow(part);
     part->changed = [this] {
@@ -169,18 +209,6 @@ void ShortsDialog::buildSettings(QVBoxLayout *layout) {
                 [this] { rate->setCurrentIndex(0); }});
     connect(rate, &QComboBox::currentIndexChanged, this, [this] { showSettings(); });
     addSection(layout, say("保存先", "Save as"), "place")->form->addRow(place);
-    layout->addSpacing(8);
-    resetButton->setText(say("すべて初期値に戻す", "All defaults"));
-    resetButton->setObjectName("quiet");
-    resetButton->setAutoDefault(false);
-    resetButton->setToolTip(
-        say("文字と出力する範囲は残ります。\n1つだけ戻すときは、その設定を右クリックします。",
-            "The texts and the part to export stay.\nFor a single setting, right-click it."));
-    connect(resetButton, &QPushButton::clicked, this, [this] {
-        settings = usual();
-        showSettings();
-    });
-    layout->addWidget(resetButton);
     layout->addStretch();
 }
 
@@ -188,6 +216,7 @@ void ShortsDialog::addVideo(QVBoxLayout *layout) {
     const auto name = say("動画", "Video");
     auto form = addSection(layout, name, "video")->form;
     addPlace(form, Thumbnail::Figure, name);
+    addChoice(form, say("枠", "Frame"), namesOf(rims()), [](Shorts &s) -> int & { return s.frame; });
     addNumber(form, say("角の丸み", "Round corners"), {0, 100}, 5,
               [](Shorts &s) -> int & { return s.corner; });
     addNumber(form, say("影", "Shadow"), {0, 100}, 5, [](Shorts &s) -> int & { return s.shadow; });
@@ -195,16 +224,170 @@ void ShortsDialog::addVideo(QVBoxLayout *layout) {
 
 void ShortsDialog::addGround(QVBoxLayout *layout) {
     auto form = addSection(layout, say("背景", "Background"), "ground")->form;
-    addNumber(form, say("ぼかし", "Blur"), {0, 100}, 5, [](Shorts &s) -> int & { return s.blur; })
-        ->setToolTip(
-            say("背景は、同じ動画を拡大したものです。", "The background is the same video, enlarged."));
+    addChoice(form, say("種類", "Kind"),
+              {say("動画を拡大", "The video, enlarged"), say("動画の背景だけ", "Only its background")},
+              [](Shorts &s) -> int & { return s.behind; })
+        ->setToolTip(say("「動画の背景だけ」にすると、楽譜や鍵盤の拡大した影が入らず、すっきりします。",
+                         "Only its background leaves out the large shades of the notes and the keys."));
+    enlarging.append(
+        addNumber(form, say("ぼかし", "Blur"), {0, 100}, 5, [](Shorts &s) -> int & { return s.blur; }));
     addNumber(form, say("濃さ", "Strength"), {0, 100}, 5, [](Shorts &s) -> int & { return s.strength; })
         ->setToolTip(
             say("下げるほど透明になり、紙の色に近づきます。",
                 "The lower, the more transparent it is, until only the colour of paper is left."));
-    addNumber(form, say("拡大", "Zoom"), enlarged, 5, [](Shorts &s) -> int & { return s.zoom; });
+    enlarging.append(
+        addNumber(form, say("拡大", "Zoom"), enlarged, 5, [](Shorts &s) -> int & { return s.zoom; }));
     addNumber(form, say("明るさ", "Light"), {-Shorts::lightest, Shorts::lightest}, 2,
               [](Shorts &s) -> int & { return s.light; });
+}
+
+void ShortsDialog::addDecor(QVBoxLayout *layout) {
+    auto form = addSection(layout, say("飾り", "Decoration"), "decor")->form;
+    addChoice(form, say("種類", "Kind"), namesOf(decors()), [](Shorts &s) -> int & { return s.decor; });
+    addChoice(form, say("差し色", "Accent"), namesOf(glows), [](Shorts &s) -> int & { return s.colour; })
+        ->setToolTip(say(
+            "飾りと枠の色です。「自動」では、動画のタイトルと同じ差し色になります。",
+            "Of the decoration and the frame. Automatic takes the accent of the title of the video."));
+}
+
+// ---------------------------------------------------------------- The end card
+
+void ShortsDialog::addFinale(QVBoxLayout *layout) {
+    const auto name = say("エンドカード", "End card");
+    auto form = addSection(layout, name, "finale")->form;
+    const auto needed = [this](auto *widget) { // means nothing without a card
+        finaleParts.append(widget);
+        return widget;
+    };
+    finaleButton->setObjectName("menu");
+    finaleButton->setAutoDefault(false);
+    finaleButton->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    finaleButton->setToolTip(
+        say("見本の一覧から、デザインを選びます。", "Opens a list with pictures of all designs."));
+    connect(finaleButton, &QPushButton::clicked, this, [this] { openFinales(); });
+    const auto nameOf = [](const Shorts &s) {
+        const auto &design = finales()[s.finale.design];
+        return say(design.japanese, design.inEnglish);
+    };
+    inputs.append([this, nameOf] { finaleButton->setText(nameOf(settings)); });
+    addSetting(form, say("デザイン", "Design"), finaleButton,
+               {[nameOf] { return nameOf({}); },
+                [this] { return !settings.finale.on(); },
+                [this] {
+                    settings.finale.design = 0;
+                    showSettings();
+                },
+                {},
+                false,
+                [this, nameOf] {
+                    return back([](Shorts &a, Shorts &b) { a.finale.design = b.finale.design; }, nameOf);
+                }});
+    for (const auto &[label, member] : {std::pair{say("メッセージ", "Message"), &Finale::title},
+                                        {say("ひとこと", "Request"), &Finale::subtitle}}) {
+        auto input = new QLineEdit;
+        const auto written = [member] { return wordsOf(Finale{}).*member; };
+        const auto write = [this, member](const QString &text, Step step) {
+            changeFinale(
+                [&](Finale &f) {
+                    f = wordsOf(f); // the other one stays as it is shown
+                    f.*member = text;
+                    const auto all = wordsOf(Finale{});
+                    f.named = f.title != all.title || f.subtitle != all.subtitle;
+                },
+                step);
+        };
+        connect(input, &QLineEdit::textEdited, this, [this, write, input](const QString &text) {
+            goOn(input);
+            write(text, Typing);
+        });
+        inputs.append([this, input, member] {
+            if (const auto text = wordsOf(settings.finale).*member; input->text() != text) {
+                input->setText(text);
+                input->setCursorPosition(0);
+            }
+        });
+        addSetting(form, label, input,
+                   {written, [=] { return input->text() == written(); },
+                    [=] { write(written(), Single); }, say("いつもの言葉に戻す", "Use the usual words"),
+                    true});
+    }
+    auto picture =
+        needed(new QCheckBox(say("本編のサムネイルを見せる", "Show the thumbnail of the video")));
+    picture->setToolTip(say("「サムネイル」で作った画像を、カードの中央に置きます。",
+                            "Puts the picture from the window for the thumbnail on the card."));
+    connect(picture, &QCheckBox::toggled, this, [this](bool on) {
+        if (!updating)
+            changeFinale([on](Finale &f) { f.picture = on; });
+    });
+    inputs.append([this, picture] { picture->setChecked(settings.finale.picture); });
+    form->addRow(picture);
+    needed(addChoice(form, say("差し色", "Accent"), namesOf(glows),
+                     [](Shorts &s) -> int & { return s.finale.colour; }));
+    needed(addNumber(
+        form, say("表示時間", "Duration"), Finale::lengths, 500,
+        [](Shorts &s) -> int & { return s.finale.lasts; }, " ms"));
+    auto look = needed(new QPushButton(say("試す", "Try it")));
+    look->setAutoDefault(false);
+    look->setToolTip(say("範囲の終わりから再生します。", "Plays from the end of the part."));
+    connect(look, &QPushButton::clicked, this, [this] {
+        player.pause();
+        player.seek(qMax(shown.from, shown.musicEnd() - 1000));
+        player.toggle();
+    });
+    form->addRow(look);
+    form->addRow(hintOf(say(
+        "矢印は、Shortsの画面で「関連動画」のリンクが出る左下を指します。投稿したあと、YouTube "
+        "Studioの「コンテンツ」でこの動画を開き、「関連動画」に本編を設定してください。",
+        "The arrow points at the lower left, where Shorts show the link to a related video. After the "
+        "upload, open the Short in YouTube Studio and set the whole video as “Related video”.")));
+}
+
+// Words and the picture need a card.
+void ShortsDialog::changeFinale(const std::function<void(Finale &)> &alter, Step step) {
+    alter(settings.finale);
+    if (!settings.finale.on())
+        settings.finale.design = Finales::Centred;
+    changed(step);
+}
+
+// Each picture shows a design with the texts, the background and the thumbnail of this piece.
+void ShortsDialog::openFinales() {
+    player.pause();
+    if (!finaleList) {
+        finaleList = new TileList(
+            this, say("デザインの一覧", "List of designs"),
+            say("見本に触れると、動きを確かめられます。", "Point at a picture to see how it moves."),
+            TileList::upright, 8);
+        finaleList->picked = [this](const QString &key) {
+            settings.finale.design = key.toInt();
+            showSettings();
+            if (shown.outro > 0) // it is chosen to be seen
+                player.seek(qMin(shown.to - 1, shown.musicEnd() + finaleComplete));
+        };
+    }
+    QList<Choice> choices;
+    for (int i = 0; i < finales().size(); ++i) {
+        const auto &design = finales()[i];
+        auto shorts = settings;
+        shorts.finale.design = i;
+        const auto plan = cut(whole, shorts, data->music);
+        auto edit = whole.edit;
+        edit.shorts = shorts;
+        const int from = plan.outro ? plan.musicEnd() : plan.to - 1, last = plan.to - 1 - from;
+        choices.append(
+            {QString::number(i), say(design.japanese, design.inEnglish),
+             say(design.about, design.aboutInEnglish), say(design.group, design.groupInEnglish),
+             "finale/" + data->hash.toLatin1() + data->credits.title.toUtf8() +
+                 QJsonDocument(encodeEdit(edit, Gallery::home())).toJson(QJsonDocument::Compact),
+             [d = data, plan, shorts, from, last](QSize picture, int ms) {
+                 return pictureOf(d, plan, shorts, from + qMin(last, ms < 0 ? finaleComplete : ms),
+                                  picture);
+             },
+             last > 0 ? last + 1 : 0});
+    }
+    finaleList->fill(choices);
+    finaleList->mark(QString::number(settings.finale.design));
+    finaleList->open(finaleButton);
 }
 
 void ShortsDialog::buildButtons(QVBoxLayout *layout) {
@@ -226,12 +409,9 @@ void ShortsDialog::buildButtons(QVBoxLayout *layout) {
 }
 
 Shorts ShortsDialog::usual() const {
-    Shorts result;
-    result.named = settings.named;
-    result.title = settings.title;
-    result.subtitle = settings.subtitle;
-    result.extent = settings.extent;
-    return result;
+    Shorts first;
+    first.origin = Templates::standard;
+    return restyled(settings, first);
 }
 
 Shorts ShortsDialog::written() const {
@@ -240,6 +420,27 @@ Shorts ShortsDialog::written() const {
     result.subtitle = data->credits.composer.isEmpty() ? data->music.composer : data->credits.composer;
     return result;
 }
+
+std::optional<Back> ShortsDialog::back(const Copy &copy, const std::function<QString(Shorts &)> &words) {
+    return templates->back([&](Edit &a, Edit &b) { copy(a.shorts, b.shorts); },
+                           [&](Edit &e) { return words(e.shorts); },
+                           [this](const Edit &next) {
+                               settings = next.shorts;
+                               showSettings();
+                           });
+}
+
+static QString templateIn(const QDropEvent *e) {
+    const auto file = e->mimeData()->urls().value(0).toLocalFile();
+    return QFileInfo(file).suffix().toLower() == Templates::sharedType ? file : QString();
+}
+
+void ShortsDialog::dragEnterEvent(QDragEnterEvent *e) {
+    if (!templateIn(e).isEmpty())
+        e->acceptProposedAction();
+}
+
+void ShortsDialog::dropEvent(QDropEvent *e) { templates->receive(templateIn(e)); }
 
 // The middle of the video sticks to the quarters of the picture.
 void ShortsDialog::moveThird(QPointF way, double reach) {
@@ -256,11 +457,17 @@ void ShortsDialog::moveThird(QPointF way, double reach) {
 void ShortsDialog::refresh() {
     if (player.playing())
         player.pause();
-    shown = cut(whole, settings.extent, data->music);
+    shown = cut(whole, settings, data->music);
     shown.edit.fps = fps(); // for going on by one frame
     player.pos = qBound(shown.from, player.pos, shown.to - 1);
     follow();
-    resetButton->setEnabled(!(settings == usual()));
+    auto first = usual();
+    first.origin = settings.origin;
+    templates->refresh(settings == first);
+    for (auto box : enlarging)
+        box->setEnabled(settings.behind == Shorts::Enlarged);
+    for (auto widget : finaleParts)
+        widget->setEnabled(settings.finale.on());
     if (shown.to - shown.from > longest)
         note->setText(
             say("長さが3分を超えています。YouTubeでShortsとして扱われるのは3分までです。"

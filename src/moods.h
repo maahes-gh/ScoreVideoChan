@@ -72,7 +72,8 @@ enum class Moves {
 };
 // What the music changes: the light of the background, its colour together with that of the
 // keys, and the light above the keys.
-enum Effects { None, Loud = 1, Keyed = 2, Tall = 4, Bright = 8 };
+// Solid keys can be seen from the front.
+enum Effects { None, Loud = 1, Keyed = 2, Tall = 4, Bright = 8, Solid = 16 };
 struct Style {
     int title = Printed;
     int effects = None;
@@ -91,6 +92,8 @@ struct Motion {
     int mesh = Backdrop::paper;
     Keys keys = {};
     int sheets = 0, travel = 0;
+    int ahead = still; // how clear the coming notes are if the score flows, see Flow
+    static constexpr int still = -1;
 };
 
 // A mood of the music, for the video and the thumbnail that goes with it.
@@ -143,5 +146,8 @@ inline const QString antique("Zen Antique"), old("Zen Old Mincho"), rounded("LIN
 }
 
 QList<Group> newer(); // pale ones first, then the dark ones
-constexpr int paleOfNewer = 3;
+constexpr int paleOfNewer = 4;
+
+QList<Templates::Look> uprights(); // the layouts for Shorts
+QString uprightOf(const Mood &);   // the key of the one that goes with a mood
 } // namespace Moods

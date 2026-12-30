@@ -74,7 +74,8 @@ void flood(Raster &r, std::vector<std::pair<int, qint16>> current, int limit) {
 }
 } // namespace
 
-void assignInk(Assets &a, int page, QSvgRenderer &svg, const QList<QRectF> &staves, const Marks &marks) {
+void assignInk(Assets &a, int page, QSvgRenderer &svg, const QList<QRectF> &staves, const Marks &marks,
+               QList<Drawn> &drawn) {
     const auto view = svg.viewBoxF();
     const double scale = qMin(rasterWidth / view.width(), rasterHeight / view.height());
     const QSize size(qCeil(view.width() * scale), qCeil(view.height() * scale));
@@ -125,6 +126,22 @@ void assignInk(Assets &a, int page, QSvgRenderer &svg, const QList<QRectF> &stav
     if (seeds.empty())
         return;
     flood(r, std::move(seeds), qRound(space * 15 * scale));
+
+    // An element belongs to the system that has most of its ink.
+    for (auto &item : drawn) {
+        const auto rect = pixels(item.box);
+        QHash<int, int> votes;
+        for (int y = rect.top(); y <= rect.bottom(); ++y)
+            for (int x = rect.left(); x <= rect.right(); ++x)
+                if (const auto p = size_t(r.at(x, y)); r.ink[p] && r.owner[p] != unassigned)
+                    ++votes[r.owner[p]];
+        int most = 0;
+        for (auto it = votes.cbegin(); it != votes.cend(); ++it)
+            if (it.value() > most) {
+                most = it.value();
+                item.system = it.key();
+            }
+    }
 
     QHash<int, QRect> found;
     for (int y = 0; y < r.height; ++y) {

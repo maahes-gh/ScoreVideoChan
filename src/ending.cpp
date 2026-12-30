@@ -9,8 +9,6 @@ using namespace Ornaments;
 
 constexpr QChar joiner(0x2060); // cannot be seen and keeps a line from breaking
 
-enum Edge { Thin, Round, Shifted, Marks, Brackets, Twofold, Print, Shining, Open };
-
 struct Layout {
     enum Way { Beside, Mirrored, Below }; // where the message is, seen from the videos
     Way way = Below;
@@ -42,7 +40,6 @@ class Closing {
     };
     Placed place(const Layout &);
     void write(const Placed &);
-    void video(const QRectF &box, Edge edge, double delay);
 
     Board &b;
     const Ending &e;
@@ -145,7 +142,7 @@ Closing::Placed Closing::place(const Layout &l) {
 void Closing::write(const Placed &all) {
     const auto &l = all.layout;
     for (int i = 0; i < all.videos.size(); ++i)
-        video(all.videos[i], l.edge, l.delay + .3 + i * .15);
+        screen(b, all.videos[i], l.edge, l.delay + .3 + i * .15);
     if (all.heading)
         b.write(*all.heading, all.headingAt, b.colours.soft, l.delay + .45, false);
     b.write(all.words);
@@ -188,71 +185,6 @@ void Closing::bell(const QRectF &box, double part) {
     b.p.drawPath(shape);
     b.p.drawEllipse(QPointF(0, -23), 4, 4);
     b.p.drawPie(QRectF(-7, 10, 14, 14), 180 * 16, 180 * 16);
-    b.p.restore();
-}
-
-void Closing::video(const QRectF &box, Edge edge, double delay) {
-    const double part = b.near(delay, .9), line = 2.2;
-    const auto &c = b.colours;
-    if (part <= 0)
-        return;
-    const auto paper = c.dark ? faint(c.field, .6) : faint(Qt::white, .66);
-    const double corner = edge == Round || edge == Shining ? 22 * b.scale : 0;
-    const auto place = [&](const QRectF &r, double round) { b.p.drawRoundedRect(r, round, round); };
-    b.p.save();
-    b.p.setOpacity(even((b.time - delay) / .45));
-    b.p.translate(0, 44 * (1 - part));
-    if (edge == Shifted) // a solid shadow
-        b.p.fillRect(box.translated(18 * b.scale * part, 18 * b.scale * part), faint(c.accent, .42));
-    if (edge == Print) {
-        const auto sheet = box.adjusted(-20 * b.scale, -20 * b.scale, 20 * b.scale, 58 * b.scale);
-        b.shade(sheet, 0, .8);
-        b.p.fillRect(sheet, c.dark ? mixOf(c.paper, c.ink, .84) : QColor(Qt::white));
-    } else if (edge == Round) {
-        b.shade(box, corner, .7);
-    } else if (edge == Shining) {
-        b.p.setBrush(Qt::NoBrush);
-        for (int i = 1; i <= 9; ++i) {
-            const double far = i * 3.2;
-            b.p.setPen(QPen(faint(c.accent, .13 * (1 - i / 10.) * (.85 + .15 * b.swing(3.4))), 6.4));
-            place(box.adjusted(-far, -far, far, far), corner + far);
-        }
-    }
-    b.p.setPen(Qt::NoPen);
-    b.p.setBrush(edge == Print || edge == Shifted ? mixOf(c.paper, c.field, .85) : paper);
-    place(box, corner);
-    b.p.setBrush(Qt::NoBrush);
-    b.p.setPen(QPen(faint(c.accent, .85), line, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin));
-    if (edge == Thin || edge == Round || edge == Shining || edge == Shifted)
-        place(box, corner);
-    if (edge == Twofold) {
-        place(box, 0);
-        b.p.setPen(QPen(faint(c.ink, .5), 1.4));
-        place(box.adjusted(-11, -11, 11, 11), 0);
-    }
-    if (edge == Open)
-        for (const double y : {box.top(), box.bottom()})
-            b.rule(box.center().x(), y, box.width(), c.accent, 3, b.in(delay + .1, .9));
-    if (edge == Marks || edge == Brackets) {
-        const double open = b.in(delay, 1), arm = (edge == Marks ? 46 : 74) * b.scale;
-        const double far = 16 * b.scale + 60 * (1 - open);
-        const auto around = box.adjusted(-far, -far, far, far);
-        b.p.setPen(QPen(c.accent, edge == Marks ? 5 : 7, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin));
-        for (const double x : {1., -1.})
-            for (const double y : {1., -1.}) {
-                if (edge == Brackets && x != y)
-                    continue;
-                const QPointF at(x > 0 ? around.left() : around.right(),
-                                 y > 0 ? around.top() : around.bottom());
-                b.p.drawPolyline(QPolygonF({at + QPointF(0, y * arm), at, at + QPointF(x * arm, 0)}));
-            }
-    }
-    // Until something lies over it, it tells that a video goes here.
-    const double r = box.height() * .085;
-    const QPointF at = box.center();
-    b.p.setPen(Qt::NoPen);
-    b.p.setBrush(faint(c.ink, .22));
-    b.p.drawPolygon(QPolygonF({at + QPointF(-r * .7, -r), at + QPointF(r, 0), at + QPointF(-r * .7, r)}));
     b.p.restore();
 }
 

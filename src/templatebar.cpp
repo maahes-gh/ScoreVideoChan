@@ -11,7 +11,9 @@ TemplateBar::TemplateBar(Templates::Kind k)
           "more", say("テンプレートの保存、共有、初期化", "Save, share or reset the template"))),
       list(new TileList(this, say("テンプレートの一覧", "List of templates"),
                         say("右クリックすると、新しい楽譜で最初に使う既定のテンプレートにできます。",
-                            "Right-click one to make it the default for new scores."))) {
+                            "Right-click one to make it the default for new scores."),
+                        k == Templates::Uprights ? TileList::upright : TileList::wide,
+                        k == Templates::Uprights ? 8 : 6)) {
     list->picked = [this](const QString &key) { choose(key); };
     list->asked = [this](const QString &key, QPoint place) { offerDefault(key, place); };
     auto layout = new QVBoxLayout(this);
@@ -180,7 +182,9 @@ void TemplateBar::tell(const QString &text) {
 void TemplateBar::open() {
     read(); // another window may have changed them
     QList<Choice> choices;
-    for (const auto &look : presets + own)
+    for (auto look : presets + own) {
+        if (kind == Templates::Uprights) // on the video as it is now
+            look.edit = Templates::apply(kind, Templates::only(Templates::Video, settings()), look);
         choices.append(
             {look.key, look.name, look.about,
              look.preset ? look.group : say("保存したテンプレート", "Your templates"),
@@ -194,6 +198,7 @@ void TemplateBar::open() {
                      return QImage();
                  }
              }});
+    }
     list->fill(choices);
     list->mark(now, Templates::chosen(kind));
     list->open(button);
@@ -234,15 +239,20 @@ void TemplateBar::save() {
     auto layout = new QVBoxLayout(&dialog);
     layout->setContentsMargins(24, 20, 24, 20);
     layout->setSpacing(12);
-    layout->addWidget(new QLabel(
-        kind == Templates::Video ? say("今の設定をテンプレートとして保存します。\n"
-                                       "分割と結合、キーフレーム、音声、サムネイルは含みません。",
-                                       "Saves the current settings as a template.\n"
-                                       "Splits, joins, keyframes, audio and the thumbnail are left out.")
-                                 : say("今のサムネイルの設定をテンプレートとして保存します。\n"
-                                       "入力した文字と楽譜の場所は含みません。",
-                                       "Saves the current settings of the thumbnail as a template.\n"
-                                       "The texts and the place in the score are left out.")));
+    const std::array about{
+        say("今の設定をテンプレートとして保存します。\n"
+            "分割と結合、キーフレーム、音声、サムネイル、Shortsは含みません。",
+            "Saves the current settings as a template.\n"
+            "Splits, joins, keyframes, audio, the thumbnail and the Short are left out."),
+        say("今のサムネイルの設定をテンプレートとして保存します。\n"
+            "入力した文字と楽譜の場所は含みません。",
+            "Saves the current settings of the thumbnail as a template.\n"
+            "The texts and the place in the score are left out."),
+        say("今のShortsの設定をテンプレートとして保存します。\n"
+            "入力した文字と出力する範囲は含みません。",
+            "Saves the current settings of the Short as a template.\n"
+            "The texts and the part to export are left out.")};
+    layout->addWidget(new QLabel(about[size_t(kind)]));
     const auto begun = origin();
     auto input = new QLineEdit(begun && !begun->preset ? begun->name : QString());
     input->setMaxLength(60);
@@ -319,14 +329,14 @@ void TemplateBar::receive(const QString &file) {
             tell(done);
             return;
         }
+        const std::array where{
+            say("編集画面の「テンプレート」で選べます。", "Choose it in Template beside the preview."),
+            say("サムネイルの画面の「テンプレート」で選べます。",
+                "Choose it in Template in the window for the thumbnail."),
+            say("Shorts動画の画面の「テンプレート」で選べます。",
+                "Choose it in Template in the window for Shorts.")};
         QMessageBox box(QMessageBox::Information, receiveAction->text(),
-                        done + "\n" +
-                            (other == Templates::Video
-                                 ? say("編集画面の「テンプレート」で選べます。",
-                                       "Choose it in Template beside the preview.")
-                                 : say("サムネイルの画面の「テンプレート」で選べます。",
-                                       "Choose it in Template in the window for the thumbnail.")),
-                        QMessageBox::NoButton, window());
+                        done + "\n" + where[size_t(other)], QMessageBox::NoButton, window());
         showBox(box, box.addButton("OK", QMessageBox::AcceptRole));
     } catch (const QString &error) {
         showWarning(window(), receiveAction->text(), error);

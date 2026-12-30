@@ -222,6 +222,10 @@ Colours::Colours(const Tone &tone, const QColor &light, int chosen) {
     accent = colourOf({dark ? .8 : .65, tint.chroma * .85, hue(0)});
     second = colourOf({dark ? .78 : .66, tint.chroma * (dark ? .8 : .85), hue(-48)});
     field = colourOf({dark ? .36 : .925, tint.chroma * (dark ? .42 : .3), hue(0)});
+    if (dark) { // yellow and orange would be a muddy brown, so it is mostly a lighter ground
+        const auto ground = tintOf(paper);
+        field = mixOf(colourOf({.34, qMin(ground.chroma * 2, .075), ground.hue}), field, .15);
+    }
 }
 
 void TitleCard::Store::tidy() {

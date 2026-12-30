@@ -2,6 +2,7 @@
 #include <QDomDocument>
 #include <cmath>
 #include <numeric>
+#include "flow.h"
 #include "layout.h"
 #include "parts.h"
 
@@ -140,6 +141,7 @@ static QVector<QRectF> readPositions(Assets &a, const QString &file, int pages, 
             ids.insert(int(number("id")), int(staves.size() - 1));
             places.insert(int(number("id")), int(measures.size()));
             measures.append(int(staves.size() - 1));
+            a.measures.append({measures.last(), box.left(), box.right()});
         } else if (xml.name() == u"event") {
             int id = int(number("elid")), ms = int(number("position"));
             if (!ids.contains(id) || (!a.beats.empty() && ms < a.beats.last()))
@@ -199,6 +201,43 @@ static void fitPositions(Assets &a, QVector<QRectF> &staves, const QByteArray &f
     a.firstStaff *= coarse;
     for (auto &box : staves)
         box = {box.topLeft() * coarse, box.size() * coarse};
+    for (auto &measure : a.measures) {
+        measure.left *= coarse;
+        measure.right *= coarse;
+    }
+}
+
+void readSteps(Assets &a, const QString &file) {
+    a.steps.clear();
+    QFile f(file);
+    if (!f.open(QIODevice::ReadOnly) || f.size() > 64000000)
+        return;
+    QXmlStreamReader xml(&f);
+    QHash<int, Step> places;
+    QList<Step> steps;
+    while (!xml.atEnd()) {
+        if (xml.readNext() != QXmlStreamReader::StartElement)
+            continue;
+        const auto attr = xml.attributes();
+        const auto number = [&](const char *key) { return attr.value(QLatin1String(key)).toDouble(); };
+        if (xml.name() == u"element") {
+            const QPointF at = QPointF(number("x"), number("y")) * a.unit;
+            const auto found = std::ranges::find_if(a.systems, [&](const System &s) {
+                return s.page == int(number("page")) && qAbs(s.staves.top() - at.y()) < 2;
+            });
+            if (found != a.systems.end())
+                places.insert(int(number("id")), {0, int(found - a.systems.begin()), at.x()});
+        } else if (xml.name() == u"event") {
+            const auto place = places.constFind(int(number("elid")));
+            const int ms = int(number("position"));
+            if (place == places.cend() || ms < 0 || (!steps.isEmpty() && ms < steps.last().ms))
+                return;
+            steps.append(*place);
+            steps.last().ms = ms;
+        }
+    }
+    if (!xml.hasError())
+        a.steps = steps;
 }
 
 // In document order, so that the parts of one spanner stay neighbours.
@@ -275,6 +314,41 @@ static QList<QLineF> joinSpanners(const QList<Named> &named, double unit) {
     return links;
 }
 
+static Drawn::Kind kindOf(const QString &cls) {
+    static const QHash<QString, Drawn::Kind> kinds{{"", Drawn::Fixed},
+                                                   {"StaffLines", Drawn::Fixed},
+                                                   {"BarLine", Drawn::Fixed},
+                                                   {"VoltaSegment", Drawn::Fixed},
+                                                   {"SystemDivider", Drawn::Fixed},
+                                                   {"Bracket", Drawn::Header},
+                                                   {"InstrumentName", Drawn::Header},
+                                                   {"MeasureNumber", Drawn::Header},
+                                                   {"Clef", Drawn::Header},
+                                                   {"KeySig", Drawn::Header},
+                                                   {"TimeSig", Drawn::Header},
+                                                   {"Note", Drawn::Head},
+                                                   {"Stem", Drawn::Stem},
+                                                   {"StemSlash", Drawn::Stem},
+                                                   {"Hook", Drawn::Hook},
+                                                   {"Accidental", Drawn::Before},
+                                                   {"Arpeggio", Drawn::Before},
+                                                   {"ChordBracket", Drawn::Before},
+                                                   {"NoteDot", Drawn::After},
+                                                   {"Beam", Drawn::Long},
+                                                   {"Tuplet", Drawn::Long},
+                                                   {"TremoloTwoChord", Drawn::Long},
+                                                   {"Tempo", Drawn::Words},
+                                                   {"StaffText", Drawn::Words},
+                                                   {"SystemText", Drawn::Words},
+                                                   {"Text", Drawn::Words},
+                                                   {"Expression", Drawn::Words},
+                                                   {"RehearsalMark", Drawn::Words},
+                                                   {"Harmony", Drawn::Words},
+                                                   {"InstrumentChange", Drawn::Words},
+                                                   {"Image", Drawn::Picture}};
+    return kinds.value(cls, cls.endsWith("Segment") ? Drawn::Long : Drawn::Silent);
+}
+
 static QByteArray without(const QDomDocument &doc, const QSet<QString> &tags) {
     auto copy = doc.cloneNode().toDocument();
     for (auto &element : drawnElements(copy, tags))
@@ -288,6 +362,8 @@ static void readPage(Assets &a, int p, QDomDocument &doc, const QVector<QRectF> 
     QList<Named> named;
     QVector<QPointF> lines;
     QList<QPair<double, int>> efforts; // height on the page, value
+    QList<Drawn> drawn;
+    QSet<QString> holes;
     for (int n = 0; n < nodes.size(); ++n) {
         auto e = nodes.at(n);
         for (auto name : {"href", "xlink:href"}) {
@@ -298,10 +374,13 @@ static void readPage(Assets &a, int p, QDomDocument &doc, const QVector<QRectF> 
         auto cls = e.attribute("class");
         if (const int value = effort(cls))
             efforts.append({startOf(e).y(), value});
-        if (!shapes.contains(cls) || cls == "Tuplet" || cls == "HairpinSegment") {
-            named.append({"svc" + QString::number(n), cls, n, {}});
-            e.setAttribute("id", named.last().id);
-        }
+        const auto id = "svc" + QString::number(n);
+        e.setAttribute("id", id);
+        drawn.append({id, kindOf(cls), {}});
+        if (e.parentNode().toElement().tagName() == "clipPath") // only the shape of a hole
+            holes.insert(id);
+        if (!shapes.contains(cls) || cls == "Tuplet" || cls == "HairpinSegment")
+            named.append({id, cls, n, {}});
         if (cls == "StaffLines") {
             if (const auto start = startOfLine(e.attribute("points")); !start.isNull())
                 lines.append(start);
@@ -313,7 +392,7 @@ static void readPage(Assets &a, int p, QDomDocument &doc, const QVector<QRectF> 
     if (!renderer.isValid() || !page.isValid() || renderer.animated())
         throw badScore("SVG drawing");
     auto &made = a.pages[p];
-    made = Page{svg, page, {}, {}};
+    made = Page{svg, page, {}, {}, {}};
     if (!drawnElements(doc, {"image"}).isEmpty()) {
         made.notes = without(doc, {"image"});
         made.pictures = without(
@@ -343,11 +422,11 @@ static void readPage(Assets &a, int p, QDomDocument &doc, const QVector<QRectF> 
     for (const auto &[y, value] : efforts)
         if (const int owner = nearestSystem(y); owner >= 0)
             a.systems[owner].density += value;
+    for (auto &item : drawn)
+        item.box = renderer.transformForElement(item.id).mapRect(renderer.boundsOnElement(item.id));
     Marks marks;
     for (auto &item : named) {
-        const auto rect =
-            renderer.transformForElement(item.id).mapRect(renderer.boundsOnElement(item.id));
-        item.box = rect;
+        const auto rect = item.box = drawn[item.order].box;
         if (item.cls == "RehearsalMark") {
             const int owner = nearestSystem(rect.center().y());
             if (owner >= 0)
@@ -393,7 +472,12 @@ static void readPage(Assets &a, int p, QDomDocument &doc, const QVector<QRectF> 
             unit = qMax(unit, sys.space);
     marks.words.removeIf([&](const QRectF &r) { return r.height() > 6 * unit; });
     marks.links = joinSpanners(named, unit);
-    assignInk(a, p, renderer, staves, marks);
+    assignInk(a, p, renderer, staves, marks, drawn);
+    // Without the background of the page
+    drawn.removeIf([&](const Drawn &d) {
+        return d.system < 0 || d.box.height() > page.height() / 2 || holes.contains(d.id);
+    });
+    made.drawn = drawn;
 }
 
 void readPages(Assets &a, const QStringList &files, const QString &positions, QList<int> numbers) {
@@ -409,6 +493,8 @@ void readPages(Assets &a, const QStringList &files, const QString &positions, QL
             throw badScore("size");
     }
     fitPositions(a, staves, contents.at(a.systems.first().page));
+    for (int i = 0; i < staves.size(); ++i)
+        a.systems[i].staves = staves[i];
     a.pages.resize(files.size());
     // Nobody else may hold these lists, or each page would be written to a copy of its own.
     a.pages.detach();
@@ -433,10 +519,10 @@ void readPages(Assets &a, const QStringList &files, const QString &positions, QL
 }
 
 int Plan::index(int ms) const {
-    if (ms < intro)
-        return Change::Title;
     if (outro > 0 && ms >= musicEnd())
         return Change::Closing;
+    if (ms < intro)
+        return Change::Title;
     auto it = std::upper_bound(scenes.begin(), scenes.end(), ms - intro,
                                [](int t, const Scene &s) { return t < s.ms; });
     return int(it - scenes.begin()) - 1;
@@ -447,9 +533,14 @@ Change Plan::change(int ms) const {
         return {};
     const int i = index(ms);
     const bool title = i == Change::Title, closing = i == Change::Closing;
-    const int start = qMax(from, title ? 0 : closing ? musicEnd() : sceneStart(i));
-    const int end = qMin(to, title ? sceneStart(0) : closing ? duration : sceneEnd(i));
-    const int before = closing ? int(scenes.size()) - 1 : i - 1;
+    // A score that runs is a single screen.
+    const bool runs = edit.flow.on && i >= 0;
+    const int start = qMax(from, title ? 0 : closing ? musicEnd() : sceneStart(runs ? 0 : i));
+    const int end = qMin(to, title     ? sceneStart(0)
+                             : closing ? duration
+                             : runs    ? musicEnd()
+                                       : sceneEnd(i));
+    const int before = closing ? index(start - 1) : runs ? int(Change::Title) : i - 1;
     // A title that moves brings itself in.
     const bool enters = title && start == 0 && edit.opening.moves();
     const bool opens = start > from || (edit.fadeIn && !enters), closes = end == to && edit.fadeOut;
@@ -474,7 +565,7 @@ int Plan::adjacent(int ms, int direction) const {
 
 int Plan::soundAt(int ms) const {
     const int score = ms - intro;
-    if (score < 0)
+    if (score < 0 || ms >= musicEnd())
         return -1;
     if (edit.audioPath.isEmpty())
         return score < scoreDuration ? score : -1;
@@ -508,7 +599,14 @@ Plan arrange(const Assets &a, const Edit &e) {
         p.duration += p.outro = e.ending.lasts;
     if (e.piano.on)
         p.stage -= e.piano.rows();
+    p.to = p.duration;
     const double w = 1920 - 2 * e.margin, h = p.stage - 2 * e.margin;
+    if (e.flow.on) { // the screens only tell which system the music is in
+        const double scale = Ribbon::usualScale(Ribbon::roomOf(a), h);
+        for (int i = 0; i < a.runs.size(); ++i)
+            p.scenes.append(Scene{i, 1, a.runs[i].ms, scale, a.systems[a.runs[i].system].measure});
+        return p;
+    }
     const double whole = 1080 - 2 * e.margin; // without a piano
     QList<double> sizes;
     for (auto &s : a.systems)
@@ -567,7 +665,6 @@ Plan arrange(const Assets &a, const Edit &e) {
         p.scenes.append(Scene{i, used, start, unit, measure});
         i += used;
     }
-    p.to = p.duration;
     return p;
 }
 
@@ -593,6 +690,18 @@ Plan cut(Plan p, const Extent &part, const Music &music) {
     }
     p.from = qBound(0, p.from, qMax(0, p.duration - least));
     p.to = qBound(qMin(p.from + least, p.duration), p.to, p.duration);
+    return p;
+}
+
+Plan cut(const Plan &plan, const Shorts &shorts, const Music &music) {
+    auto p = cut(upToMusic(plan), shorts.extent, music);
+    if (!shorts.finale.on())
+        return p;
+    while (p.scenes.size() > 1 && p.sceneStart(int(p.scenes.size()) - 1) >= p.to)
+        p.scenes.removeLast();
+    p.outro = shorts.finale.lasts;
+    p.duration = p.to + p.outro;
+    p.to = p.duration;
     return p;
 }
 
@@ -627,9 +736,10 @@ Pose poseAt(const Plan &p, int ms) {
         return {};
     const auto &e = p.edit;
     auto scene = p.scenes[i];
-    Pose pose = e.poses.value(scene.first, e.base);
+    Pose pose = e.flow.on ? e.base : e.poses.value(scene.first, e.base);
     int t = ms - p.intro;
-    for (auto it = e.keys.lowerBound(scene.ms); it != e.keys.end() && it.key() <= t; ++it) {
+    for (auto it = e.keys.lowerBound(e.flow.on ? 0 : scene.ms); it != e.keys.end() && it.key() <= t;
+         ++it) {
         auto next = std::next(it);
         int stop = next == e.keys.end() ? t : qMin(t, next.key());
         double u = e.motion ? qMin(1., double(stop - it.key()) / e.motion) : 1.;

@@ -1,22 +1,24 @@
 // The upright video: the usual one with texts, in front of itself enlarged and blurred.
-#include "lettering.h"
-#include "stage.h"
 #include "upright.h"
+#include "designs.h"
+#include "lettering.h"
+#include "pace.h"
 
 namespace {
-constexpr int W = Shorts::size.width(), H = Shorts::size.height();
+constexpr int wide = Shorts::size.width(), high = Shorts::size.height();
+constexpr double pixels = wide / W; // the designs count in those of a picture that is 1920 wide
 
 QRectF placeOf(const Shorts &shorts) {
-    const int width = W * shorts.video.zoom / 100, height = width * 9 / 16;
-    return QRectF(qRound(W * (50 + shorts.video.x) / 100. - width / 2.),
-                  qRound(H * (50 + shorts.video.y) / 100. - height / 2.), width, height);
+    const int width = wide * shorts.video.zoom / 100, height = width * 9 / 16;
+    return QRectF(qRound(wide * (50 + shorts.video.x) / 100. - width / 2.),
+                  qRound(high * (50 + shorts.video.y) / 100. - height / 2.), width, height);
 }
 
 // Automatic texts keep their distance from the video. Those that were moved do not
 // depend on it.
 std::array<Text, 2> placeTexts(const Shorts &shorts, const QRectF &video) {
     const Fonts fonts(shorts);
-    constexpr int room = W - 2 * Upright::margin;
+    constexpr int room = wide - 2 * Upright::margin;
     std::array<Text, 2> texts{
         setText(shorts.title, fonts, 92, shorts.titlePose.zoom, shorts.titleAlign, room),
         setText(shorts.subtitle, fonts, 50, shorts.subtitlePose.zoom, shorts.subtitleAlign, room)};
@@ -33,13 +35,11 @@ std::array<Text, 2> placeTexts(const Shorts &shorts, const QRectF &video) {
         auto &spot = texts[size_t(i)].spot;
         const auto &pose = i ? shorts.subtitlePose : shorts.titlePose;
         auto &area = spot.area;
-        double left = W * pose.x / 1000. - area.width() * spot.align / 2;
-        if (pose.x == Wording::automatic) {
-            spot.align = Wording::Centre;
-            left = (W - area.width()) / 2;
-        }
-        const double top = pose.y == Wording::automatic ? tops[size_t(i)] : H * pose.y / 1000.;
-        area.moveTo(qMax(0., qMin(left, W - area.width())), qMax(0., qMin(top, H - area.height())));
+        double left = wide * pose.x / 1000. - area.width() * spot.align / 2;
+        if (pose.x == Wording::automatic)
+            left = Upright::margin + (room - area.width()) * spot.align / 2;
+        const double top = pose.y == Wording::automatic ? tops[size_t(i)] : high * pose.y / 1000.;
+        area.moveTo(qMax(0., qMin(left, wide - area.width())), qMax(0., qMin(top, high - area.height())));
     }
     return texts;
 }
@@ -51,80 +51,298 @@ bool sameWords(const Shorts &a, const Shorts &b) {
 
 // The same picture lies behind the video although its texts or its place changed.
 bool sameGround(const Shorts &a, const Shorts &b) {
-    return a.blur == b.blur && a.strength == b.strength && a.zoom == b.zoom && a.light == b.light;
-}
-} // namespace
-
-Upright::Upright(const Assets &a) : renderer(a) { addFonts(); }
-
-void Upright::prepareTexts(const Shorts &shorts, bool dark, const QColor &paper) {
-    if (!texts.isNull() && sameWords(shorts, written) && paper == writtenPaper)
-        return;
-    const auto placed = placeTexts(shorts, placeOf(shorts));
-    for (size_t i = 0; i < placed.size(); ++i)
-        found[i] = placed[i].spot;
-    texts = emptyLayer(Shorts::size);
-    QPainter painter(&texts);
-    paintText(painter, textLayer(placed, dark ? Qt::white : QColor(24, 24, 28), Shorts::size), paper, .8);
-    written = shorts;
-    writtenPaper = paper;
+    return a.behind == b.behind && a.blur == b.blur && a.strength == b.strength && a.zoom == b.zoom &&
+           a.light == b.light;
 }
 
-void Upright::prepareGround(const QImage &video, const Shorts &shorts, const QColor &paper) {
-    if (!ground.isNull() && video.cacheKey() == source && sameGround(shorts, used) && paper == usedPaper)
-        return;
-    // The part of the video that fills the picture from its middle
-    const double scale = double(H) / video.height() * shorts.zoom / 100;
-    const QSize part(qMax(1, qRound(W / scale)), qMax(1, qRound(H / scale)));
-    const auto middle = video.copy(QRect(QPoint((video.width() - part.width()) / 2, //
-                                                (video.height() - part.height()) / 2),
-                                         part));
-    const double light = shorts.light / 100., clear = shorts.strength / 100. * (1 - std::abs(light));
-    // Paper shows through, and then everything gets nearer to black or white.
-    const auto mixed = [&](int part) {
-        const double value =
-            part * (1 - shorts.strength / 100.) * (1 - std::abs(light)) + (light > 0 ? 255 * light : 0);
-        return clear < 1 ? qBound(0, qRound(value / (1 - clear)), 255) : 0;
-    };
-    ground = softened(middle, Shorts::size, shorts.blur / 100. * .03 * H,
-                      QColor(mixed(paper.red()), mixed(paper.green()), mixed(paper.blue())), 1 - clear);
-    source = video.cacheKey();
-    used = shorts;
-    usedPaper = paper;
+// The same shapes around the video and behind the texts
+bool sameShapes(const Shorts &a, const Shorts &b) {
+    return sameWords(a, b) && a.frame == b.frame && a.decor == b.decor && a.colour == b.colour &&
+           a.corner == b.corner && a.shadow == b.shadow;
 }
 
-QImage Upright::frame(const Plan &plan, const Shorts &shorts, int ms) {
-    const auto place = placeOf(shorts);
-    const auto video = renderer.frame(plan, ms, int(place.width()));
-    const auto behind = plan.edit.plain() ? nullptr : renderer.behind();
-    bool dark = behind && behind->tone.dark;
-    QColor paper = behind ? behind->tone.paper : QColor(Qt::white);
-    if (shorts.ink != Backdrop::Automatic && dark != (shorts.ink == Backdrop::White)) {
-        dark = !dark;
-        paper = dark ? QColor(20, 20, 24) : QColor(Qt::white);
-    }
-    // Without a piano, most pictures are the same as the one before.
-    if (!last.isNull() && video.cacheKey() == shown && shorts == shownWith)
-        return last;
-    prepareGround(video, shorts, paper);
-    prepareTexts(shorts, dark, paper);
-    found[Thumbnail::Figure] = {place, shorts.video.zoom};
-    QImage image = ground;
-    QPainter painter(&image);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.setPen(Qt::NoPen);
-    const double round = place.height() * .15 * shorts.corner / 100;
+double cornerOf(const Shorts &shorts, const QRectF &video) {
+    return video.height() * .15 * shorts.corner / 100;
+}
+
+void paintShadow(QPainter &painter, const Shorts &shorts, const QRectF &place) {
+    const double round = cornerOf(shorts, place);
     // Many faint edges add up to a soft shadow.
-    constexpr int steps = 24, wide = 60;
+    constexpr int steps = 24, reach = 60;
+    painter.setPen(Qt::NoPen);
     for (int i = 0; shorts.shadow && i < steps; ++i) {
-        const double far = wide * (i + 1.) / steps;
+        const double far = reach * (i + 1.) / steps;
         painter.setBrush(QColor::fromRgbF(
             0, 0, 0, float(shorts.shadow / 100. * .5 / steps * 2 * (1 - (i + .5) / steps))));
         painter.drawRoundedRect(place.adjusted(-far, -far + 8, far, far + 8), round + far, round + far);
     }
+}
+} // namespace
+
+const QList<Motion> &rims() {
+    static const QList<Motion> all{{"なし", "None"},        {"線", "Line"},
+                                   {"白い縁", "White rim"}, {"ずらした影", "Solid shadow"},
+                                   {"二重線", "Two lines"}, {"四隅の印", "Corner marks"},
+                                   {"光", "Glow"}};
+    return all;
+}
+
+const QList<Motion> &decors() {
+    static const QList<Motion> all{
+        {"なし", "None"},   {"一本線", "Rule"},       {"マーカー", "Highlighter"},
+        {"帯", "Band"},     {"細い枠", "Thin frame"}, {"二重の枠", "Double frame"},
+        {"円", "Disc"},     {"波紋", "Ripples"},      {"五線", "Staff"},
+        {"図形", "Shapes"}, {"斜めの面", "Slope"},    {"色の面", "Field of colour"}};
+    return all;
+}
+
+Upright::Upright(const Assets &a) : data(a), renderer(a), store(std::make_unique<TitleCard::Store>()) {
+    addFonts();
+}
+Upright::~Upright() = default;
+
+Colours Upright::Light::colours(int chosen) const { return {tone(), accent, chosen ? chosen : colour}; }
+
+// The colours of the video in the last picture, or others for letters of the other kind.
+Upright::Light Upright::lightOf(const Plan &plan, const Shorts &shorts) const {
+    static const auto white = groundOf(Backdrop{}, {16, 9});
+    const auto &around = plan.edit.plain() ? white : *renderer.behind();
+    bool dark = around.tone.dark;
+    auto paper = around.tone.paper;
+    if (shorts.ink != Backdrop::Automatic && dark != (shorts.ink == Backdrop::White)) {
+        dark = !dark;
+        paper = dark ? QColor(20, 20, 24) : QColor(Qt::white);
+    }
+    return {dark, dark ? QColor(Qt::white) : QColor(24, 24, 28), paper, around.accent,
+            plan.edit.opening.colour};
+}
+
+void Upright::prepareTexts(const Shorts &shorts, const Light &light) {
+    if (!texts.isNull() && sameWords(shorts, written) && light == writtenIn)
+        return;
+    const auto placed = placeTexts(shorts, placeOf(shorts));
+    for (size_t i = 0; i < placed.size(); ++i)
+        found[i] = placed[i].spot;
+    lines.clear();
+    if (const auto &title = placed[0]; !title.lines.empty()) {
+        const auto &area = title.spot.area;
+        double y = area.top() - title.lines.front().ink.top();
+        for (const auto &line : title.lines) {
+            const double x = area.left() + (area.width() - line.ink.width()) * title.spot.align / 2;
+            lines.append(QRectF(x, y + line.ink.top(), line.ink.width(), line.ink.height()));
+            y += title.height;
+        }
+    }
+    texts = emptyLayer(Shorts::size);
+    QPainter painter(&texts);
+    paintText(painter, textLayer(placed, light.ink, Shorts::size), light.paper, .8);
+    written = shorts;
+    writtenIn = light;
+}
+
+void Upright::prepareGround(const QImage &video, const Backdrop &drop, const Shorts &shorts,
+                            const QColor &paper) {
+    const bool again = shorts.behind == Shorts::Enlarged;
+    const bool same = again ? video.cacheKey() == source : drop == usedBehind;
+    if (!ground.isNull() && same && sameGround(shorts, used) && paper == usedPaper)
+        return;
+    // The part of the video that fills the picture from its middle
+    const double scale = double(high) / video.height() * shorts.zoom / 100;
+    const QSize part(qMax(1, qRound(wide / scale)), qMax(1, qRound(high / scale)));
+    const auto middle = !again ? groundOf(drop, Shorts::size).image
+                               : video.copy(QRect(QPoint((video.width() - part.width()) / 2, //
+                                                         (video.height() - part.height()) / 2),
+                                                  part));
+    const double light = shorts.light / 100., shows = shorts.strength / 100. * (1 - std::abs(light));
+    // Paper shows through, and then everything gets nearer to black or white.
+    const auto mixed = [&](int part) {
+        const double value =
+            part * (1 - shorts.strength / 100.) * (1 - std::abs(light)) + (light > 0 ? 255 * light : 0);
+        return shows < 1 ? qBound(0, qRound(value / (1 - shows)), 255) : 0;
+    };
+    ground = softened(middle, Shorts::size, again ? shorts.blur / 100. * .03 * high : 0,
+                      QColor(mixed(paper.red()), mixed(paper.green()), mixed(paper.blue())), 1 - shows);
+    source = video.cacheKey();
+    used = shorts;
+    usedBehind = drop;
+    usedPaper = paper;
+}
+
+// Everything that lies still between the ground and the video.
+void Upright::prepareUnder(const Shorts &shorts, const Light &light) {
+    if (!under.isNull() && sameShapes(shorts, decorated) && light == decoratedIn)
+        return;
+    under = emptyLayer(Shorts::size);
+    QPainter painter(&under);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.save();
+    painter.scale(pixels, pixels);
+    decorate(painter, shorts, light);
+    painter.restore();
+    paintShadow(painter, shorts, placeOf(shorts));
+    paintRim(painter, shorts, light);
+    decorated = shorts;
+    decoratedIn = light;
+}
+
+void Upright::decorate(QPainter &painter, const Shorts &shorts, const Light &light) {
+    constexpr int stage = int(high / pixels);
+    const auto upper = [](const QRectF &box) {
+        return QRectF(box.topLeft() / pixels, box.size() / pixels);
+    };
+    const auto video = upper(placeOf(shorts)), title = upper(found[Thumbnail::Title].area);
+    auto words = title;
+    if (shorts.place != Shorts::Around)
+        words |= upper(found[Thumbnail::Subtitle].area);
+    const Opening none{.motion = Opening::still};
+    const auto colours = light.colours(shorts.colour);
+    store->tidy();
+    Board b(painter, *store, none, {1, 1, stage, 160}, colours, Still);
+    painter.setPen(Qt::NoPen);
+    switch (shorts.decor) {
+    case Decors::Rule:
+        if (constexpr double length = 170; !title.isEmpty())
+            painter.fillRect(QRectF(title.left() + (title.width() - length) * shorts.titleAlign / 2,
+                                    title.top() - 66, length, 9),
+                             colours.accent);
+        break;
+    case Decors::Marker:
+        for (const auto &line : lines) {
+            const auto box = upper(line);
+            painter.fillRect(QRectF(box.left() - 26, box.bottom() - box.height() * .38, box.width() + 52,
+                                    box.height() * .5),
+                             faint(colours.accent, .45));
+        }
+        break;
+    case Decors::Stripe:
+        if (!words.isEmpty()) {
+            const QRectF box(0, words.top() - 62, W, words.height() + 124);
+            painter.fillRect(box, faint(colours.field, .94));
+            painter.fillRect(QRectF(0, box.bottom(), W, 8), colours.accent);
+        }
+        break;
+    case Decors::Border:
+        Ornaments::edges(b);
+        break;
+    case Decors::DoubleBorder:
+        Ornaments::doubleEdges(b);
+        break;
+    case Decors::Disc: {
+        const double r = 830;
+        const auto at = video.center();
+        QLinearGradient shades(at - QPointF(0, r), at + QPointF(0, r));
+        shades.setColorAt(0, faint(colours.accent, colours.dark ? .3 : .32));
+        shades.setColorAt(1, faint(colours.second, .1));
+        b.disc(at, r, shades);
+        break;
+    }
+    case Decors::Rings:
+        Ornaments::rings(b, video.center());
+        break;
+    case Decors::Staff:
+        Ornaments::lines(b, stage * .16);
+        break;
+    case Decors::Shapes:
+        Ornaments::confetti(b);
+        break;
+    case Decors::Slope: {
+        const QPointF from(0, video.bottom() + 170), to(W, video.top() - 330);
+        painter.setBrush(faint(colours.field, .92));
+        painter.drawPolygon(QPolygonF({from, to, {W, double(stage)}, {0, double(stage)}}));
+        painter.setPen(QPen(colours.accent, 8));
+        painter.drawLine(from, to);
+        break;
+    }
+    case Decors::Field: {
+        const bool above = shorts.place != Shorts::Below;
+        const double level = video.center().y();
+        painter.fillRect(above ? QRectF(0, 0, W, level) : QRectF(0, level, W, stage - level),
+                         faint(colours.field, .94));
+        painter.fillRect(QRectF(0, level - 4, W, 8), colours.accent);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+// Lies outside of the video, which is drawn over it.
+void Upright::paintRim(QPainter &painter, const Shorts &shorts, const Light &light) const {
+    const auto place = placeOf(shorts);
+    const double round = cornerOf(shorts, place);
+    const auto colours = light.colours(shorts.colour);
+    const auto around = [&](double far) {
+        painter.drawRoundedRect(place.adjusted(-far, -far, far, far), round > 0 ? round + far : 0,
+                                round > 0 ? round + far : 0);
+    };
+    painter.setPen(Qt::NoPen);
+    switch (shorts.frame) {
+    case Rims::Line:
+        painter.setBrush(colours.accent);
+        around(3);
+        break;
+    case Rims::White:
+        painter.setBrush(faint(Qt::white, light.dark ? .8 : 1));
+        around(14);
+        break;
+    case Rims::Offset:
+        painter.setBrush(faint(colours.accent, .6));
+        painter.drawRoundedRect(place.translated(18, 18), round, round);
+        break;
+    case Rims::Twice:
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(colours.accent, 3));
+        around(8);
+        painter.setPen(QPen(faint(colours.ink, .5), 1.5));
+        around(16);
+        break;
+    case Rims::Corners:
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(colours.accent, 6, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin));
+        for (const double x : {1., -1.})
+            for (const double y : {1., -1.}) {
+                constexpr double far = 16, arm = 58;
+                const QPointF at(x > 0 ? place.left() - far : place.right() + far,
+                                 y > 0 ? place.top() - far : place.bottom() + far);
+                painter.drawPolyline(QPolygonF({at + QPointF(0, y * arm), at, at + QPointF(x * arm, 0)}));
+            }
+        break;
+    case Rims::Halo:
+        painter.setBrush(faint(colours.accent, .04));
+        for (int i = 16; i > 0; --i)
+            around(i * 2.6);
+        break;
+    default:
+        break;
+    }
+}
+
+QImage Upright::frame(const Plan &plan, const Shorts &shorts, int ms) {
+    if (plan.outro > 0 && ms >= plan.musicEnd())
+        return finale(plan, shorts, ms);
+    const auto place = placeOf(shorts);
+    const auto video = renderer.frame(plan, ms, int(place.width()));
+    // Without a piano, most pictures are the same as the one before.
+    if (!last.isNull() && video.cacheKey() == shown && shorts == shownWith)
+        return last;
+    const auto light = lightOf(plan, shorts);
+    prepareGround(video, plan.edit.backdrop, shorts, light.paper);
+    prepareTexts(shorts, light);
+    found[Thumbnail::Figure] = {place, shorts.video.zoom};
+    QImage image = ground;
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing);
+    if (shorts.frame || shorts.decor) {
+        prepareUnder(shorts, light);
+        painter.drawImage(0, 0, under);
+    } else {
+        paintShadow(painter, shorts, place);
+    }
     if (shorts.corner) {
+        const double round = cornerOf(shorts, place);
         QBrush brush(video);
         brush.setTransform(QTransform::fromTranslate(place.x(), place.y()));
+        painter.setPen(Qt::NoPen);
         painter.setBrush(brush);
         painter.drawRoundedRect(place, round, round);
     } else {
@@ -135,4 +353,51 @@ QImage Upright::frame(const Plan &plan, const Shorts &shorts, int ms) {
     shown = video.cacheKey();
     shownWith = shorts;
     return last = image;
+}
+
+// A thumbnail with an image that is gone would stop an export at its very end.
+const QImage &Upright::poster(const Plan &plan) {
+    const auto &wanted = plan.edit.cover;
+    if (!cover.isNull() && wanted == coverOf)
+        return cover;
+    coverOf = wanted;
+    if (!thumbnail)
+        thumbnail = std::make_unique<Thumbnail>(data);
+    try {
+        cover = thumbnail->draw(wordsOf(data, wanted));
+    } catch (const QString &) {
+        cover = renderer.frame(plan, qMax(plan.from, plan.musicEnd() - 1), Thumbnail::size.width());
+    }
+    return cover;
+}
+
+// The card comes from below over the last picture, which goes up more slowly.
+QImage Upright::finale(const Plan &plan, const Shorts &shorts, int ms) {
+    constexpr double comes = .75; // s
+    const double seconds = (ms - plan.musicEnd()) / 1000., part = Pace::rush(seconds / comes);
+    const int end = qMax(plan.from, plan.musicEnd() - 1);
+    if (leaving.ms != end || !(leaving.shorts == shorts) || !(leaving.edit == plan.edit))
+        leaving = {frame(plan, shorts, end), plan.edit, shorts, end};
+    if (const auto &drop = plan.edit.backdrop; !behind.ground || !(behind.drop == drop))
+        behind = {drop, std::make_unique<Ground>(groundOf(drop, Shorts::size))};
+    const auto thumb = shorts.finale.picture ? poster(plan) : QImage();
+    auto design = shorts.finale;
+    if (!design.colour)
+        design.colour = plan.edit.opening.colour;
+    QImage card = behind.ground->image;
+    QPainter on(&card);
+    on.scale(pixels, pixels);
+    store->tidy();
+    paintFinale(on, *store, design, shorts, qMax(0., seconds - comes * .45),
+                plan.outro / 1000. - comes * .45, behind.ground->tone, behind.ground->accent, thumb);
+    on.end();
+    found = {};
+    if (part >= 1)
+        return card;
+    QImage image(Shorts::size, QImage::Format_RGB32);
+    QPainter painter(&image);
+    painter.drawImage(QPointF(0, -.22 * high * part), leaving.image);
+    painter.fillRect(image.rect(), QColor::fromRgbF(0, 0, 0, float(.16 * part)));
+    painter.drawImage(QPointF(0, high * (1 - part)), card);
+    return image;
 }

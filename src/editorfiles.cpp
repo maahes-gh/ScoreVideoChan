@@ -703,7 +703,7 @@ void Editor::open(QString file) {
                 e.opening.shape = qBound(0, settings.value("makerShape").toInt(), int(Opening::Square));
                 if (!QFileInfo::exists(e.opening.icon))
                     e.opening.icon.clear();
-                e.ending = restyled(keptEnding(), e.ending);
+                keptCards(e);
             }
             if (!audioError->isEmpty()) {
                 e.audioPath.clear();
@@ -739,7 +739,7 @@ void Editor::showData(Data result, const Edit &e, const QString &path) {
     picture.clear();
     edit = e;
     // Older projects do not tell where their looks come from.
-    for (auto kind : {Templates::Video, Templates::Thumbnails})
+    for (auto kind : Templates::kinds)
         if (auto &origin = Templates::originIn(kind, edit); origin.isEmpty())
             origin = Templates::match(kind, edit);
     saved = edit;
@@ -886,10 +886,10 @@ void Editor::makeShorts() {
         if (noFfmpeg([] {}) || !writable(target))
             return false;
         upright.agreed = false; // the next one asks again
-        auto shown = upToMusic(plan);
+        auto shown = cut(plan, dialog.result(), data->music);
         shown.edit.fps = dialog.fps();
-        exports->start({Exports::Upright, data, cut(shown, dialog.result().extent, data->music),
-                        dialog.result(), tools(false).ffmpeg, target.file});
+        exports->start(
+            {Exports::Upright, data, shown, dialog.result(), tools(false).ffmpeg, target.file});
         return true;
     };
     dialog.exec();
@@ -902,6 +902,7 @@ void Editor::makeShorts() {
         e.fps = dialog.fps();
         e.shorts = shorts;
     });
+    keepFinale();
 }
 
 void Editor::makeCaption() {
@@ -987,23 +988,31 @@ QString Editor::saveThumbnail(const QImage &image, const Cover &cover) {
     return say("保存しました。\n", "Saved.\n") + QFileInfo(file).fileName();
 }
 
-// A thumbnail goes with the video, unless someone has worked on it.
+// The thumbnail and the Short go with the video, unless someone has worked on them.
 void Editor::applyTemplate(Edit next, const Templates::Look &look) {
-    QString told;
-    if (const auto partner = Templates::partner(look)) {
-        const auto both = Templates::apply(Templates::Thumbnails, next, *partner);
-        const bool free = Templates::plain(edit);
-        if (!(both.cover == next.cover))
-            told = free ? say("サムネイルも「%1」にしました。", "The thumbnail now has “%1” as well.")
-                              .arg(partner->name)
-                        : say("サムネイルは手で調整してあるので、変えていません。",
-                              "The thumbnail was adjusted by hand, so it stays as it is.");
+    QStringList told;
+    for (const auto &[kind, changed, kept] :
+         {std::tuple{Templates::Thumbnails,
+                     say("サムネイルも「%1」にしました。", "The thumbnail now has “%1” as well."),
+                     say("サムネイルは手で調整してあるので、変えていません。",
+                         "The thumbnail was adjusted by hand, so it stays as it is.")},
+          {Templates::Uprights, say("Shortsは「%1」にしました。", "The Short now has “%1”."),
+           say("Shortsは手で調整してあるので、変えていません。",
+               "The Short was adjusted by hand, so it stays as it is.")}}) {
+        const auto partner = Templates::partner(kind, look);
+        if (!partner)
+            continue;
+        const auto both = Templates::apply(kind, next, *partner);
+        if (both == next)
+            continue;
+        const bool free = Templates::plain(kind, edit);
+        told.append(free ? changed.arg(partner->name) : kept);
         if (free)
             next = both;
     }
     const auto missing = dropMissing(next, edit);
     apply(next);
-    templates->tell(told);
+    templates->tell(told.join('\n'));
     if (!missing.isEmpty())
         warn(say("「%1」の画像を読み込めないため、その画像を使わずに適用しました。\n",
                  "An image of “%1” could not be read, so it was applied without it.\n")
@@ -1075,9 +1084,8 @@ void Editor::replaceAudio(const QString &path, bool reuse) {
                          "audio with a different tempo or structure.\nOnly the first sound was "
                          "aligned. Please play it and adjust Start."));
             else if (qAbs(match->drift) > 150)
-                warn(say("曲の終わりまでに約%"
-                         "1秒ずれます。楽譜とテンポが違う可能性があります。\n楽譜のテンポを音声に合わせて"
-                         "から、開き直してください。",
+                warn(say("曲の終わりまでに約%1秒ずれます。楽譜とテンポが違う可能性があります。\n"
+                         "楽譜のテンポを音声に合わせてから、開き直してください。",
                          "The audio drifts by about %1 seconds by the end. Its tempo may differ from the "
                          "score.\nPlease match the tempo in the score and open it again.")
                          .arg(qAbs(match->drift) / 1000., 0, 'f', 1));

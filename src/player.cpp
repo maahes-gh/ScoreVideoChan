@@ -86,7 +86,7 @@ void Player::tick() {
     }
     const auto &edit = plan.edit;
     ran((!edit.keys.empty() && poseAt(plan, pos) != poseAt(plan, before)) || edit.piano.on ||
-        edit.backdrop.moving() || plan.change(before) || plan.change(pos) ||
+        edit.flow.on || edit.backdrop.moving() || plan.change(before) || plan.change(pos) ||
         (pos < plan.intro && edit.opening.moves()) || pos >= plan.musicEnd());
 }
 

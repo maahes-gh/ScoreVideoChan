@@ -1,5 +1,6 @@
 #include "lettering.h"
 #include "ending.h"
+#include "flow.h"
 #include "passage.h"
 #include <QImageReader>
 
@@ -265,9 +266,37 @@ Sheet Renderer::designed(QSize size, const Plan &p, int idx, int ms) {
     return result;
 }
 
+// The score as one line at one moment.
+Sheet Renderer::running(QSize size, const Plan &p, int ms) {
+    if (!ribbon)
+        ribbon = Ribbon::of(data);
+    const bool plain = p.edit.plain();
+    Sheet result{QImage(size, QImage::Format_RGB32), {}};
+    result.notes.fill(Qt::white);
+    if (!plain)
+        result.pictures = emptyLayer(size);
+    const bool dark = !plain && bare->tone.dark;
+    // The light has the colour of that of the keys.
+    auto tint = plain ? Tint{.82, .1, 268} : tintOf(bare->accent);
+    if (const auto &glow = glows[size_t(p.edit.piano.colour)]; p.edit.piano.on && p.edit.piano.colour)
+        tint = {.82, glow.chroma, glow.hue};
+    if (!dark)
+        tint = {.8, qMax(.11, tint.chroma), tint.hue};
+    const auto pose = poseAt(p, ms);
+    const double pixels = size.width() / 1920.;
+    ribbon->draw(result,
+                 {p.scenes.first().scale * pose.zoom / 100 * pixels,
+                  (p.stage / 2. + pose.y * 10.8) * pixels, pose.x * 19.2 * pixels, p.edit.margin * pixels,
+                  colourOf(tint), dark},
+                 p.edit.flow, ms - p.intro);
+    return result;
+}
+
 Sheet Renderer::scene(QSize size, const Plan &p, int idx, int ms) {
     if (idx == Change::Closing || (idx == Change::Title && !p.edit.opening.printed()))
         return designed(size, p, idx, ms);
+    if (idx >= 0 && p.edit.flow.on)
+        return running(size, p, ms);
     bool pictures = idx == Change::Title && !data.pages[0].pictures.isEmpty();
     for (int k = 0; idx >= 0 && k < p.scenes[idx].count; ++k)
         pictures |=
@@ -277,12 +306,14 @@ Sheet Renderer::scene(QSize size, const Plan &p, int idx, int ms) {
     return {part(Notes, size, p, idx, ms), part(Pictures, size, p, idx, ms)};
 }
 
-// Until a title or an end card has settled, every moment of it looks different.
+// Until a title or an end card has settled, every moment of it looks different, and so does
+// a score that runs.
 static int momentOf(const Plan &plan, int index, int ms) {
     return index == Change::Title ? qMin(ms, TitleCard::settled(plan.edit.opening, plan.intro))
            : index == Change::Closing
                ? qMin(plan.closingTime(ms), TitleCard::settled(plan.edit.ending, plan.outro))
-               : 0;
+           : index >= 0 && plan.edit.flow.on ? ms
+                                             : 0;
 }
 
 // Draws a screen unless that is what the last drawing shows.

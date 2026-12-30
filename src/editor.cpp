@@ -718,7 +718,7 @@ void Editor::reset() {
 void Editor::tryTransition() {
     // The ways into each screen and the end card, then the way out of the last one.
     QList<int> starts;
-    for (int i = plan.intro > 0 ? 0 : 1; i < plan.scenes.size(); ++i)
+    for (int i = plan.intro > 0 ? 0 : 1; i < (edit.flow.on ? 1 : plan.scenes.size()); ++i)
         starts.append(plan.sceneStart(i));
     if (plan.outro)
         starts.append(plan.musicEnd());
@@ -773,6 +773,7 @@ void Editor::refresh() {
                                                 .arg(plan.scenes.size())
                                                 .arg(describe(plan.scenes[i])));
     refreshSound();
+    refreshScore();
     refreshTransition();
     refreshBackdrop();
     refreshPiano();
@@ -780,16 +781,14 @@ void Editor::refresh() {
     refreshEnding();
     refreshVideo();
     templates->refresh(usual());
-    margin->setValue(edit.margin);
-    count->setCurrentIndex(edit.count);
-    markBox->setChecked(edit.markFirst);
     fade->setValue(edit.fade);
     motion->setValue(edit.motion);
     offset->setValue(edit.offsets.value(first));
     offset->setEnabled(i > 0);
-    splitButton->setEnabled(!exporting && i >= 0 && plan.scenes[i].count > 1);
-    joinButton->setEnabled(!exporting && i >= 0 && i + 1 < plan.scenes.size());
-    autoButton->setEnabled(!exporting && !(automaticAround(*data, plan, i) == edit));
+    const bool screens = !exporting && i >= 0 && !edit.flow.on;
+    splitButton->setEnabled(screens && plan.scenes[i].count > 1);
+    joinButton->setEnabled(screens && i + 1 < plan.scenes.size());
+    autoButton->setEnabled(screens && !(automaticAround(*data, plan, i) == edit));
     const int target = mode->currentIndex();
     const auto pose = target == 0   ? edit.base
                       : target == 1 ? edit.poses.value(first, edit.base)

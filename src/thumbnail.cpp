@@ -137,7 +137,15 @@ std::array<Text, 2> placeTexts(const Cover &cover) {
 
 } // namespace
 
-Thumbnail::Thumbnail(Data d) : data(d), renderer(*d) { addFonts(); }
+Cover wordsOf(const Assets &a, Cover cover) {
+    if (!cover.named) {
+        cover.title = titleOf(a);
+        cover.subtitle = a.credits.composer;
+    }
+    return cover;
+}
+
+Thumbnail::Thumbnail(const Assets &a) : data(a), renderer(a) { addFonts(); }
 
 int busiest(const Assets &a, int count) {
     int best = 0;
@@ -249,8 +257,7 @@ QImage Renderer::slanted(int first, QSize size, double angle) {
 
 // Reads and draws again what has changed since the last picture.
 void Thumbnail::prepare(const Cover &cover) {
-    const int first =
-        cover.first >= 0 && cover.first < data->systems.size() ? cover.first : busiest(*data);
+    const int first = cover.first >= 0 && cover.first < data.systems.size() ? cover.first : busiest(data);
     if (first != notesFirst || cover.tilt != notesTilt) {
         notes = renderer.slanted(first, size, cover.tilt);
         notesFirst = first;

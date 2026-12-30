@@ -109,7 +109,8 @@ enum class Motif {
     Bubbles,
     Spots,
     Steps,
-    Comet
+    Comet,
+    Stream
 };
 // A background made of colours that flow into each other.
 struct Mesh {
@@ -147,6 +148,9 @@ QImage readFigure(const QString &);
 // The default fonts of the thumbnail.
 extern const QString japaneseFont, latinFont;
 
+// With the texts of the score, unless others were entered.
+Cover wordsOf(const Assets &, Cover);
+
 // Draws thumbnails and keeps the parts that take time.
 class Thumbnail {
   public:
@@ -162,7 +166,7 @@ class Thumbnail {
     };
     using Spots = std::array<Spot, Parts>;
 
-    explicit Thumbnail(Data);
+    explicit Thumbnail(const Assets &);
     QImage draw(const Cover &);
     const Spots &spots() const { return found; } // in the last picture
     // Small pictures of the backgrounds that match the character, in the order of
@@ -172,7 +176,7 @@ class Thumbnail {
 
   private:
     void prepare(const Cover &);
-    Data data;
+    const Assets &data;
     Renderer renderer;
     QImage notes, background, figure;
     QString figurePath, backgroundPath;

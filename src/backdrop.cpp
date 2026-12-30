@@ -344,20 +344,26 @@ Ground groundOf(const Backdrop &drop, QSize size) {
                 Qt::white};
     }
     const bool own = !drop.picture.isEmpty();
-    const double softness = drop.blur / 100. * .04 * size.width();
-    // What is blurred needs fewer pixels. The nets of colours are smooth anyway.
-    const int side = qBound(1, int(softness / 6), 8);
     const auto &gradient = gradients()[qBound(0, drop.mesh, int(gradients().size()) - 1)];
-    auto field = own ? reduced(plainGround(drop, size), side)
-                     : reduced(plainGround(drop, {size.width() / 3, size.height() / 3}), 1);
-    blur(field, softness * field.width / size.width());
-    const auto small = spread(field, {64, 36}, Qt::white, 0);
-    // What a picture decides has to be the same in every size of the preview.
-    const auto fixed = own ? plainGround(drop, {480, 270}) : small;
+    const auto fieldOf = [&](QSize whole) {
+        const double softness = drop.blur / 100. * .04 * whole.width();
+        // What is blurred needs fewer pixels. The nets of colours are smooth anyway.
+        const int side = qBound(1, int(softness / 6), 8);
+        auto made = own ? reduced(plainGround(drop, whole), side)
+                        : reduced(plainGround(drop, {whole.width() / 3, whole.height() / 3}), 1);
+        blur(made, softness * made.width / whole.width());
+        return made;
+    };
+    const auto smallOf = [](const auto &made) { return spread(made, {64, 36}, Qt::white, 0); };
+    auto field = fieldOf(size);
+    // What the background decides has to be the same in every size: in the preview, in the
+    // video and in a Short, whose video can have any width. A small picture is enough.
+    constexpr QSize usual(480, 270);
+    const auto fixed = own ? plainGround(drop, usual) : smallOf(fieldOf(usual));
     bool dark = own ? tintOf(averageOf(reduced(fixed, 1))).light < .6 : gradient.dark;
     if (drop.ink != Backdrop::Automatic)
         dark = drop.ink == Backdrop::White;
-    const auto tone = toneOf(small, dark);
+    const auto tone = toneOf(own ? smallOf(field) : fixed, dark);
     if (own)
         quieten(field, tone, drop.strength / 100.);
     const double veil = 1 - drop.strength / 100.;

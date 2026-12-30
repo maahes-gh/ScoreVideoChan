@@ -11,7 +11,6 @@
 #include <QSystemTrayIcon>
 
 struct Design;
-QStringList colourNames(); // of the glows, for a list
 
 struct Outcome {
     Data data;
@@ -160,7 +159,8 @@ class Editor : public QWidget {
     void changeOpening(const std::function<void(Opening &)> &, const void *typed = nullptr);
     void changeEnding(const std::function<void(Ending &)> &, const void *typed = nullptr);
     void keepEnding();
-    Ending keptEnding() const;
+    void keepFinale();
+    void keptCards(Edit &) const;
     void applyTyped(const Edit &, const void *where);
     void chooseIcon(const QString &file);
     void openDesigns();
@@ -183,6 +183,7 @@ class Editor : public QWidget {
     // Display
     void refresh();
     void refreshSound();
+    void refreshScore();
     void refreshTitle();
     void refreshEnding();
     void refreshTransition();
@@ -242,7 +243,10 @@ class Editor : public QWidget {
     QHash<QPushButton *, QString> shapes; // of the buttons with an icon
     SpinBox *intro, *boundary, *titleZoom, *margin, *offset, *zoom, *dx, *dy, *motion, *fade;
     SecondsBox *audioStart = new SecondsBox;
-    QComboBox *count, *mode, *noteColour, *lightColour;
+    QFormLayout *scoreForm = nullptr;
+    QComboBox *view = new ComboBox, *count, *mode, *noteColour, *lightColour;
+    SpinBox *flowPlace, *ahead, *flowLight; // of a score that runs
+    QLabel *flowNote = new QLabel, *wipeNote = new QLabel;
     SpinBox *blur, *strength, *sway;
     QCheckBox *dynamicsBox = new CheckBox(say("強弱記号で明るさを変える", "Dynamics change the light")),
               *keysBox = new CheckBox(say("調で色を変える", "Keys change the colour"));
@@ -288,6 +292,7 @@ class Editor : public QWidget {
               *lightKeysBox =
                   new CheckBox(say("調で光の色を変える", "Keys change the colour of the light"));
     QLabel *lightNote = new QLabel;
+    QCheckBox *solidBox = new CheckBox(say("立体的にする", "Solid keys"));
     SpinBox *shift, *tall, *barLight, *beam, *sparks, *smoke;
     QCheckBox *markBox =
         new CheckBox(recommended(say("リハーサルマークを1段目に置く", "Rehearsal marks start a screen")));

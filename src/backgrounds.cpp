@@ -416,7 +416,7 @@ void paintMotif(QPainter &painter, const Mesh &mesh) {
 const QList<Mesh> &meshes() {
     // Points are given in hundredths of the picture. Projects store the index,
     // so new ones go to the end.
-    static const QList<Mesh> all{
+    static const QList<Mesh> first{
         {"夕焼け",
          "Sunset",
          true,
@@ -2117,7 +2117,129 @@ const QList<Mesh> &meshes() {
           {90, 95, 0x233930}},
          Motif::Clock,
          {0x445f50, 0xe2d8b3}},
+        // Those that flow
+        {"小川",
+         "Brook",
+         false,
+         {{0, 0, 0xf3faf9},
+          {55, 0, 0xecf7f6},
+          {100, 10, 0xd6ecec},
+          {10, 100, 0xf6f7ee},
+          {90, 95, 0xdcecf2}},
+         Motif::Stream,
+         {0x5d8f98, 0xe0935a}},
+        {"花筏",
+         "Petals on water",
+         false,
+         {{0, 0, 0xfdf5f8},
+          {55, 0, 0xf7f2fa},
+          {100, 10, 0xe2e6f8},
+          {10, 100, 0xfceff2},
+          {90, 95, 0xdde8f7}},
+         Motif::Petals,
+         {0xe9a3bb, 0xf3c3cf}},
+        {"白い道",
+         "White path",
+         false,
+         {{0, 0, 0xfbfbfc},
+          {55, 0, 0xf6f7f9},
+          {100, 10, 0xe9ecf2},
+          {10, 100, 0xf8f7f5},
+          {90, 95, 0xeceef2}},
+         Motif::Stream,
+         {0x7c8494, 0x6b86c8}},
+        {"朝の道",
+         "Morning path",
+         false,
+         {{0, 0, 0xfdf8ee},
+          {55, 0, 0xfaf4e8},
+          {100, 10, 0xf6e3cb},
+          {10, 100, 0xf3f5f2},
+          {90, 95, 0xd9e7f1}},
+         Motif::Stream,
+         {0x95846c, 0x5f93c4}},
+        {"流星",
+         "Shooting star",
+         true,
+         {{0, 0, 0x18233f},
+          {55, 0, 0x1b2744},
+          {100, 10, 0x33355f},
+          {10, 100, 0x111a31},
+          {90, 95, 0x23284c}},
+         Motif::Comet,
+         {0xf0dfae, 0xa9b6ea}},
+        {"夜行列車",
+         "Night train",
+         true,
+         {{0, 0, 0x1d2236},
+          {55, 0, 0x22273d},
+          {100, 10, 0x4b3a49},
+          {10, 100, 0x151a2b},
+          {90, 95, 0x35304a}},
+         Motif::Stream,
+         {0xa9b0cc, 0xf0b57c}},
+        {"灯籠流し",
+         "Lanterns on the river",
+         true,
+         {{0, 0, 0x1a2433},
+          {55, 0, 0x1d2938},
+          {100, 10, 0x3a3246},
+          {10, 100, 0x121b28},
+          {90, 95, 0x243345}},
+         Motif::Lanterns,
+         {0xf0b070, 0xd98a52}},
+        {"光の帯",
+         "Ribbon of light",
+         true,
+         {{0, 0, 0x13292e},
+          {55, 0, 0x172f35},
+          {100, 10, 0x1d4a48},
+          {10, 100, 0x0e2026},
+          {90, 95, 0x26345a}},
+         Motif::Stream,
+         {0x8fc3bd, 0xb7e6a4}},
     };
+    // The same pictures with a second colour from the other side of the wheel in the light of
+    // their upper right corner.
+    struct Duo {
+        int first;
+        const char *japanese, *inEnglish;
+        double hue;
+    };
+    static constexpr std::array duos{
+        Duo{64, "白藍と杏", "Pale indigo and apricot", 62},
+        Duo{65, "桜貝と海", "Pink shell and sea", 225},
+        Duo{52, "藤と月", "Lilac and moon", 95},
+        Duo{55, "薄荷と桃", "Mint and peach", 10},
+        Duo{60, "雨と紫陽花", "Rain and hydrangea", 320},
+        Duo{58, "霧と朝日", "Mist and first light", 70},
+        Duo{109, "霧雨と若葉", "Drizzle and young leaves", 140},
+        Duo{110, "五線紙と花", "Music paper and blossom", 20},
+        Duo{117, "氷河と菫", "Glacier and violet", 310},
+        Duo{116, "泉と光", "Spring water and light", 85},
+        Duo{126, "珊瑚と空", "Coral and sky", 240},
+        Duo{120, "抹茶と小豆", "Matcha and red beans", 25},
+        Duo{107, "階段と灯り", "Stairs and a lamp", 80},
+        Duo{108, "折り紙の緑", "Green origami", 150},
+        Duo{104, "製図と朱", "Drafting and vermilion", 40},
+        Duo{130, "スレートと夕日", "Slate and sunset", 50},
+        Duo{138, "黒絹と金", "Black silk and gold", 82},
+        Duo{135, "苔石と日差し", "Mossy stone and sunlight", 95},
+        Duo{166, "松葉と朝日", "Pine needles and sunrise", 70},
+        Duo{142, "雨の街と青", "Rainy town and blue", 250},
+    };
+    static const QList<Mesh> all = [] {
+        auto both = first;
+        for (const auto &duo : duos) {
+            auto mesh = first[duo.first];
+            mesh.japanese = duo.japanese;
+            mesh.inEnglish = duo.inEnglish;
+            mesh.points[2].colour =
+                colourOf(mesh.dark ? Tint{.43, .055, duo.hue} : Tint{.93, .04, duo.hue}).rgb();
+            both.append(mesh);
+        }
+        return both;
+    }();
     return all;
 }
 

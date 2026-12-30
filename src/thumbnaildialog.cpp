@@ -41,7 +41,7 @@ static constexpr double W = Thumbnail::size.width(), H = Thumbnail::size.height(
 
 ThumbnailDialog::ThumbnailDialog(QWidget *parent, Data d, const Cover &cover, const QString &folder)
     : PartDialog(parent, cover, Thumbnail::size, &Cover::figurePose, figureZoom, "thumbnail"), data(d),
-      figureFolder(folder), painter(std::make_shared<Thumbnail>(d)),
+      figureFolder(folder), painter(std::make_shared<Thumbnail>(*d)),
       backgrounds(new Picker(Gallery::Backgrounds, meshChoices({}))) {
     setWindowTitle(say("サムネイル", "Thumbnail"));
     setAcceptDrops(true);
@@ -249,9 +249,10 @@ Cover ThumbnailDialog::usual() const {
 }
 
 Cover ThumbnailDialog::written() const {
-    auto result = settings;
-    result.title = titleOf(*data);
-    result.subtitle = data->credits.composer;
+    auto unnamed = settings;
+    unnamed.named = false;
+    auto result = wordsOf(*data, unnamed);
+    result.named = settings.named;
     return result;
 }
 

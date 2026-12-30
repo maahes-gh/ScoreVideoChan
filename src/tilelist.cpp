@@ -2,8 +2,7 @@
 #include <QtConcurrent>
 
 namespace {
-constexpr QSize pictureSize(132, 74);
-constexpr int columns = 6, edge = 5, nameHeight = 24;
+constexpr int edge = 5, nameHeight = 24;
 
 // Pictures that were drawn before, by what is on them.
 QCache<QByteArray, QImage> &known() {
@@ -16,7 +15,7 @@ QCache<QByteArray, QImage> &known() {
 class TileList::Tile : public QAbstractButton {
   public:
     Tile(TileList *l, const Choice &c) : choice(c), list(l) {
-        setFixedSize(pictureSize + QSize(2 * edge, 2 * edge + nameHeight));
+        setFixedSize(list->pictureSize + QSize(2 * edge, 2 * edge + nameHeight));
         setCheckable(true);
         setAttribute(Qt::WA_Hover);
         setAccessibleName(choice.name);
@@ -44,7 +43,7 @@ class TileList::Tile : public QAbstractButton {
             painter.setBrush(colours.color(isChecked() ? QPalette::Highlight : QPalette::AlternateBase));
             painter.drawRoundedRect(whole, 6, 6);
         }
-        const QRectF place(QPointF(edge, edge), pictureSize);
+        const QRectF place(QPointF(edge, edge), list->pictureSize);
         QPainterPath shape;
         shape.addRoundedRect(place, 3, 3);
         painter.save();
@@ -106,8 +105,8 @@ class TileList::Tile : public QAbstractButton {
     TileList *const list;
 };
 
-TileList::TileList(QWidget *parent, const QString &name, const QString &h)
-    : QFrame(parent, Qt::Popup), hint(h) {
+TileList::TileList(QWidget *parent, const QString &name, const QString &h, QSize picture, int across)
+    : QFrame(parent, Qt::Popup), hint(h), pictureSize(picture), columns(across) {
     setObjectName("templates");
     setAttribute(Qt::WA_NoMouseReplay); // the click on the button that closes it must not open it again
     setAccessibleName(name);

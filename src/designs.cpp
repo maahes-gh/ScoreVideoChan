@@ -206,7 +206,7 @@ void confetti(Board &b) {
         solid(faint(c.second, .5));
         b.p.drawRoundedRect(QRectF(-58, -58, 116, 116), 14, 14);
     });
-    put(.1, .8, .2, -12, [&] {
+    put(.1, b.H > W ? .87 : .8, .2, -12, [&] { // below the arrow of an upright card
         hollow(c.accent, 9);
         QPolygonF wave;
         for (int i = 0; i <= 60; ++i)
@@ -291,6 +291,80 @@ void ghost(Board &b, const QString &text) {
                 b.p.drawPath(letter.outline());
         b.p.restore();
     }
+}
+void screen(Board &b, const QRectF &box, Edge edge, double delay, const QImage &picture) {
+    const double part = b.near(delay, .9), line = 2.2 * qMax(1., b.scale);
+    const auto &c = b.colours;
+    if (part <= 0)
+        return;
+    const auto paper = c.dark ? faint(c.field, .6) : faint(Qt::white, .66);
+    const double corner = edge == Round || edge == Shining ? 22 * b.scale : 0;
+    const auto place = [&](const QRectF &r, double round) { b.p.drawRoundedRect(r, round, round); };
+    b.p.save();
+    b.p.setOpacity(even((b.time - delay) / .45));
+    b.p.translate(0, 44 * (1 - part));
+    if (edge == Shifted) // a solid shadow
+        b.p.fillRect(box.translated(18 * b.scale * part, 18 * b.scale * part), faint(c.accent, .42));
+    if (edge == Print) {
+        const auto sheet = box.adjusted(-20 * b.scale, -20 * b.scale, 20 * b.scale, 58 * b.scale);
+        b.shade(sheet, 0, .8);
+        b.p.fillRect(sheet, c.dark ? mixOf(c.paper, c.ink, .84) : QColor(Qt::white));
+    } else if (edge == Round) {
+        b.shade(box, corner, .7);
+    } else if (edge == Shining) {
+        b.p.setBrush(Qt::NoBrush);
+        for (int i = 1; i <= 9; ++i) {
+            const double far = i * 3.2;
+            b.p.setPen(QPen(faint(c.accent, .13 * (1 - i / 10.) * (.85 + .15 * b.swing(3.4))), 6.4));
+            place(box.adjusted(-far, -far, far, far), corner + far);
+        }
+    }
+    b.p.setPen(Qt::NoPen);
+    b.p.setBrush(edge == Print || edge == Shifted ? mixOf(c.paper, c.field, .85) : paper);
+    place(box, corner);
+    if (!picture.isNull()) {
+        QBrush brush(picture);
+        brush.setTransform(QTransform::fromTranslate(box.x(), box.y())
+                               .scale(box.width() / picture.width(), box.height() / picture.height()));
+        b.p.setRenderHint(QPainter::SmoothPixmapTransform);
+        b.p.setBrush(brush);
+        place(box, corner);
+    }
+    b.p.setBrush(Qt::NoBrush);
+    b.p.setPen(QPen(faint(c.accent, .85), line, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin));
+    if (edge == Thin || edge == Round || edge == Shining || edge == Shifted)
+        place(box, corner);
+    if (edge == Twofold) {
+        place(box, 0);
+        b.p.setPen(QPen(faint(c.ink, .5), 1.4));
+        place(box.adjusted(-11, -11, 11, 11), 0);
+    }
+    if (edge == Open)
+        for (const double y : {box.top(), box.bottom()})
+            b.rule(box.center().x(), y, box.width(), c.accent, 3, b.in(delay + .1, .9));
+    if (edge == Marks || edge == Brackets) {
+        const double open = b.in(delay, 1), arm = (edge == Marks ? 46 : 74) * b.scale;
+        const double far = 16 * b.scale + 60 * (1 - open);
+        const auto around = box.adjusted(-far, -far, far, far);
+        b.p.setPen(QPen(c.accent, edge == Marks ? 5 : 7, Qt::SolidLine, Qt::FlatCap, Qt::MiterJoin));
+        for (const double x : {1., -1.})
+            for (const double y : {1., -1.}) {
+                if (edge == Brackets && x != y)
+                    continue;
+                const QPointF at(x > 0 ? around.left() : around.right(),
+                                 y > 0 ? around.top() : around.bottom());
+                b.p.drawPolyline(QPolygonF({at + QPointF(0, y * arm), at, at + QPointF(x * arm, 0)}));
+            }
+    }
+    // It tells that a video goes here, or that the picture belongs to one.
+    const double r = box.height() * .085;
+    const QPointF at = box.center();
+    if (!picture.isNull())
+        b.disc(at, r * 1.9, faint(Qt::white, .82));
+    b.p.setPen(Qt::NoPen);
+    b.p.setBrush(picture.isNull() ? faint(c.ink, .22) : QColor(40, 40, 46));
+    b.p.drawPolygon(QPolygonF({at + QPointF(-r * .7, -r), at + QPointF(r, 0), at + QPointF(-r * .7, r)}));
+    b.p.restore();
 }
 } // namespace Ornaments
 using namespace Ornaments;

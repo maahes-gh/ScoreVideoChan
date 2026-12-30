@@ -1,4 +1,4 @@
-// The piano below the score and the light of its notes. Lengths are in pixels of
+// The light of the notes above the piano, see keys.cpp for the piano itself. Lengths are in pixels of
 // a picture that is 1920 wide, times are in seconds.
 #include "stage.h"
 #include <cmath>
@@ -7,10 +7,8 @@
 namespace {
 constexpr double reach = 330, spill = 64; // of the light, above and below the edge of the keys
 constexpr double lasting = 1.9;           // from the end of a note until its last trace is gone
-constexpr double settled = 34;            // below the edge of the keys, see settle
 constexpr double usual = 60;              // percent, the strength for which the effects are made
 constexpr int puffSize = 96, puffKinds = 4;
-constexpr double white = 1920 / 52., blackPart = .66; // width of a white key, length of a black one
 
 // A number from 0 to 1 that looks random but is always the same.
 double chance(int a, int b, int c) {
@@ -40,22 +38,17 @@ double hills(double x, double y) {
     return above + (below - above) * v;
 }
 
-QColor mixed(const QColor &a, const QColor &b, double part) {
-    const auto mix = [part](int x, int y) { return qBound(0, qRound(x + (y - x) * part), 255); };
-    return {mix(a.red(), b.red()), mix(a.green(), b.green()), mix(a.blue(), b.blue())};
-}
+// How loud a note is, 1 for one of the usual loudness (mf).
+double force(const Note &note) { return note.loud / 80.; }
+} // namespace
 
 // A note is struck hard, rings and stops soon after the key is let go.
-double ringing(double since, double over) {
+double Keyboard::ringing(double since, double over) const {
     if (since < 0)
         return 0;
     const double rise = qMin(1., since / .025), fall = .4 + .6 * std::exp(-since / .35);
     return rise * fall * (over > 0 ? std::exp(-over / .11) : 1);
 }
-
-// How loud a note is, 1 for one of the usual loudness (mf).
-double force(const Note &note) { return note.loud / 80.; }
-} // namespace
 
 double Keyboard::strength(const Note &note) const {
     if (piano.brighter) // from a glimmer to a flash
@@ -80,7 +73,7 @@ Keyboard::Keyboard(const Piano &p, const QList<Note> &n, Ground &ground)
     auto &image = ground.image;
     top = qRound((1080 - p.rows()) * unit);
     from = qMax(0, top - qRound(reach * unit));
-    to = qMin(image.height(), top + qRound(spill * unit));
+    to = p.solid ? image.height() : qMin(image.height(), top + qRound(spill * unit));
     light.resize(qsizetype(width) * (to - from) * 3);
     haze.resize(qsizetype(width / 2 + 1) * ((to - from) / 2 + 1) * 3);
     for (const auto &note : notes)
@@ -88,7 +81,10 @@ Keyboard::Keyboard(const Piano &p, const QList<Note> &n, Ground &ground)
     mixColours(0);
     darken(ground);
     placeKeys();
-    paintKeys(ground);
+    if (piano.solid)
+        paintSolid(ground);
+    else
+        paintKeys(ground);
     settle(ground);
     makePuffs();
 }
@@ -121,7 +117,11 @@ void Keyboard::darken(Ground &ground) const {
         qBound(.3, std::max({piano.bar, piano.beam, piano.sparks, piano.smoke}) / usual, 1.);
     // Weak light needs less than its share, which keeps pale colours clean.
     const double shaded = std::pow(most, 1.4) * (ground.tone.dark ? .4 : .62);
-    const QColor shade = ground.tone.shade;
+    // Grey would look like dust on a pale colour, so the shade keeps its hue.
+    const auto mean = tintOf(ground.mean);
+    const QColor shade = ground.tone.dark || greyness(ground.mean) == 1
+                             ? ground.tone.shade
+                             : colourOf(Tint{.64, qBound(.045, mean.chroma * 6, .085), mean.hue});
     quint32 noise = 1; // hides steps between neighbouring shades
     for (int y = 0; y < top; ++y) {
         const double part = shaded * std::exp(-std::pow((top - y) / unit / 170, 1.4));
@@ -140,108 +140,6 @@ void Keyboard::darken(Ground &ground) const {
                           (qGreen(row[x]) * factors[1] + grain) >> 16,
                           (qBlue(row[x]) * factors[2] + grain) >> 16);
         }
-    }
-}
-
-void Keyboard::placeKeys() {
-    // The black ones do not sit in the middle between the white ones.
-    static const QHash<int, double> aside{{1, -.12}, {3, .12}, {6, -.15}, {8, 0}, {10, .15}};
-    const double height = piano.rows(), edge = 1080 - height, deep = height * blackPart;
-    for (int key = 0, place = 0; key < 88; ++key) {
-        const int step = (key + Note::lowest) % 12;
-        auto &k = keys[size_t(key)];
-        k.black = aside.contains(step);
-        k.width = k.black ? white * .62 : white;
-        k.middle = k.black ? (place + aside[step]) * white : (place++ + .5) * white;
-        QPainterPath shape;
-        if (k.black)
-            shape.addRoundedRect(QRectF(k.middle - k.width / 2, edge - 6, k.width, deep + 6), 2.5, 2.5);
-        else
-            shape.addRect(QRectF(k.middle - white / 2, edge, white, height));
-        k.shape = shape;
-    }
-    for (size_t key = 0; key < keys.size(); ++key)
-        for (size_t other : {key - 1, key + 1})
-            if (!keys[key].black && other < keys.size() && keys[other].black)
-                keys[key].shape -= keys[other].shape;
-}
-
-void Keyboard::paintKeys(Ground &ground) const {
-    const double height = piano.rows(), edge = 1080 - height, deep = height * blackPart;
-    QPainter painter(&ground.image);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.scale(unit, unit);
-    painter.setClipRect(QRectF(0, edge, 1920, height));
-    const auto cast = tintOf(ground.tone.dark ? ground.accent : ground.tone.paper);
-    // White light on a grey ground leaves the keys without a colour, too.
-    const bool colourless =
-        ground.tone.dark && piano.colour == 1 && tintOf(ground.tone.paper).chroma < .008;
-    const double body = ground.tone.dark ? .86 : .985;
-    const double colour = colourless ? 0 : ground.tone.dark ? .022 : .008;
-    const auto tinted = [&](double lightness, double more = 1) {
-        return colourOf(Tint{lightness, colour * more, cast.hue});
-    };
-    QLinearGradient ivory(0, edge, 0, 1080);
-    ivory.setColorAt(0, tinted(body - .1));
-    ivory.setColorAt(.09, tinted(body));
-    ivory.setColorAt(.6, tinted(body - .01));
-    ivory.setColorAt(1, tinted(body - .27));
-    painter.fillRect(QRectF(0, edge, 1920, height), ivory);
-    for (int i = 1; i < 52; ++i) {
-        painter.fillRect(QRectF(i * white - .75, edge, 1.5, height), tinted(.2, 1.5));
-        painter.fillRect(QRectF(i * white + .75, edge, 1.2, height), QColor(255, 255, 255, 90));
-    }
-    painter.setPen(Qt::NoPen);
-    for (const auto &key : keys) {
-        if (!key.black)
-            continue;
-        const QRectF box(key.middle - key.width / 2, edge, key.width, deep);
-        QLinearGradient shadow(box.right(), 0, box.right() + 9, 0);
-        shadow.setColorAt(0, QColor(0, 0, 0, 80));
-        shadow.setColorAt(1, Qt::transparent);
-        painter.fillRect(QRectF(box.right(), edge, 9, deep - 2), shadow);
-        QLinearGradient below(0, box.bottom(), 0, box.bottom() + 7);
-        below.setColorAt(0, QColor(0, 0, 0, 90));
-        below.setColorAt(1, Qt::transparent);
-        painter.fillRect(QRectF(box.left(), box.bottom(), key.width, 7), below);
-        painter.setBrush(tinted(.13, 1.5));
-        painter.drawPath(key.shape);
-        // The upper face, and the front that slopes towards the player
-        QLinearGradient face(0, edge, 0, box.bottom());
-        face.setColorAt(0, tinted(.2, 1.6));
-        face.setColorAt(1, tinted(.27, 1.6));
-        painter.setBrush(face);
-        painter.drawRoundedRect(box.adjusted(3, -6, -3, -deep * .11), 2, 2);
-        QLinearGradient front(0, box.bottom() - deep * .1, 0, box.bottom());
-        front.setColorAt(0, tinted(.42, 1.6));
-        front.setColorAt(1, tinted(.24, 1.6));
-        painter.setBrush(front);
-        painter.drawRoundedRect(
-            QRectF(box.left() + 3, box.bottom() - deep * .1, key.width - 6, deep * .085), 2, 2);
-    }
-    // The room is darker towards its sides.
-    for (const bool left : {true, false}) {
-        QLinearGradient side(left ? 0 : 1920, 0, left ? 620 : 1300, 0);
-        side.setColorAt(0, QColor(0, 0, 0, ground.tone.dark ? 110 : 52));
-        side.setColorAt(1, Qt::transparent);
-        painter.fillRect(QRectF(left ? 0 : 1300, edge, 620, height), side);
-    }
-}
-
-// The bar of light hides where the keys end. The weaker it is, the more of the ground
-// lies over their upper ends, or they would look cut out.
-void Keyboard::settle(Ground &ground) const {
-    auto &image = ground.image;
-    const int deep = qRound(settled * unit);
-    for (int y = 0; top > 0 && bare > 0 && y < deep; ++y) {
-        const double left = 1 - (y + .5) / deep;
-        const int share = qRound(256 * bare * .7 * left * left);
-        const auto above = reinterpret_cast<const QRgb *>(image.constScanLine(top - 1));
-        auto row = reinterpret_cast<QRgb *>(image.scanLine(top + y));
-        const auto mix = [share](int key, int wall) { return key + (wall - key) * share / 256; };
-        for (int x = 0; x < width; ++x)
-            row[x] = qRgb(mix(qRed(row[x]), qRed(above[x])), mix(qGreen(row[x]), qGreen(above[x])),
-                          mix(qBlue(row[x]), qBlue(above[x])));
     }
 }
 
@@ -269,54 +167,6 @@ QList<Keyboard::Sounding> Keyboard::around(int ms) const {
         if (it->end + tail > ms)
             result.append({int(it - notes.begin()), (ms - it->ms) / 1000., (ms - it->end) / 1000.});
     return result;
-}
-
-void Keyboard::press(QImage &image, const QList<Sounding> &sounding) const {
-    std::array<double, 88> down{};
-    std::array<int, 88> hands{};
-    for (const auto &[index, since, over] : sounding) {
-        const auto &note = notes[index];
-        const double level = qMin(1., (since + .012) / .035) * (over > 0 ? qMax(0., 1 - over / .11) : 1);
-        const auto key = size_t(note.key - Note::lowest);
-        if (level > 0 && level >= down[key]) {
-            down[key] = level;
-            hands[key] = note.hand;
-        }
-    }
-    QPainter painter(&image);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.scale(unit, unit);
-    painter.setPen(Qt::NoPen);
-    const double edge = top / unit;
-    painter.setClipRect(QRectF(0, edge, 1920, 1080 - edge));
-    for (size_t i = 0; i < keys.size(); ++i) {
-        if (!(down[i] > 0))
-            continue;
-        const auto &key = keys[i];
-        const auto paint = paints[hands[i]];
-        const double end = key.shape.boundingRect().bottom();
-        QLinearGradient fill(0, edge, 0, end);
-        auto far = mixed(paint, Qt::white, key.black ? .45 : .8);
-        far.setAlphaF(float(1 - bare * .7)); // see settle
-        fill.setColorAt(0, far);
-        fill.setColorAt(.35, mixed(paint, Qt::white, key.black ? .05 : .3));
-        fill.setColorAt(1, mixed(paint, Qt::black, key.black ? .3 : .22));
-        painter.setOpacity(down[i]);
-        painter.setBrush(fill);
-        painter.drawPath(key.shape);
-        if (key.black) // the front is lower and catches less light
-            painter.fillRect(QRectF(key.middle - key.width / 2 + 3, end - 6, key.width - 6, 4),
-                             mixed(paint, Qt::black, .55));
-        else // it has sunk between its neighbours
-            for (const double side : {-1., 1.}) {
-                const double x = key.middle + side * key.width / 2;
-                QLinearGradient shadow(x, 0, x - side * 7, 0);
-                shadow.setColorAt(0, QColor(0, 0, 0, 95));
-                shadow.setColorAt(1, Qt::transparent);
-                painter.setBrush(shadow);
-                painter.drawPath(key.shape);
-            }
-    }
 }
 
 // Adds a round light with a soft edge.
@@ -431,7 +281,7 @@ void Keyboard::shine(const QList<Sounding> &sounding, double time) {
             }
         }
     };
-    inParts(from, to, rows);
+    inParts(from, qMin(to, top + qRound(spill * unit)), rows);
 }
 
 // Every note sends up puffs that grow, drift and fall to pieces.
@@ -539,6 +389,8 @@ void Keyboard::paint(QImage &image, const Ground &ground, const Sheet &score, in
     light.fill(0);
     haze.fill(0);
     shine(sounding, ms / 1000.);
+    if (piano.solid)
+        illuminate(sounding);
     if (piano.smoke)
         smoke(sounding);
     if (piano.sparks) {

@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include "music.h"
 
@@ -47,10 +48,32 @@ struct Tools {
     enum Sound { Automatic, Original, Basic } sound = Automatic;
     QStringList basicScores;
 };
+// One element of a page, which can be drawn by itself.
+struct Drawn {
+    // What it does when the music gets to it, see Ribbon
+    enum Kind {
+        Fixed,  // is always there, such as the lines of a staff
+        Header, // the same, and repeated at the start of every system
+        Head,
+        Stem,
+        Hook,
+        Before, // stands to the left of its note
+        After,  // stands to its right
+        Long,   // reaches across several notes
+        Silent, // comes with a note but does not sound
+        Words,  // the same, and may consist of several parts
+        Picture
+    };
+    QString id;
+    Kind kind;
+    QRectF box;
+    int system = -1; // that it belongs to, -1 for the texts of the page
+};
 struct Page {
     QByteArray svg;
     QRectF box;
     QByteArray notes, pictures; // the same in two parts, empty without images on the page
+    QList<Drawn> drawn;
 };
 struct System {
     int page;
@@ -63,6 +86,7 @@ struct System {
     int density = 0;        // how much there is to play, see busiest()
     QImage mask;            // set only when marks of another system share the rectangle
     QRectF maskArea;
+    QRectF staves; // without what is above and below them
 };
 // Title and composer as written in the score.
 struct Credits {
@@ -71,6 +95,16 @@ struct Credits {
 struct Run {
     int system, ms;
 };
+// A measure on its page, in the order of the score.
+struct Measure {
+    int system;
+    double left, right;
+};
+// Where something sounds. The steps are in the order of time and may repeat places.
+struct Step {
+    int ms, system;
+    double x;
+};
 // A note for the piano below the score.
 struct Note {
     static constexpr int lowest = 21, highest = 108; // the keys of a piano
@@ -78,6 +112,7 @@ struct Note {
     int loud; // 1-127
     int hand; // number of the staff or track, 0 is the upper one
 };
+class Ribbon;
 struct Assets {
     QTemporaryDir temp;
     QString source, audio, hash;
@@ -88,6 +123,8 @@ struct Assets {
     QList<System> systems;
     QList<Run> runs;
     QList<int> beats;
+    QList<Measure> measures;
+    QList<Step> steps; // empty if the notation program did not write them
     int duration = 0;
     double headerEnd = 0, firstStaff = 0;
     double unit = 1; // of the pages, compared with those of MuseScore Studio 4.7
@@ -96,6 +133,9 @@ struct Assets {
     QHash<QString, QString> sounds;    // chosen audio file -> decoded WAV in temp
     QList<Note> notes;                 // of the score, empty if it could not be converted
     QHash<QString, QList<Note>> midis; // chosen MIDI file -> its notes
+    // The score as one line, made when it is needed for the first time, see flow.h.
+    mutable std::mutex ribbonGuard;
+    mutable std::shared_ptr<Ribbon> ribbon;
 };
 struct Pose {
     int zoom = 100, x = 0, y = 0;
@@ -140,6 +180,16 @@ struct Cover : Wording {
     int strength = 60, tilt = 14;    // of the notes, see notesStrength and notesTilt
     bool operator==(const Cover &) const = default;
 };
+// The score as one line that runs through the picture instead of one screen after the
+// other. The notes appear as they sound.
+struct Flow {
+    static constexpr Range places{20, 80};
+    bool on = false;
+    int ahead = 0;  // how clear the notes are before they sound, in percent
+    int light = 40; // around those that have just sounded, in percent
+    int place = 50; // where in the picture they sound, in percent of its width
+    bool operator==(const Flow &) const = default;
+};
 // What lies behind the score in the video.
 struct Backdrop {
     static constexpr int paper = -1;
@@ -169,7 +219,8 @@ struct Piano {
     int colour = 0; // 0 takes it from the background
     int bar = 60, beam = 60, sparks = 60, smoke = 60;
     bool taller = false, brighter = false; // the light of louder notes
-    bool keys = false; // a new key turns the colour of the light as it does the background
+    bool keys = false;  // a new key turns the colour of the light as it does the background
+    bool solid = false; // the keys have a height, and those that sound shine on the others
     int rows() const { return 1080 * height / 100; } // of a picture with 1080
     bool operator==(const Piano &) const = default;
 };
@@ -219,6 +270,18 @@ struct Extent {
     int from = 0, to = 0;    // ms of the whole video
     bool operator==(const Extent &) const = default;
 };
+// The card at the end of a Short, which tells where the whole video is. See finale.h.
+struct Finale {
+    static constexpr Range lengths{2000, 10000};
+    int design = 0;      // index in finales(), 0 leaves it out
+    int colour = 0;      // see glows
+    int lasts = 4000;    // ms
+    bool picture = true; // shows the thumbnail of the whole video
+    bool named = false;  // the texts were entered, otherwise they are the usual ones
+    QString title, subtitle;
+    bool on() const { return design > 0; }
+    bool operator==(const Finale &) const = default;
+};
 // An upright video: the usual one with texts above or below it, and enlarged behind it.
 struct Shorts : Wording {
     static constexpr QSize size{1080, 1920};
@@ -232,6 +295,13 @@ struct Shorts : Wording {
     int blur = 60, strength = 100, zoom = 100; // of the enlarged video, zoom beyond filling
     int light = 0;                             // darker or lighter, in percent
     int ink = Backdrop::Automatic;
+    enum Behind { Enlarged, Coloured }; // the video again, or only what lies behind its score
+    int behind = Enlarged;
+    int frame = 0;  // around the video, index in rims()
+    int decor = 0;  // behind the texts, index in decors()
+    int colour = 0; // of both, see glows
+    Finale finale;
+    QString origin; // the key of the template that its look comes from, may be empty
     bool operator==(const Shorts &) const = default;
 };
 // What the description of the video says about this piece. The names of the chapters
@@ -263,6 +333,7 @@ struct Edit {
     int sheets = 0;      // plain ones that run ahead of the new screen, up to 2
     bool fadeIn = true;  // also at the very start of the video, from blank
     bool fadeOut = true; // also from the last screen to blank
+    Flow flow;
     Backdrop backdrop;
     Piano piano;
     Opening opening;
@@ -285,6 +356,8 @@ Ending restyled(const Ending &ending, const Ending &look);
 // The same for a thumbnail: its texts and the place in the score stay, and also
 // the character if look has none.
 Cover restyled(const Cover &cover, Cover look);
+// For a Short, its texts and the part of the piece stay, and what the last card says.
+Shorts restyled(const Shorts &shorts, Shorts look);
 // Lets the score start at another position of its audio file. The sound still ends
 // where it did in the file.
 void startAudio(Edit &, int start);
@@ -329,12 +402,16 @@ QList<Note> readMidi(const QString &);
 // By how many ms the other notes have to be later to go with the score.
 int matchNotes(const QList<Note> &score, const QList<Note> &other);
 void readPages(Assets &, const QStringList &, const QString &positions, QList<int> numbers = {});
+// Reads where every note is. Leaves the steps empty if the file does not fit to the pages.
+void readSteps(Assets &, const QString &file);
 QString titleOf(const Assets &); // or the name of the file if the score has none
 Plan arrange(const Assets &, const Edit &);
 // Without the end card, which is of no use in a Short: YouTube lays nothing over it.
 Plan upToMusic(Plan);
 // Leaves only a part, with the fades at its ends.
 Plan cut(Plan, const Extent &, const Music &);
+// The part of the piece that a Short shows, followed by its card. The music ends before it.
+Plan cut(const Plan &, const Shorts &, const Music &);
 // Takes back the splits, joins and offsets around one screen. Other parts stay.
 Edit automaticAround(const Assets &, const Plan &, int scene);
 Pose poseAt(const Plan &, int);
@@ -384,6 +461,7 @@ class Renderer {
     std::unique_ptr<Ground> bare, ground;
     std::unique_ptr<Keyboard> keyboard;
     std::unique_ptr<TitleCard> card;
+    std::shared_ptr<Ribbon> ribbon; // of a score that runs
     QList<Note> played;
     QImage stage, rest; // rest is the ground before the music changes it
     Mood mood;
@@ -394,6 +472,7 @@ class Renderer {
     void drawScene(QPainter &, const Plan &, int, int);
     QImage part(Layer, QSize, const Plan &, int, int);
     Sheet designed(QSize, const Plan &, int idx, int ms); // the title or the end card
+    Sheet running(QSize, const Plan &, int ms);
     Sheet scene(QSize, const Plan &, int, int);
     const Sheet &keep(Screen &, QSize, const Plan &, int, int);
     void blend(Sheet &next, Sheet previous, const Plan &, const Change &, int ms);
@@ -473,22 +552,25 @@ Project loadProject(const QString &);
 // Settings with a name, for every piece, see restyled(). Those of the video and
 // those of the thumbnail are kept apart.
 namespace Templates {
-enum Kind { Video, Thumbnails };
+enum Kind { Video, Thumbnails, Uprights };
+inline constexpr std::array kinds{Video, Thumbnails, Uprights};
 struct Look {
     QString name;
-    QString key;         // the same in every language and for both kinds
-    Edit edit;           // for thumbnails only its cover counts
-    QString about = {};  // tells what it is good for
-    bool preset = false; // comes with the program
-    QString group = {};  // heading in the list of presets
+    QString key;          // the same in every language
+    Edit edit;            // of the others only the cover or the Short counts
+    QString about = {};   // tells what it is good for
+    bool preset = false;  // comes with the program
+    QString group = {};   // heading in the list of presets
+    QString upright = {}; // the key of the layout for Shorts that goes with a video
 };
+QString nameOf(Kind);            // in files
 QList<Look> presets(Kind);       // the first one has the usual settings
 QList<Cover> formerCovers();     // of the presets up to version 0.2.0
 QList<Look> own(Kind);           // those that can be used, by name
 QString &originIn(Kind, Edit &); // the key of the template that the look began with
 Look named(Look, Kind);          // its settings tell where they come from
 Edit apply(Kind, const Edit &, const Look &);
-// The settings without those that belong to a piece or to the other window.
+// The settings without those that belong to a piece or to another window.
 Edit only(Kind, const Edit &);
 // Whether the settings are those of the template.
 bool fits(Kind, const Edit &, const Look &);
@@ -503,10 +585,10 @@ std::optional<Look> find(Kind, const QString &key);
 QString chosen(Kind);
 void choose(Kind, const QString &key);
 Edit fresh(); // the settings of such a score
-// The thumbnail that goes with a template for the video. It has the same name,
-// but the user's choice belongs to the user's choice.
-std::optional<Look> partner(const Look &video);
-bool plain(const Edit &); // the thumbnail looks as a template has made it
+// The thumbnail or the Short that goes with a template for the video. The user's choice
+// belongs to the user's choice.
+std::optional<Look> partner(Kind, const Look &video);
+bool plain(Kind, const Edit &); // it looks as a template has made it
 // Writes the settings and their images into a file for other people. It is named after
 // the template.
 inline const QString sharedType = "svtemplate";

@@ -119,6 +119,44 @@ void Editor::buildTemplates() {
 
 void Editor::buildArrangement() {
     addSection(say("楽譜の配置", "Score layout"), "layout");
+    scoreForm = form;
+    const QStringList views{say("画面ごとに切り替える", "One screen after another"),
+                            say("スクロール (音符を追いかける)", "Scroll (follow the notes)")};
+    view->addItems(views);
+    view->setToolTip(say("スクロールでは、楽譜を横1列につなげて流し、鳴った音符から順に表示します。",
+                         "Scrolling joins the score into one line. The notes appear as they sound."));
+    addSetting(say("表示方法", "View"), view,
+               {[views] { return views[0]; },
+                [this] { return !edit.flow.on; },
+                [this] { view->setCurrentIndex(0); },
+                {},
+                false,
+                fromTemplate([](Edit &a, Edit &b) { a.flow.on = b.flow.on; },
+                             [views](Edit &e) { return views[e.flow.on]; })});
+    connect(view, &QComboBox::currentIndexChanged, this, [this](int n) {
+        if (!updating)
+            change([n](Edit &e) { e.flow.on = n; });
+    });
+    flowPlace = addField(say("現在位置", "Position"), Flow::places, 5, "%",
+                         [](Edit &e) -> int & { return e.flow.place; });
+    flowPlace->setToolTip(say("鳴っている音符を、画面の左から何%の位置に置くかを決めます。",
+                              "Where in the picture the notes sound, counted from the left."));
+    ahead = addField(say("鳴る前の音符", "Notes ahead"), {0, 100}, 5, "%",
+                     [](Edit &e) -> int & { return e.flow.ahead; });
+    ahead->setSpecialValueText(say("隠す", "Hidden"));
+    ahead->setToolTip(say("まだ鳴っていない音符の濃さです。0にすると、鳴るまで見えません。",
+                          "How clear the notes are before they sound. With 0 they cannot be seen."));
+    flowLight = addField(say("音符の光", "Glow"), {0, 100}, 5, "%",
+                         [](Edit &e) -> int & { return e.flow.light; });
+    flowLight->setToolTip(say("鳴ったばかりの音符のまわりが、やわらかく光ります。",
+                              "A soft light around the notes that have just sounded."));
+    flowNote->setObjectName("hint");
+    flowNote->setWordWrap(true);
+    flowNote->setText(
+        say("この楽譜からは音符の位置を読み取れませんでした。小節の中は同じ速さで進みます。",
+            "The places of the notes could not be read from this score. It moves evenly "
+            "through each measure."));
+    form->addRow(flowNote);
     count = addChoice(say("段数", "Systems"),
                       {say("自動 (1〜2段)", "Automatic (1–2)"), say("1段ずつ", "1 per screen"),
                        say("2段ずつ", "2 per screen"), say("3段ずつ", "3 per screen"),
@@ -307,8 +345,14 @@ void Editor::buildPiano() {
     shift->setToolTip(say("増やすと鍵盤の動きが遅れ、マイナスにすると早まります。",
                           "A larger value makes the keys move later, a negative one earlier."));
     tall = add(say("高さ", "Height"), Piano::tall, 1, "%", &Piano::height);
-    lightColour =
-        addChoice(say("光の色", "Light"), colourNames(), [](Edit &e) -> int & { return e.piano.colour; });
+    solidBox->setToolTip(
+        say("鍵盤に厚みと影を付けます。\n光った鍵盤が隣の鍵盤を照らし、黒鍵の影が落ちます。",
+            "Gives the keys a height.\nThose that light up shine on the others, and "
+            "the black keys throw shadows."));
+    form->addRow(solidBox);
+    addSwitch(solidBox, [](Edit &e) -> bool & { return e.piano.solid; });
+    lightColour = addChoice(say("光の色", "Light"), namesOf(glows),
+                            [](Edit &e) -> int & { return e.piano.colour; });
     barLight = add(say("光のバー", "Bar"), {0, 100}, 5, "%", &Piano::bar);
     barLight->setToolTip(say("鍵盤の上の端に沿って光る線です。", "The line of light along the keys."));
     beam = add(say("光の柱", "Beams"), {0, 100}, 5, "%", &Piano::beam);
@@ -336,6 +380,11 @@ void Editor::buildPiano() {
 
 void Editor::buildTransition() {
     addForm();
+    wipeNote->setObjectName("hint");
+    wipeNote->setWordWrap(true);
+    wipeNote->setText(say("スクロール表示では、タイトルやエンドカードとの境目だけに使います。",
+                          "With a scrolling score, only used beside the title and the end card."));
+    form->addRow(wipeNote);
     QList<Choice> choices;
     const auto add = [&](const QString &key, const QString &name, const QString &about, int length,
                          int travel) {
@@ -617,7 +666,6 @@ QComboBox *Editor::addChoice(const QString &label, const QStringList &items, con
 
 // ---------------------------------------------------------------- Choices with consequences
 
-// A pattern needs more time than a fade.
 // A shape needs more time than a fade before it can be seen.
 static int usualFade(const Edit &e) { return e.travel || !e.maskPath.isEmpty() ? 900 : Edit{}.fade; }
 
@@ -662,7 +710,29 @@ void Editor::refreshSound() {
     audioNote->setVisible(custom && !audioNote->text().isEmpty());
 }
 
+void Editor::refreshScore() {
+    const auto &flow = edit.flow;
+    view->setCurrentIndex(flow.on);
+    flowPlace->setValue(flow.place);
+    ahead->setValue(flow.ahead);
+    flowLight->setValue(flow.light);
+    margin->setValue(edit.margin);
+    count->setCurrentIndex(edit.count);
+    markBox->setChecked(edit.markFirst);
+    for (QWidget *w : std::initializer_list<QWidget *>{flowPlace, ahead, flowLight})
+        scoreForm->setRowVisible(w, flow.on);
+    for (QWidget *w : std::initializer_list<QWidget *>{count, markBox})
+        scoreForm->setRowVisible(w, !flow.on);
+    scoreForm->setRowVisible(flowNote, flow.on && data->steps.isEmpty());
+    // There are no single screens any more.
+    here->setVisible(!flow.on);
+    if (flow.on && mode->currentIndex() == 1)
+        mode->setCurrentIndex(0);
+    qobject_cast<QStandardItemModel *>(mode->model())->item(1)->setEnabled(!flow.on);
+}
+
 void Editor::refreshTransition() {
+    wipeNote->setVisible(edit.flow.on);
     reverseBox->setChecked(edit.reverse);
     fade->setUsual(usualFade(edit), say("推奨", "default"));
     transitions->select(!edit.fade                ? "cut"
@@ -722,6 +792,7 @@ void Editor::refreshPiano() {
     midiReset->setEnabled(custom);
     shift->setValue(piano.shift);
     tall->setValue(piano.height);
+    solidBox->setChecked(piano.solid);
     lightColour->setCurrentIndex(piano.colour);
     barLight->setValue(piano.bar);
     beam->setValue(piano.beam);

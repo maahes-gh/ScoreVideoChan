@@ -300,6 +300,41 @@ void paintComet(QPainter &painter, const QList<QRgb> &paints) {
     painter.setBrush(faint(0xffffff, .95));
     painter.drawEllipse(head, 9, 9);
 }
+
+// Five lines that flow through the picture and carry a tune, whose last note has its light
+void paintStream(QPainter &painter, const QList<QRgb> &paints) {
+    const auto at = [](double x, double line) {
+        const double t = x / W;
+        return QPointF(x, H * (.44 - .1 * std::sin(t * 5.4 - .6) - .12 * t) + line * (13 + 9 * t));
+    };
+    constexpr double from = W * .36;
+    painter.setBrush(Qt::NoBrush);
+    for (int line = -2; line <= 2; ++line) {
+        QPainterPath path(at(from, line));
+        for (double x = from + 10; x <= W + 10; x += 10)
+            path.lineTo(at(x, line));
+        QLinearGradient along(from, 0, W * .62, 0);
+        along.setColorAt(0, faint(paints[0], 0));
+        along.setColorAt(1, faint(paints[0], .6));
+        painter.setPen(QPen(along, 2));
+        painter.drawPath(path);
+    }
+    static constexpr std::array tune{1., .5, -.5, 0., -1., -1.5, -.5};
+    for (int i = 0; i < int(tune.size()); ++i) {
+        const bool sounds = i + 2 == int(tune.size());
+        const double x = W * (.53 + i * .068);
+        const auto head = at(x, tune[size_t(i)]);
+        const double size = 13 + 9 * x / W, lean = -18 - 10 * std::cos(x / W * 5.4 - .6);
+        const QColor colour = faint(paints[sounds ? 1 : 0], sounds ? .95 : .3 + i * .08);
+        if (sounds)
+            glow(painter, head, size * 6, faint(paints[1], .5));
+        painter.setPen(QPen(colour, size * .22, Qt::SolidLine, Qt::RoundCap));
+        painter.drawLine(head + QPointF(size * .95, -size * .3), head + QPointF(size * .95, -size * 5));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(colour);
+        placed(painter, head, lean, size, [&] { painter.drawEllipse(QPointF(), 1.15, .8); });
+    }
+}
 } // namespace
 
 Paint Motifs::abstraction(Motif motif) {
@@ -310,6 +345,7 @@ Paint Motifs::abstraction(Motif motif) {
         {Motif::Moonpath, paintMoonpath}, {Motif::Lanterns, paintLanterns},
         {Motif::Facets, paintFacets},     {Motif::Horizon, paintHorizon},
         {Motif::Bubbles, paintBubbles},   {Motif::Spots, paintSpots},
-        {Motif::Steps, paintSteps},       {Motif::Comet, paintComet}};
+        {Motif::Steps, paintSteps},       {Motif::Comet, paintComet},
+        {Motif::Stream, paintStream}};
     return all.value(motif);
 }
