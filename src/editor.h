@@ -221,7 +221,7 @@ class Editor : public QWidget {
     Timeline *timeline = new Timeline;
     Exports *exports = new Exports(this);
     QWidget *head = new QWidget; // stays in sight above the pages
-    QWidget *rail = new QWidget; // beside the pages, has their tabs
+    Rail *rail = new Rail;       // beside the pages, has their tabs
     QScrollArea *scroll = new QScrollArea;
     QWidget *panel = new QWidget; // inside scroll, has the pages
     QVBoxLayout *tabs = nullptr;
@@ -245,7 +245,8 @@ class Editor : public QWidget {
     SecondsBox *audioStart = new SecondsBox;
     QFormLayout *scoreForm = nullptr;
     QComboBox *view = new ComboBox, *count, *mode, *noteColour, *lightColour;
-    SpinBox *flowPlace, *ahead, *flowLight; // of a score that runs
+    // Of a score that runs
+    SpinBox *flowPlace, *ahead, *flowPast, *flowTint, *flowLight, *flowLines, *flowEdges;
     QLabel *flowNote = new QLabel, *wipeNote = new QLabel;
     SpinBox *blur, *strength, *sway;
     QCheckBox *dynamicsBox = new CheckBox(say("強弱記号で明るさを変える", "Dynamics change the light")),

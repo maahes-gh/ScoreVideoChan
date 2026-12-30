@@ -646,7 +646,8 @@ QJsonObject encodeEdit(const Edit &e, const QDir &dir) {
                     {"fadeOut", e.fadeOut}};
     if (const auto &f = e.flow; !(f == Flow{}))
         obj["flow"] =
-            QJsonObject{{"on", f.on}, {"ahead", f.ahead}, {"light", f.light}, {"place", f.place}};
+            QJsonObject{{"on", f.on},     {"ahead", f.ahead}, {"light", f.light}, {"place", f.place},
+                        {"tint", f.tint}, {"past", f.past},   {"lines", f.lines}, {"edges", f.edges}};
     if (const auto &b = e.backdrop; !(b == Backdrop{}))
         obj["backdrop"] = QJsonObject{
             {"mesh", b.mesh}, {"picture", image(b.picture)}, {"blur", b.blur}, {"strength", b.strength},
@@ -960,9 +961,16 @@ Edit decodeEdit(const QJsonObject &obj, const QDir &dir) {
         e.audioStart = num(obj["audioStartMs"], -day, day);
         e.audioEnd = num(obj["audioEndMs"], 0, day);
     }
-    if (const auto flow = obj["flow"].toObject(); !flow.isEmpty())
-        e.flow = {flow["on"].toBool(), num(flow["ahead"], 0, 100), num(flow["light"], 0, 100),
-                  num(flow["place"], Flow::places.low, Flow::places.high)};
+    if (const auto flow = obj["flow"].toObject(); !flow.isEmpty()) {
+        // Those from 0.6.0 have only the first four and keep their look.
+        const auto part = [&](const char *name, int before, int most) {
+            return flow.contains(name) ? num(flow[name], 0, most) : before;
+        };
+        e.flow = {flow["on"].toBool(),        num(flow["ahead"], 0, 100),
+                  num(flow["light"], 0, 100), num(flow["place"], Flow::places.low, Flow::places.high),
+                  part("tint", 0, 100),       part("past", 100, 100),
+                  part("lines", 100, 100),    part("edges", 0, Flow::widest)};
+    }
     if (const auto backdrop = obj["backdrop"].toObject(); !backdrop.isEmpty()) {
         e.backdrop = decodeBackdrop(backdrop);
         e.backdrop.picture = image(Gallery::Backgrounds, e.backdrop.picture);

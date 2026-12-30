@@ -23,7 +23,7 @@ class FullScreen : public QWidget {
     void wake(); // shows the bar for a while
     void rest();
     QWidget *bar = new QWidget(this);
-    QPushButton *play;
+    PlayButton *play = new PlayButton;
     Slider *slider = new Slider;
     QLabel *stamp = new QLabel;
     QTimer timer;

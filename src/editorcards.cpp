@@ -196,6 +196,7 @@ void Editor::openDesigns() {
         return Clip{0, TitleCard::complete(opening, shown.intro), last, opening.moves()};
     });
     designList->picked = [this](const QString &key) {
+        canvas->blend();
         change([&](Edit &e) {
             e.opening.design = key.toInt();
             if (!e.intro) // it is chosen to be seen
@@ -367,6 +368,7 @@ void Editor::openEndings() {
                     qMin(last, 6000), shown.edit.ending.motion != 1};
     });
     endingList->picked = [this](const QString &key) {
+        canvas->blend();
         change([&](Edit &e) { e.ending.design = key.toInt(); });
         if (plan.outro > 0) // it is chosen to be seen
             player.seek(plan.musicEnd() + plan.closingLead() +

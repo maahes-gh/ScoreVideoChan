@@ -1,9 +1,4 @@
 #include "widgets.h"
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#undef near // names from another age
-#undef far
 
 QString timeText(int ms, bool precise) {
     const QChar zero('0');
@@ -133,12 +128,6 @@ QPushButton *iconButton(const QString &shape, const QString &tip) {
     button->setAccessibleName(tip);
     setShape(button, shape);
     return button;
-}
-
-bool animated() {
-    BOOL on = TRUE;
-    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0);
-    return on;
 }
 
 // "*.png", "*.jpg", ...
@@ -276,6 +265,9 @@ bool confirm(QWidget *parent, const QString &title, const QString &question, con
 namespace {
 // Text and an arrow that points down while the section is open.
 class Heading : public QPushButton {
+  public:
+    Glide turned{this, Beat::usual, Pace::arrive, 1}; // 1 while it points down
+
   protected:
     QSize sizeHint() const override { return {fontMetrics().horizontalAdvance(text()) + 28, 30}; }
     void paintEvent(QPaintEvent *) override {
@@ -287,7 +279,7 @@ class Heading : public QPushButton {
         painter.setPen(QPen(arrow, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         painter.save();
         painter.translate(6, height() / 2.);
-        painter.rotate(isChecked() ? 0 : -90);
+        painter.rotate(90 * (turned - 1));
         painter.drawPolyline(QPolygonF({{-4, -2}, {0, 2}, {4, -2}}));
         painter.restore();
         painter.setPen(gold);
@@ -314,7 +306,7 @@ Section::Section(const QString &title, const QString &key) : form(newForm()), he
     layout->setSpacing(2);
     layout->addWidget(heading);
     layout->addWidget(body);
-    auto inside = new QVBoxLayout(body);
+    auto inside = new QVBoxLayout(body->inside);
     inside->setContentsMargins(0, 2, 0, 8);
     inside->setSpacing(8);
     inside->addLayout(form);
@@ -345,7 +337,8 @@ void Section::setTitle(const QString &title) {
 }
 
 void Section::show(bool open) {
-    body->setVisible(open);
+    body->setOpen(open);
+    static_cast<Heading *>(heading)->turned.to(open);
     heading->setToolTip(open ? say("クリックでこの欄をたたみます。", "Click to fold this section.")
                              : say("クリックでこの欄を開きます。", "Click to open this section."));
 }
@@ -363,7 +356,10 @@ void FieldLabel::check() {
     changed = now;
     setAccessibleDescription(now ? say("初期値から変更しています", "Differs from the default")
                                  : QString());
-    update();
+    if (now)
+        dot.to(1);
+    else
+        dot.set(0);
 }
 
 QSize FieldLabel::sizeHint() const { return QLabel::sizeHint() + QSize(11, 0); }
@@ -389,8 +385,8 @@ void FieldLabel::paintEvent(QPaintEvent *e) {
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(Qt::NoPen);
     painter.setBrush(palette().color(QPalette::Link));
-    painter.drawEllipse(QPointF(fontMetrics().horizontalAdvance(text()) + 6.5, height() / 2. - 4), 2.6,
-                        2.6);
+    painter.drawEllipse(QPointF(fontMetrics().horizontalAdvance(text()) + 6.5, height() / 2. - 4),
+                        2.6 * dot, 2.6 * dot);
 }
 
 Tab::Tab(const QString &s, const QString &text) : shape(s) {
@@ -419,27 +415,20 @@ void Tab::paintEvent(QPaintEvent *) {
     const auto ink = colours.color(group, QPalette::WindowText),
                muted = colours.color(QPalette::PlaceholderText);
     const QRectF whole = QRectF(rect()).adjusted(1, 1, -1, -1);
-    const bool lit = underMouse() && isEnabled();
-    painter.setPen(Qt::NoPen);
-    if (isChecked() || lit) {
-        auto fill = isChecked() ? colours.color(QPalette::Highlight) : ink;
-        if (!isChecked())
-            fill.setAlpha(24);
+    if (lit > 0 && isEnabled() && !isChecked()) {
+        auto fill = ink;
+        fill.setAlphaF(float(.09 * lit));
+        painter.setPen(Qt::NoPen);
         painter.setBrush(fill);
         painter.drawRoundedRect(whole, 7, 7);
     }
-    const auto shade = isChecked() || lit ? ink : colours.color(QPalette::Text);
+    const auto shade = isEnabled() ? ink : muted;
     lineIcon(shape, shade, muted)
         .paint(&painter, QRect(width() / 2 - 11, height() / 2 - 20, 22, 22), Qt::AlignCenter,
                isEnabled() ? QIcon::Normal : QIcon::Disabled);
     painter.setFont(letters(isChecked()));
-    painter.setPen(isEnabled() ? shade : muted);
+    painter.setPen(shade);
     painter.drawText(QRect(0, height() / 2 + 3, width(), 17), Qt::AlignCenter, text());
-    if (isChecked()) {
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(isEnabled() ? colours.color(QPalette::Accent) : muted);
-        painter.drawRoundedRect(QRectF(width() - 5.5, height() / 2. - 11, 3, 22), 1.5, 1.5);
-    }
     if (hasFocus()) {
         painter.setPen(QPen(ink, 1));
         painter.setBrush(Qt::NoBrush);
@@ -447,7 +436,49 @@ void Tab::paintEvent(QPaintEvent *) {
     }
 }
 
+QRectF Rail::mark() const {
+    QRectF place = tab->geometry();
+    if (top.runs() || bottom.runs()) {
+        place.setTop(top);
+        place.setBottom(bottom);
+    }
+    return place;
+}
+
+void Rail::open(Tab *next) {
+    if (tab && tab != next && isVisible()) {
+        const auto from = mark(), to = QRectF(next->geometry());
+        const bool down = to.top() > from.top();
+        top.set(from.top());
+        bottom.set(from.bottom());
+        top.to(to.top(), down ? 340 : Beat::usual);
+        bottom.to(to.bottom(), down ? Beat::usual : 340);
+    }
+    tab = next;
+    update();
+}
+
+void Rail::paintEvent(QPaintEvent *) {
+    if (!tab)
+        return;
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    const auto place = mark();
+    painter.setBrush(palette().color(QPalette::Highlight));
+    painter.drawRoundedRect(place.adjusted(1, 1, -1, -1), 7, 7);
+    const double tall = qMax(22., place.height() - 32);
+    painter.setBrush(palette().color(tab->isEnabled() ? QPalette::Accent : QPalette::PlaceholderText));
+    painter.drawRoundedRect(QRectF(place.right() - 5.5, place.center().y() - tall / 2, 3, tall), 1.5,
+                            1.5);
+}
+
 Timeline::Timeline(QWidget *parent) : QWidget(parent) {
+    growth.step = [this] {
+        scale = std::exp(double(growth));
+        updateBar();
+        bar->setValue(qRound(pixels(fixed)) - (still - left));
+    };
     setMouseTracking(true);
     setFixedHeight(86);
     setCursor(Qt::PointingHandCursor);
@@ -466,6 +497,7 @@ void Timeline::updateBar() {
     if (!plan || plan->duration <= 0)
         return;
     scale = qBound(1., scale, maxScale());
+    goal = qBound(1., goal, maxScale());
     bar->setGeometry(left, height() - 13, span(), 11);
     bar->setRange(0, qRound(scale * span()) - span());
     bar->setPageStep(span());
@@ -475,7 +507,8 @@ void Timeline::updateBar() {
 }
 
 void Timeline::fit() {
-    scale = 1;
+    growth.stop();
+    scale = goal = 1;
     updateBar();
     if (zoomed)
         zoomed();
@@ -486,10 +519,12 @@ void Timeline::zoom(double factor, int at) {
         return;
     if (at < 0) // the position if it can be seen, otherwise the middle
         at = x(pos) >= left && x(pos) <= left + span() ? x(pos) : left + span() / 2;
-    const double ms = (at - left + bar->value()) * plan->duration / (scale * span());
-    scale *= factor;
-    updateBar();
-    bar->setValue(qRound(pixels(ms)) - (at - left));
+    fixed = (at - left + bar->value()) * plan->duration / (scale * span());
+    still = at;
+    goal = qBound(1., (growth.runs() ? goal : scale) * factor, maxScale());
+    const double end = std::log(goal);
+    growth.set(std::log(scale));
+    growth.to(end);
     if (zoomed)
         zoomed();
 }
@@ -770,9 +805,24 @@ void Timeline::paintEvent(QPaintEvent *) {
 void Canvas::show(const QImage &image) {
     if (frame.isNull())
         unsetCursor();
+    if (const auto change = std::exchange(next, Change::None); change != Change::None && animated()) {
+        now = change;
+        before = frame;
+        passed.set(0);
+        passed.to(1, change == Change::Blend ? 320 : Beat::grand);
+    } else if (!passed.runs()) {
+        before = {};
+    }
     frame = image;
     update();
 }
+
+void Canvas::blend() {
+    if (!frame.isNull())
+        next = Change::Blend;
+}
+
+void Canvas::present() { next = Change::Present; }
 
 int Canvas::pixelWidth() const { return qBound(640, qRound(area().width() * devicePixelRatioF()), 1920); }
 
@@ -781,17 +831,84 @@ QRect Canvas::target() const {
     return {QPoint((width() - s.width()) / 2, (height() - s.height()) / 2), s};
 }
 
+// Tells what to do here. When the program starts, a staff is drawn and a note lands on it.
+void Canvas::paintEmpty(QPainter &painter) const {
+    const auto between = [this](double from, double to) {
+        return qBound(0., (opening - from) / (to - from), 1.);
+    };
+    const QPointF middle = QRectF(target()).center() - QPointF(0, 48);
+    constexpr double wide = 300, space = 11;
+    auto line = palette().color(QPalette::PlaceholderText);
+    line.setAlpha(150);
+    painter.setRenderHint(QPainter::Antialiasing);
+    for (int i = 0; i < 5; ++i) {
+        const double end = Pace::rush(between(.06 * i, .5 + .06 * i));
+        const auto from = middle + QPointF(-wide / 2, (i - 2) * space);
+        painter.setPen(QPen(line, 1.2));
+        if (end > 0)
+            painter.drawLine(from, from + QPointF(wide * end, 0));
+    }
+    const double fall = between(.55, .95);
+    if (fall > 0) {
+        const auto ink = palette().color(QPalette::Accent);
+        painter.save();
+        painter.setOpacity(qMin(1., fall * 3));
+        painter.translate(middle + QPointF(0, space / 2 - 46 * (1 - Pace::spring(fall))));
+        painter.setPen(QPen(ink, 1.8, Qt::SolidLine, Qt::FlatCap));
+        painter.drawLine(QPointF(6.2, -1.5), QPointF(6.2, -36));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(ink);
+        painter.rotate(-20);
+        painter.drawEllipse(QPointF(), 7, 5);
+        painter.restore();
+    }
+    painter.setPen(palette().color(QPalette::WindowText));
+    painter.drawText(target().adjusted(0, 44, 0, 44), Qt::AlignCenter,
+                     say("楽譜をここにドロップするか、クリックして選ぶ\n\n.msczchan     .mscz     "
+                         ".mscx     .svchan",
+                         "Drop a score here or click to choose one\n\n.msczchan     .mscz     .mscx  "
+                         "   .svchan"));
+}
+
+// The surfaces lean a little. Behind the second one the new picture appears, and it moves
+// more slowly than they do.
+void Canvas::paintCrossing(QPainter &painter) const {
+    const QRectF place = target();
+    const double lean = place.height() * .12, way = place.width() + lean;
+    const auto behind = [&](double late) { // what is on the left of an edge
+        const double at = place.left() + way * Pace::rush(qBound(0., (passed - late) / .75, 1.));
+        QPainterPath path;
+        path.addPolygon(QPolygonF(
+            {place.topLeft(), {at, place.top()}, {at - lean, place.bottom()}, place.bottomLeft()}));
+        return path;
+    };
+    painter.setClipRect(place);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.fillPath(behind(0), palette().color(QPalette::Highlight));
+    painter.fillPath(behind(.18), palette().color(QPalette::Accent));
+    const double late = 1 - Pace::arrive(qBound(0., (passed - .25) / .75, 1.));
+    painter.setClipPath(behind(.25), Qt::IntersectClip);
+    painter.drawImage(place.translated(-place.width() * .05 * late, 0), frame);
+}
+
 void Canvas::paintEvent(QPaintEvent *) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
-    if (frame.isNull())
-        painter.drawText(
-            target(), Qt::AlignCenter,
-            say("楽譜をここにドロップするか、クリックして選ぶ\n\n.msczchan     .mscz     .mscx     "
-                ".svchan",
-                "Drop a score here or click to choose one\n\n.msczchan     .mscz     .mscx     .svchan"));
-    else
+    if (frame.isNull()) {
+        if (clicked)
+            paintEmpty(painter);
+        return;
+    }
+    if (!passed.runs()) {
         painter.drawImage(target(), frame);
+        return;
+    }
+    if (!before.isNull())
+        painter.drawImage(target(), before);
+    if (now == Change::Present)
+        return paintCrossing(painter);
+    painter.setOpacity(Pace::calm(passed));
+    painter.drawImage(target(), frame);
 }
 
 void Canvas::resizeEvent(QResizeEvent *) { resized(); }
@@ -1138,6 +1255,17 @@ void SpinBox::showEvent(QShowEvent *e) {
     place(); // the style sheet may have changed the font
 }
 
+// Both ways to a new state: from the program, which may block the signals, and by a click.
+void CheckBox::checkStateSet() {
+    QCheckBox::checkStateSet();
+    drawn.to(isChecked());
+}
+
+void CheckBox::nextCheckState() {
+    QCheckBox::nextCheckState();
+    drawn.to(isChecked());
+}
+
 void CheckBox::paintEvent(QPaintEvent *) {
     QStylePainter painter(this);
     QStyleOptionButton option;
@@ -1149,14 +1277,24 @@ void CheckBox::paintEvent(QPaintEvent *) {
     painter.setRenderHint(QPainter::Antialiasing);
     const QRectF box(1, height() / 2. - 8, 16, 16);
     painter.setPen(QPen(line, 1.4));
-    painter.setBrush(isChecked() ? QBrush(ink) : QBrush(Qt::NoBrush));
+    painter.setBrush(Qt::NoBrush);
     painter.drawRoundedRect(box, 4, 4);
-    if (isChecked()) {
+    if (drawn > 0) {
+        const double fill = qMin(1., drawn * 2), tick = qMax(0., drawn * 2 - 1);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(ink);
+        const double inset = 8 * (1 - fill);
+        painter.drawRoundedRect(box.adjusted(inset, inset, -inset, -inset), 4 * fill, 4 * fill);
         painter.setPen(
             QPen(palette().color(QPalette::Window), 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         painter.translate(box.center());
         painter.setBrush(Qt::NoBrush);
-        painter.drawPolyline(QPolygonF({{-3.8, .2}, {-1.2, 2.8}, {3.8, -2.8}}));
+        // The short stroke first, then the long one
+        const QPointF from(-3.8, .2), corner(-1.2, 2.8), to(3.8, -2.8);
+        if (tick > 0)
+            painter.drawPolyline(QPolygonF({from, from + (corner - from) * qMin(1., tick / .35),
+                                            corner + (to - corner) * qMax(0., (tick - .35) / .65)})
+                                     .first(tick < .35 ? 2 : 3));
         painter.resetTransform();
     }
     if (hasFocus()) {
@@ -1168,6 +1306,49 @@ void CheckBox::paintEvent(QPaintEvent *) {
     painter.setPen(ink);
     painter.drawText(style()->subElementRect(QStyle::SE_CheckBoxContents, &option, this),
                      Qt::AlignLeft | Qt::AlignVCenter, text());
+}
+
+PlayButton::PlayButton() {
+    setObjectName("play");
+    setAutoDefault(false);
+}
+
+void PlayButton::setPlaying(bool on) {
+    bars.to(on);
+    setToolTip(on ? say("停止 (スペース)", "Stop (Space)") : say("再生 (スペース)", "Play (Space)"));
+    setAccessibleName(on ? say("停止", "Stop") : say("再生", "Play"));
+}
+
+void PlayButton::paintEvent(QPaintEvent *e) {
+    QPushButton::paintEvent(e);
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const double grid = iconSize().width() / 24.;
+    painter.translate(QRectF(rect()).center());
+    painter.scale(grid, grid);
+    painter.translate(-12, -12);
+    const auto ink =
+        palette().color(isEnabled() ? QPalette::Normal : QPalette::Disabled, QPalette::ButtonText);
+    painter.setBrush(ink);
+    painter.setPen(QPen(ink, 1.4 * (1 - bars), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    if (bars == 1)
+        painter.setPen(Qt::NoPen);
+    // The two halves of the triangle, and the bars that they become
+    static constexpr double shapes[2][2][4][2]{
+        {{{8, 5.2}, {13.5, 8.6}, {13.5, 15.4}, {8, 18.8}}, {{6.6, 4}, {10.4, 4}, {10.4, 20}, {6.6, 20}}},
+        {{{13.5, 8.6}, {19, 12}, {19, 12}, {13.5, 15.4}},
+         {{13.6, 4}, {17.4, 4}, {17.4, 20}, {13.6, 20}}}};
+    QPainterPath both;
+    both.setFillRule(Qt::WindingFill);
+    for (const auto &[from, to] : shapes) {
+        QPolygonF half;
+        for (int i = 0; i < 4; ++i)
+            half.append({from[i][0] + (to[i][0] - from[i][0]) * bars,
+                         from[i][1] + (to[i][1] - from[i][1]) * bars});
+        both.addPolygon(half);
+        both.closeSubpath();
+    }
+    painter.drawPath(both);
 }
 
 void MenuButton::paintEvent(QPaintEvent *) {

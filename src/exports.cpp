@@ -24,11 +24,7 @@ Exports::Exports(QWidget *window) : QWidget(window) {
     shadow->setColor(QColor(0, 0, 0, 70));
     setGraphicsEffect(shadow);
     window->installEventFilter(this);
-    slide.setDuration(180);
-    slide.setEasingCurve(QEasingCurve::OutCubic);
-    slide.setStartValue(cardWidth + corner);
-    slide.setEndValue(0);
-    connect(&slide, &QVariantAnimation::valueChanged, this, &Exports::place);
+    away.step = [this] { place(); };
     connect(&timer, &QTimer::timeout, this, &Exports::tick);
     hide();
 }
@@ -59,10 +55,17 @@ void Exports::place() {
     const QPoint home =
         parentWidget()->rect().bottomRight() + QPoint(1 - corner, 1 - corner) - QPoint(width(), height());
     raise();
-    if (enters && animated())
-        slide.start(); // comes back here for every step
-    const bool sliding = slide.state() == QAbstractAnimation::Running;
-    move(home + QPoint(sliding ? slide.currentValue().toInt() : 0, 0));
+    if (enters) { // comes back here for every step
+        away.set(cardWidth + corner);
+        away.to(0, 320);
+        return;
+    }
+    move(home + QPoint(qRound(away), 0));
+}
+
+void Exports::slideOut(const Job &job) {
+    if (std::ranges::none_of(jobs, [&](auto other) { return other && other != &job && !other->hidden; }))
+        withdraw(this, {cardWidth + corner, 0});
 }
 
 void Exports::tick() {
@@ -87,6 +90,8 @@ void Exports::tick() {
 
 void Exports::drop(Kind kind) {
     if (auto job = std::exchange(jobs[kind], nullptr)) {
+        if (!job->hidden)
+            slideOut(*job);
         job->hide();
         layout()->removeWidget(job);
         job->deleteLater();
@@ -95,6 +100,8 @@ void Exports::drop(Kind kind) {
 }
 
 void Exports::setHidden(Job &job, bool on) {
+    if (on && !job.hidden)
+        slideOut(job);
     job.hidden = on;
     job.setVisible(!on);
     place();

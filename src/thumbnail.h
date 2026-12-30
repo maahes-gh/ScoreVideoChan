@@ -110,7 +110,9 @@ enum class Motif {
     Spots,
     Steps,
     Comet,
-    Stream
+    Stream,
+    Level,
+    Curve
 };
 // A background made of colours that flow into each other.
 struct Mesh {

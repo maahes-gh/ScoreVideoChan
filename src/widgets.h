@@ -1,4 +1,5 @@
 #pragma once
+#include "ease.h"
 #include "stage.h"
 #include "thumbnail.h"
 #include <QFontDatabase>
@@ -18,7 +19,6 @@ QString describe(const Scene &); // "9小節から、2段"
 QIcon lineIcon(const QString &name, const QColor &normal, const QColor &disabled);
 void setShape(QPushButton *, const QString &shape); // such an icon in the colours of the program
 QPushButton *iconButton(const QString &shape, const QString &tip);
-bool animated(); // whether Windows is set to show animations
 
 inline const QStringList imageTypes{"png", "jpg", "jpeg"};
 inline const QStringList audioTypes{"wav", "flac", "mp3", "m4a",  "aac",
@@ -77,7 +77,7 @@ class Section : public QWidget {
   private:
     void show(bool open);
     QPushButton *heading;
-    QWidget *body = new QWidget;
+    Fold *body = new Fold;
 };
 
 // A file to be written.
@@ -101,10 +101,11 @@ class FieldLabel : public QLabel {
   private:
     std::function<bool()> usual;
     bool changed = false;
+    Glide dot{this, Beat::usual, Pace::spring}; // how large it is
 };
 
-// Leads to one page of the settings: a picture with its name below. The line at the one that
-// is open is on the side of the page.
+// Leads to one page of the settings: a picture with its name below. The rail marks the one
+// that is open.
 class Tab : public QAbstractButton {
   public:
     Tab(const QString &shape, const QString &text);
@@ -114,9 +115,28 @@ class Tab : public QAbstractButton {
 
   protected:
     void paintEvent(QPaintEvent *) override;
+    void enterEvent(QEnterEvent *) override { lit.to(1); }
+    void leaveEvent(QEvent *) override { lit.to(0); }
 
   private:
     QFont letters(bool bold) const;
+    Glide lit{this};
+};
+
+// Has the tabs. The mark at the open one glides to the next one, and its end stays behind
+// for a moment. The line in it is on the side of the page.
+class Rail : public QWidget {
+  public:
+    void open(Tab *);
+    QWidget *current() const { return tab; }
+
+  protected:
+    void paintEvent(QPaintEvent *) override;
+
+  private:
+    QRectF mark() const;
+    Tab *tab = nullptr;
+    Glide top{this}, bottom{this};
 };
 
 // The strip below the preview. The title and the screens of the score share one
@@ -139,7 +159,7 @@ class Timeline : public QWidget {
     void zoom(double factor, int anchor = -1); // anchor is an x that stays in place
     void setMovable(bool);                     // the boundaries, while Ctrl is held
     void letGo();                              // of a boundary, because the plan is another one
-    bool canZoom(bool in) const { return plan && (in ? scale < maxScale() : scale > 1); }
+    bool canZoom(bool in) const { return plan && (in ? goal < maxScale() : goal > 1); }
     int span() const { return qMax(1, width() - left - right); }
     double pixels(double ms) const { return ms * scale * span() / plan->duration; }
     int x(int ms) const { return left + qRound(pixels(ms)) - bar->value(); }
@@ -171,7 +191,10 @@ class Timeline : public QWidget {
         return kind == Handle::Intro ? plan->intro : plan->sceneStart(scene);
     }
     QScrollBar *bar = new QScrollBar(Qt::Horizontal, this);
-    double scale = 1;
+    double scale = 1, goal = 1;      // now, and where it is going
+    double fixed = 0;                // the time in ms that stays in place meanwhile
+    int still = 0;                   // where that is
+    Glide growth{this, Beat::usual}; // the way from one scale to the next
     Handle grabbed = Handle::None, pointed = Handle::None;
     bool scrubbing = false, movable = false;
     int pos = 0, item = -1, anchor = 0, ghost = -1;
@@ -187,12 +210,15 @@ class Canvas : public QWidget {
     std::function<void()> clicked;          // only while there is no picture
     bool empty() const { return frame.isNull(); }
     void show(const QImage &);
+    void blend();   // the next picture takes the place of this one slowly
+    void present(); // the next picture comes in behind two surfaces that cross the canvas
     const QImage &image() const { return frame; }
     int pixelWidth() const;  // the width at which a frame needs no scaling
     QSize shape{1920, 1080}; // only the proportions count
 
   protected:
     QRect target() const; // the place of the picture
+    void showEvent(QShowEvent *) override { opening.to(1); }
     void paintEvent(QPaintEvent *) override;
     void resizeEvent(QResizeEvent *) override;
     void mousePressEvent(QMouseEvent *) override;
@@ -201,7 +227,11 @@ class Canvas : public QWidget {
 
   private:
     QSize area() const { return shape.scaled(size(), Qt::KeepAspectRatio); }
-    QImage frame;
+    void paintEmpty(QPainter &) const;
+    void paintCrossing(QPainter &) const;
+    enum class Change { None, Blend, Present } next = Change::None, now = Change::None;
+    Glide passed{this, Beat::usual, Pace::even}, opening{this, 1500, Pace::even};
+    QImage frame, before;
     QPoint origin;
     bool pressed = false, moving = false;
 };
@@ -302,7 +332,12 @@ class CheckBox : public QCheckBox {
     using QCheckBox::QCheckBox;
 
   protected:
+    void checkStateSet() override;
+    void nextCheckState() override;
     void paintEvent(QPaintEvent *) override;
+
+  private:
+    Glide drawn{this, 200, Pace::calm}; // how much of the tick can be seen
 };
 
 // The wheel scrolls the panel instead of changing the choice under the pointer.
@@ -317,6 +352,19 @@ class ComboBox : public QComboBox {
     void wheelEvent(QWheelEvent *e) override { e->ignore(); }
     void paintEvent(QPaintEvent *) override;
 };
+// The button that plays and stops. Its triangle parts into the two bars and back.
+class PlayButton : public QPushButton {
+  public:
+    PlayButton();
+    void setPlaying(bool); // shows what a click would do then
+
+  protected:
+    void paintEvent(QPaintEvent *) override;
+
+  private:
+    Glide bars{this, 220, Pace::calm};
+};
+
 // The arrow of such a box, for others that open a list.
 void paintArrow(QPainter &, const QWidget *, QColor = {});
 

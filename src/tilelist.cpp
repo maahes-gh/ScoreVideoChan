@@ -29,18 +29,28 @@ class TileList::Tile : public QAbstractButton {
     QImage picture;
     QImage frame; // of the moving picture, null while it is still
     bool usual = false;
+    Glide clear{this, Beat::usual, Pace::arrive, 1}; // how much of the picture is there
 
   protected:
     void paintEvent(QPaintEvent *) override {
         QPainter painter(this);
         painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+        if (list->opened.runs()) { // one row after the other
+            const int row = mapTo(list->scroll->viewport(), QPoint()).y() / height();
+            const double there = Pace::arrive(qBound(0., (list->opened - .1 * qMin(row, 5)) / .5, 1.));
+            painter.setOpacity(there);
+            painter.translate(0, 14 * (1 - there));
+        }
         const auto colours = palette();
         const auto ink = colours.color(QPalette::WindowText),
                    muted = colours.color(QPalette::PlaceholderText);
         const QRectF whole = QRectF(rect()).adjusted(1, 1, -1, -1);
-        if (isChecked() || underMouse()) {
+        if (isChecked() || lit > 0) {
+            auto fill = colours.color(isChecked() ? QPalette::Highlight : QPalette::AlternateBase);
+            if (!isChecked())
+                fill.setAlphaF(float(lit));
             painter.setPen(Qt::NoPen);
-            painter.setBrush(colours.color(isChecked() ? QPalette::Highlight : QPalette::AlternateBase));
+            painter.setBrush(fill);
             painter.drawRoundedRect(whole, 6, 6);
         }
         const QRectF place(QPointF(edge, edge), list->pictureSize);
@@ -48,10 +58,11 @@ class TileList::Tile : public QAbstractButton {
         shape.addRoundedRect(place, 3, 3);
         painter.save();
         painter.setClipPath(shape);
-        if (const auto &shown = frame.isNull() ? picture : frame; shown.isNull())
+        const auto &shown = frame.isNull() ? picture : frame;
+        if (shown.isNull() || clear < 1)
             painter.fillRect(place, colours.color(QPalette::AlternateBase));
-        else
-            painter.drawImage(place, shown);
+        painter.setOpacity(painter.opacity() * clear);
+        painter.drawImage(place, shown);
         painter.restore();
         auto line = muted; // white ones have to end somewhere
         line.setAlpha(110);
@@ -73,8 +84,14 @@ class TileList::Tile : public QAbstractButton {
         painter.drawText(words, Qt::AlignLeft | Qt::AlignVCenter,
                          fontMetrics().elidedText(choice.name, Qt::ElideRight, words.width()));
     }
-    void enterEvent(QEnterEvent *) override { list->point(this); }
-    void leaveEvent(QEvent *) override { list->point(nullptr); }
+    void enterEvent(QEnterEvent *) override {
+        lit.to(1);
+        list->point(this);
+    }
+    void leaveEvent(QEvent *) override {
+        lit.to(0);
+        list->point(nullptr);
+    }
     void focusInEvent(QFocusEvent *e) override {
         QAbstractButton::focusInEvent(e);
         list->scroll->ensureWidgetVisible(this, 0, 40);
@@ -103,10 +120,13 @@ class TileList::Tile : public QAbstractButton {
 
   private:
     TileList *const list;
+    Glide lit{this};
 };
 
 TileList::TileList(QWidget *parent, const QString &name, const QString &h, QSize picture, int across)
-    : QFrame(parent, Qt::Popup), hint(h), pictureSize(picture), columns(across) {
+    : QFrame(parent, Qt::Popup), hint(h), pictureSize(picture), columns(across),
+      opened(this, 440, Pace::even) {
+    opened.step = [this] { scroll->viewport()->update(); };
     setObjectName("templates");
     setAttribute(Qt::WA_NoMouseReplay); // the click on the button that closes it must not open it again
     setAccessibleName(name);
@@ -114,9 +134,20 @@ TileList::TileList(QWidget *parent, const QString &name, const QString &h, QSize
     auto layout = new QVBoxLayout(this);
     layout->setContentsMargins(12, 8, 6, 10);
     layout->setSpacing(6);
+    auto top = new QHBoxLayout;
+    auto title = new QLabel(name);
+    title->setObjectName("listName");
+    title->setContentsMargins(edge, 0, 0, 0);
+    top->addWidget(title, 1);
+    closeButton->setFixedSize(33, 33);
+    closeButton->setFocusPolicy(Qt::TabFocus);
+    connect(closeButton, &QPushButton::clicked, this, [this] { close(); });
+    top->addWidget(closeButton);
+    layout->addLayout(top);
     scroll->setWidgetResizable(true);
     scroll->setFocusPolicy(Qt::NoFocus);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    glideWheel(scroll);
     layout->addWidget(scroll, 1);
     about->setObjectName("hint");
     about->setWordWrap(true);
@@ -193,7 +224,8 @@ void TileList::draw(Tile *tile) {
         for (auto other : tiles)
             if (other->choice.id == id) {
                 other->picture = picture;
-                other->update();
+                other->clear.set(0);
+                other->clear.to(1);
             }
     });
 }
@@ -264,17 +296,21 @@ void TileList::step(const Tile *from, int key) {
 
 void TileList::open(const QWidget *button) {
     const auto room = button->screen()->availableGeometry();
+    setShape(closeButton, "close"); // the colours may have changed
     about->setFixedHeight(2 * about->fontMetrics().lineSpacing() + 4);
     layout()->activate();
     const auto margins = layout()->contentsMargins();
-    const int around = margins.top() + margins.bottom() + layout()->spacing() + about->height() + 2;
+    const int around = margins.top() + margins.bottom() + closeButton->height() + about->height() +
+                       2 * layout()->spacing() + 2;
     const auto content = inside->sizeHint();
     resize(content.width() + margins.left() + margins.right() + 10,
            qMin(content.height() + around, qMin(960, room.height() - 40)));
     const auto below = button->mapToGlobal(QPoint(0, button->height() + 2));
     move(qBound(room.left(), below.x(), qMax(room.left(), room.right() - width())),
          qBound(room.top(), below.y(), qMax(room.top(), room.bottom() - height())));
+    opened.set(0);
     show();
+    opened.to(1);
     const auto now = std::ranges::find_if(tiles, &QAbstractButton::isChecked);
     if (now != tiles.end())
         (*now)->setFocus();

@@ -1030,7 +1030,9 @@ static void checkTemplates() {
             dazzling.append(preset.key);
         if (preset.group != simple && (!p.on || qMax(p.bar, p.beam) < 20))
             bare.append(preset.key); // its keys would look cut out
-        dark += !on.backdrop.blank() && gradients()[on.backdrop.mesh].dark;
+        const bool night = !on.backdrop.blank() && gradients()[on.backdrop.mesh].dark;
+        dark += night;
+        CHECK(!night || !preset.edit.flow.on || p.solid);
     }
     CHECK(pianos == 146 && dazzling.isEmpty() && bare.isEmpty() && dark == 62);
     // The notes on a thumbnail are slanted as usual, with few exceptions.
@@ -1313,7 +1315,7 @@ static double contrast(const QColor &a, const QColor &b) {
 static void checkBackdrop() {
     QTemporaryDir dir;
     const QSize size(320, 180);
-    CHECK(gradients().size() == 182);
+    CHECK(gradients().size() == 190);
     const auto blank = groundOf({}, size);
     CHECK(!blank.tone.dark && blank.tone.ink == Qt::black &&
           countInk(blank.image, Qt::white) == 320 * 180);
@@ -1916,7 +1918,8 @@ static void checkFlow() {
     Edit e;
     e.intro = e.fade = 0;
     e.flow.on = true;
-    e.flow.light = 0;
+    e.flow.light = e.flow.tint = e.flow.edges = 0;
+    e.flow.lines = 100;
     const auto plan = arrange(a, e);
     CHECK(plan.duration == a.duration && plan.scenes.size() == a.runs.size());
     for (int ms = 10; ms < a.duration - 10; ms += 990)
@@ -1945,6 +1948,32 @@ static void checkFlow() {
     CHECK(ink(moved, left) < ink(hidden, left));
     const auto lit = with([](Flow &f) { f.light = 100; });
     CHECK(lit != hidden && lit.pixelColor(5, 5) == Qt::white);
+    // The notes that sound take a colour, on paper and on a dark ground, and nothing else does.
+    const auto colours = [](const QImage &image, const QRect &area) {
+        int count = 0;
+        for (int y = area.top(); y <= area.bottom(); ++y)
+            for (int x = area.left(); x <= area.right(); ++x)
+                count += tintOf(image.pixelColor(x, y)).chroma > .04;
+        return count;
+    };
+    const auto tinted = with([](Flow &f) { f.tint = 100; });
+    CHECK(colours(hidden, hidden.rect()) == 0 && colours(tinted, {380, 0, 140, 540}) > 20);
+    CHECK(colours(tinted, {0, 0, 200, 540}) == 0);
+    // The staves step back, the notes do not. Older notes do so if they are told to.
+    const auto thin = with([](Flow &f) { f.lines = 40; });
+    CHECK(ink(thin, thin.rect()) < ink(hidden, hidden.rect()) && ink(thin, left) > 20);
+    const auto late = with([](Flow &f) { f.place = 80; });
+    const auto forgotten = with([](Flow &f) {
+        f.place = 80;
+        f.past = 30;
+    });
+    CHECK(ink(forgotten, {0, 0, 200, 540}) < ink(late, {0, 0, 200, 540}));
+    CHECK(forgotten.copy(680, 0, 280, 540) == late.copy(680, 0, 280, 540));
+    // Both ends fade, and the middle stays as it is.
+    const auto soft = with([](Flow &f) { f.edges = 20; });
+    CHECK(soft.copy(200, 0, 560, 540) == hidden.copy(200, 0, 560, 540));
+    CHECK(ink(soft, {0, 0, 40, 540}) == 0 && ink(soft, {920, 0, 40, 540}) == 0);
+    CHECK(ink(hidden, {920, 0, 40, 540}) > 0);
     // The same whatever was drawn before
     for (int other : {11000, 0, 5133})
         renderer.frame(plan, other, width);
@@ -1960,12 +1989,15 @@ static void checkFlow() {
     a.hash = QString(64, 'a');
     a.source = dir.filePath("a.msczchan");
     const auto file = dir.filePath("a.svchan");
-    e.flow = {true, 25, 70, 35};
+    e.flow = {true, 25, 70, 35, 40, 60, 55, 12};
     saveProject(a, e, file);
     CHECK(loadProject(file).edit == e);
     auto obj = encodeEdit(e, dir.path());
     obj["flow"] = QJsonObject{{"on", true}, {"ahead", 101}, {"light", 0}, {"place", 50}};
     CHECK(fails([&] { decodeEdit(obj, dir.path()); }));
+    // Projects from 0.6.0 keep their look.
+    obj["flow"] = QJsonObject{{"on", true}, {"ahead", 0}, {"light", 40}, {"place", 50}};
+    CHECK(decodeEdit(obj, dir.path()).flow == (Flow{true, 0, 40, 50, 0, 100, 100, 0}));
 }
 
 // Keys with a height, whose light falls on the others

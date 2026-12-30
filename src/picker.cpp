@@ -62,10 +62,13 @@ Choice Picker::choiceOf(const QString &file) const {
 
 void Picker::open() {
     if (!list) {
-        list = new TileList(this, button->accessibleName(),
-                            kind == Gallery::Transitions ? say("マウスを重ねると、動きを確かめられます。",
-                                                               "Point at one to see how it moves.")
-                                                         : QString());
+        list =
+            new TileList(this,
+                         kind == Gallery::Transitions ? say("トランジションの一覧", "List of transitions")
+                                                      : say("背景の一覧", "List of backgrounds"),
+                         kind == Gallery::Transitions ? say("マウスを重ねると、動きを確かめられます。",
+                                                            "Point at one to see how it moves.")
+                                                      : QString());
         list->picked = [this](const QString &key) {
             select(key);
             picked(key);

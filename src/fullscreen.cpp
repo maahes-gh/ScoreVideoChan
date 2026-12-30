@@ -15,19 +15,21 @@ FullScreen::FullScreen(QWidget *parent) : QWidget(parent, Qt::Window) {
     bar->setObjectName("bar");
     bar->setAttribute(Qt::WA_StyledBackground);
     bar->setAttribute(Qt::WA_NoMousePropagation); // a click beside a button does nothing
-    bar->setStyleSheet("QWidget#bar { background: rgba(18,18,24,215); border-radius: 12px; }"
-                       "QPushButton { background: transparent; border: 1px solid transparent;"
-                       " border-radius: 6px; min-width: 0; padding: 6px; }"
-                       "QPushButton:hover { background: rgba(255,255,255,40); }"
-                       "QPushButton:focus { border-color: white; }"
-                       "QLabel { color: white; }"
-                       "QSlider::groove:horizontal { background: rgba(255,255,255,70); }"
-                       "QSlider::sub-page:horizontal { background: white; }"
-                       "QSlider::handle:horizontal { background: white; border-color: white; }");
+    bar->setStyleSheet(
+        "QWidget#bar { background: rgba(18,18,24,215); border-radius: 12px; }"
+        "QPushButton { background: transparent; border: 1px solid transparent; color: white;"
+        " border-radius: 6px; min-width: 0; padding: 6px; }"
+        "QPushButton:hover { background: rgba(255,255,255,40); }"
+        "QPushButton:focus { border-color: white; }"
+        "QLabel { color: white; }"
+        "QSlider::groove:horizontal { background: rgba(255,255,255,70); }"
+        "QSlider::sub-page:horizontal { background: white; }"
+        "QSlider::handle:horizontal { background: white; border-color: white; }");
     auto row = new QHBoxLayout(bar);
     row->setContentsMargins(12, 8, 12, 8);
     row->setSpacing(12);
-    play = iconButton("play", {});
+    play->setIconSize(QSize(22, 22));
+    play->setFixedSize(38, 38);
     row->addWidget(play);
     slider->setAccessibleName(say("再生位置", "Position"));
     row->addWidget(slider, 1);
@@ -49,8 +51,7 @@ FullScreen::FullScreen(QWidget *parent) : QWidget(parent, Qt::Window) {
 
 void FullScreen::setPlaying(bool on) {
     playing = on;
-    setWhite(play, on ? "pause" : "play",
-             on ? say("停止 (スペース)", "Stop (Space)") : say("再生 (スペース)", "Play (Space)"));
+    play->setPlaying(on);
     wake();
 }
 
@@ -63,7 +64,10 @@ void FullScreen::setPos(int ms, int duration) {
 }
 
 void FullScreen::wake() {
-    bar->show();
+    if (bar->isHidden()) {
+        bar->show();
+        enter(bar, {0, 20});
+    }
     unsetCursor();
     timer.start();
 }
@@ -72,7 +76,7 @@ void FullScreen::wake() {
 void FullScreen::rest() {
     if (!playing || slider->isSliderDown() || bar->underMouse())
         return;
-    bar->hide();
+    withdraw(bar, {0, 20});
     setCursor(Qt::BlankCursor);
 }
 

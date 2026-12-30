@@ -297,7 +297,9 @@ const std::array<Glow, Piano::colours> glows{
      {"淡い紫", "Pale violet", .06, 300},
      {"淡い青", "Pale blue", .055, 240},
      {"淡い緑", "Pale green", .055, 150},
-     {"淡い黄", "Pale yellow", .06, 95}}};
+     {"淡い黄", "Pale yellow", .06, 95},
+     {"淡い水色", "Pale light blue", .055, 205},
+     {"淡い藍", "Pale indigo", .055, 270}}};
 
 // A smaller picture has other roundings, which must not decide about a colour.
 static QColor averageOf(const Field &field, const QColor &paper = Qt::black, double veil = 0) {

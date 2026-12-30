@@ -75,10 +75,14 @@ void Editor::showPage(const QString &shape) {
     const auto found =
         std::ranges::find(pages, shape, [](const auto &each) { return each.first->shape; });
     const auto &open = found == pages.end() ? pages.first() : *found;
+    const auto last = rail->current();
     for (const auto &[tab, page] : pages) {
         tab->setChecked(tab == open.first);
         page->setVisible(tab == open.first);
     }
+    rail->open(open.first);
+    if (last && last != open.first) // from the side where its tab is
+        enter(open.second, {0, last->y() < open.first->y() ? 14 : -14});
     settings.setValue("page", open.first->shape);
     scroll->verticalScrollBar()->setValue(0);
 }
@@ -146,10 +150,30 @@ void Editor::buildArrangement() {
     ahead->setSpecialValueText(say("隠す", "Hidden"));
     ahead->setToolTip(say("まだ鳴っていない音符の濃さです。0にすると、鳴るまで見えません。",
                           "How clear the notes are before they sound. With 0 they cannot be seen."));
+    flowPast = addField(say("鳴った後の音符", "Notes behind"), {0, 100}, 5, "%",
+                        [](Edit &e) -> int & { return e.flow.past; });
+    flowPast->setToolTip(say("鳴ってから数秒たった音符の濃さです。下げると、今の音符に目が向きます。",
+                             "How clear the notes are a few seconds after they sounded. Less leads the "
+                             "eye to those that sound now."));
+    flowTint = addField(say("鳴った音符の色", "Note tint"), {0, 100}, 5, "%",
+                        [](Edit &e) -> int & { return e.flow.tint; });
+    flowTint->setToolTip(say("鳴ったばかりの音符が、光の色に染まります。色は「ピアノ」の「光の色」で変え"
+                             "られます。",
+                             "The notes that have just sounded take the colour of the light, which "
+                             "\"Light\" on the tab \"Piano\" changes."));
     flowLight = addField(say("音符の光", "Glow"), {0, 100}, 5, "%",
                          [](Edit &e) -> int & { return e.flow.light; });
     flowLight->setToolTip(say("鳴ったばかりの音符のまわりが、やわらかく光ります。",
                               "A soft light around the notes that have just sounded."));
+    flowLines = addField(say("五線の濃さ", "Staves"), {0, 100}, 5, "%",
+                         [](Edit &e) -> int & { return e.flow.lines; });
+    flowLines->setToolTip(say("五線と小節線の濃さです。下げると、音符が引き立ちます。",
+                              "How clear the staves and bar lines are. Less lets the notes stand out."));
+    flowEdges = addField(say("左右の端", "Edges"), {0, Flow::widest}, 2, "%",
+                         [](Edit &e) -> int & { return e.flow.edges; });
+    flowEdges->setSpecialValueText(say("そのまま", "Sharp"));
+    flowEdges->setToolTip(say("楽譜を左右の端で少しずつ薄くします。画面の幅の何%を使うかを決めます。",
+                              "Fades the score out at both ends, over this part of the width."));
     flowNote->setObjectName("hint");
     flowNote->setWordWrap(true);
     flowNote->setText(
@@ -684,6 +708,7 @@ void Editor::chooseTransition(const QString &key) {
 
 // Takes "paper", "mesh/" with an index in gradients() or the path of an image.
 void Editor::chooseBackdrop(const QString &key) {
+    canvas->blend();
     change([&](Edit &e) {
         const bool mesh = key.startsWith("mesh/");
         e.backdrop.mesh = mesh ? key.mid(5).toInt() : Backdrop::paper;
@@ -716,14 +741,19 @@ void Editor::refreshScore() {
     flowPlace->setValue(flow.place);
     ahead->setValue(flow.ahead);
     flowLight->setValue(flow.light);
+    flowPast->setValue(flow.past);
+    flowTint->setValue(flow.tint);
+    flowLines->setValue(flow.lines);
+    flowEdges->setValue(flow.edges);
     margin->setValue(edit.margin);
     count->setCurrentIndex(edit.count);
     markBox->setChecked(edit.markFirst);
-    for (QWidget *w : std::initializer_list<QWidget *>{flowPlace, ahead, flowLight})
+    for (QWidget *w : std::initializer_list<QWidget *>{flowPlace, ahead, flowPast, flowTint, flowLight,
+                                                       flowLines, flowEdges})
         scoreForm->setRowVisible(w, flow.on);
     for (QWidget *w : std::initializer_list<QWidget *>{count, markBox})
         scoreForm->setRowVisible(w, !flow.on);
-    scoreForm->setRowVisible(flowNote, flow.on && data->steps.isEmpty());
+    scoreForm->setRowVisible(flowNote, flow.on && data && data->steps.isEmpty());
     // There are no single screens any more.
     here->setVisible(!flow.on);
     if (flow.on && mode->currentIndex() == 1)
@@ -785,7 +815,7 @@ void Editor::refreshPiano() {
         pianoForm->setRowVisible(row, piano.on);
     midiName->setText(custom ? midiName->fontMetrics().elidedText(QFileInfo(piano.midi).fileName(),
                                                                   Qt::ElideMiddle, 250)
-                      : data->notes.isEmpty()
+                      : data && data->notes.isEmpty()
                           ? say("楽譜からMIDIを作れませんでした", "No MIDI could be made from the score")
                           : say("楽譜から作ったMIDI", "MIDI made from the score"));
     midiName->setToolTip(piano.midi);

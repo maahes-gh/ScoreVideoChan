@@ -29,6 +29,7 @@ template <class S> void PartDialog<S>::build(QSize smallestCanvas, QSize window)
     scroll->setWidgetResizable(true);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     scroll->setWidget(panel);
+    glideWheel(scroll);
     auto layout = new QVBoxLayout(side);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(10);
@@ -566,6 +567,7 @@ template <class S> void PartDialog<S>::history(bool back) {
         return;
     (back ? redo : undo).append(settings);
     settings = recorded = from.takeLast();
+    canvas->blend();
     running = Single;
     showSettings();
 }

@@ -47,10 +47,11 @@ class Exports : public QWidget {
     void place(); // in the corner, as large as the cards need
     void drop(Kind);
     void setHidden(Job &, bool);
+    void slideOut(const Job &); // to the side, if it is the last one
     void tick();
     void tell(Job &); // while it is running
     void end(Job &);  // successfully or not
     std::array<Job *, Kinds> jobs{};
     QTimer timer;
-    QVariantAnimation slide; // how far the cards still are from their place
+    Glide away{this}; // how far the cards still are from their place, in pixels
 };

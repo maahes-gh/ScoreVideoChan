@@ -301,38 +301,80 @@ void paintComet(QPainter &painter, const QList<QRgb> &paints) {
     painter.drawEllipse(head, 9, 9);
 }
 
-// Five lines that flow through the picture and carry a tune, whose last note has its light
+// Fine lines that become clear from left to right and fade again at the right edge
+QLinearGradient staffInk(QRgb colour) {
+    QLinearGradient along(W * .34, 0, W, 0);
+    along.setColorAt(0, faint(colour, 0));
+    along.setColorAt(.5, faint(colour, .5));
+    along.setColorAt(1, faint(colour, .12));
+    return along;
+}
+
+// One note. Those that have sounded are pale, and the one that sounds has the only colour.
+void paintNote(QPainter &painter, QPointF head, double size, double lean, const QColor &colour,
+               bool sounds) {
+    if (sounds)
+        glow(painter, head, size * 3.4, faint(colour.rgb(), .2));
+    painter.setPen(QPen(colour, size * .17, Qt::SolidLine, Qt::FlatCap));
+    painter.drawLine(head + QPointF(size * .98, -size * .3), head + QPointF(size * .98, -size * 5));
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(colour);
+    placed(painter, head, lean, size, [&] { painter.drawEllipse(QPointF(), 1.12, .78); });
+}
+
+// How clear the notes of a tune are, before the one that sounds and after it
+QColor inkOf(const QList<QRgb> &paints, int i, int sounding) {
+    return i == sounding ? faint(paints[1], .95)
+                         : faint(paints[0], i < sounding ? .22 + .3 * i / qMax(1, sounding) : .2);
+}
+
+// Five lines that flow through the picture and carry a tune
 void paintStream(QPainter &painter, const QList<QRgb> &paints) {
     const auto at = [](double x, double line) {
         const double t = x / W;
-        return QPointF(x, H * (.44 - .1 * std::sin(t * 5.4 - .6) - .12 * t) + line * (13 + 9 * t));
+        return QPointF(x, H * (.42 - .075 * std::sin(t * 5.4 - .6) - .08 * t) + line * (12 + 7 * t));
     };
-    constexpr double from = W * .36;
+    constexpr double from = W * .34;
     painter.setBrush(Qt::NoBrush);
     for (int line = -2; line <= 2; ++line) {
         QPainterPath path(at(from, line));
         for (double x = from + 10; x <= W + 10; x += 10)
             path.lineTo(at(x, line));
-        QLinearGradient along(from, 0, W * .62, 0);
-        along.setColorAt(0, faint(paints[0], 0));
-        along.setColorAt(1, faint(paints[0], .6));
-        painter.setPen(QPen(along, 2));
+        painter.setPen(QPen(QBrush(staffInk(paints[0])), 1.5));
         painter.drawPath(path);
     }
     static constexpr std::array tune{1., .5, -.5, 0., -1., -1.5, -.5};
     for (int i = 0; i < int(tune.size()); ++i) {
-        const bool sounds = i + 2 == int(tune.size());
-        const double x = W * (.53 + i * .068);
-        const auto head = at(x, tune[size_t(i)]);
-        const double size = 13 + 9 * x / W, lean = -18 - 10 * std::cos(x / W * 5.4 - .6);
-        const QColor colour = faint(paints[sounds ? 1 : 0], sounds ? .95 : .3 + i * .08);
-        if (sounds)
-            glow(painter, head, size * 6, faint(paints[1], .5));
-        painter.setPen(QPen(colour, size * .22, Qt::SolidLine, Qt::RoundCap));
-        painter.drawLine(head + QPointF(size * .95, -size * .3), head + QPointF(size * .95, -size * 5));
-        painter.setPen(Qt::NoPen);
+        const double x = W * (.52 + i * .066);
+        paintNote(painter, at(x, tune[size_t(i)]), 11 + 7 * x / W, -18 - 7 * std::cos(x / W * 5.4 - .6),
+                  inkOf(paints, i, 5), i == 5);
+    }
+}
+
+// Level staves as in a video that scrolls: what has sounded on the left, nothing on the right
+void paintLevel(QPainter &painter, const QList<QRgb> &paints) {
+    constexpr double space = 21, middle = H * .36;
+    painter.setPen(QPen(QBrush(staffInk(paints[0])), 1.5));
+    for (int line = -2; line <= 2; ++line)
+        painter.drawLine(QPointF(W * .34, middle + line * space), QPointF(W, middle + line * space));
+    static constexpr std::array tune{1.5, .5, 1., 0., .5, -.5};
+    for (int i = 0; i < int(tune.size()); ++i)
+        paintNote(painter, {W * (.46 + i * .062), middle + tune[size_t(i)] * space}, space * .56, -20,
+                  inkOf(paints, i, 5), i == 5);
+}
+
+// Dots on an arc, one for every note
+void paintCurve(QPainter &painter, const QList<QRgb> &paints) {
+    constexpr int count = 13, sounding = 8;
+    painter.setPen(Qt::NoPen);
+    for (int i = 0; i < count; ++i) {
+        const double t = double(i) / (count - 1), size = i == sounding ? 15 : 8;
+        const QPointF place(W * (.42 + .52 * t), H * (.5 - .3 * std::sin(t * 2.5 + .25)));
+        const auto colour = inkOf(paints, i, sounding);
+        if (i == sounding)
+            glow(painter, place, 70, faint(paints[1], .22));
         painter.setBrush(colour);
-        placed(painter, head, lean, size, [&] { painter.drawEllipse(QPointF(), 1.15, .8); });
+        painter.drawEllipse(place, size, size);
     }
 }
 } // namespace
@@ -346,6 +388,7 @@ Paint Motifs::abstraction(Motif motif) {
         {Motif::Facets, paintFacets},     {Motif::Horizon, paintHorizon},
         {Motif::Bubbles, paintBubbles},   {Motif::Spots, paintSpots},
         {Motif::Steps, paintSteps},       {Motif::Comet, paintComet},
-        {Motif::Stream, paintStream}};
+        {Motif::Stream, paintStream},     {Motif::Level, paintLevel},
+        {Motif::Curve, paintCurve}};
     return all.value(motif);
 }

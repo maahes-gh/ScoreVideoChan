@@ -61,7 +61,7 @@ To update, install the new version over the old one. To uninstall, use Windows S
 
 ![Previews of 12 video templates, eight pale ones with black notes and four dark ones with white notes](assets/templates.webp)
 
-A template sets the background, keyboard, transition, title, end card, margin and more at once. Press the button at the top right to open a list with previews. Point at a template to read what kind of music it suits.
+A template sets the background, keyboard, transition, title, end card, margin and more at once. Press the button at the top right to open a list with previews. Point at a template to read what kind of music it suits. To close the list without choosing, press the "×" at its top right or the Esc key.
 
 | | Groups |
 |---|---|
@@ -93,15 +93,19 @@ The numbers in the timeline are the measures at which the screens start. Choose 
 
 ### Scrolling
 
-![A score that moves from right to left on a pale background. Notes glow blue and turn dark as they sound, and the coming ones are faint. The keyboard below lights up with them](assets/scroll.webp)
+![A score that moves from right to left on an off-white background. Only the notes that sound are blue, and they turn black again. The coming notes and the staves are faint, and both ends fade into the background. The keyboard below lights up with the notes](assets/scroll.webp)
 
 Choose "Scroll (follow the notes)" in "View" to join the score into one line that moves with the music, without a stop between systems. Notes appear when they sound, together with their ties and marks.
 
 - "Position" is where the notes sound, counted from the left of the picture.
 - "Notes ahead" shows the coming notes faintly. At 0 they are hidden.
+- "Notes behind" fades the notes a few seconds after they sounded, which leads the eye to the current ones.
+- "Note tint" is how strongly the notes take the colour of the light when they sound. At 0 they stay black or white. "Light" on the "Piano" tab changes the colour.
 - "Glow" is the light around the notes that have just sounded.
+- "Staves" sets how clear the staves and bar lines are.
+- "Edges" is the width over which the score fades out at both sides.
 
-The eight templates in "Scrolling" are made for this view. It has no single screens, so "Systems" and splits do not apply.
+The eight templates in "Scrolling" are made for this view. Their backgrounds have little colour, so that the notes and keys that sound stand out. It has no single screens, so "Systems" and splits do not apply.
 
 ### Zoom and position
 
@@ -113,12 +117,12 @@ Choose the whole piece or the current screen in "Apply to" and change "Zoom". Dr
 
 ![The same score on 12 backgrounds, eight pale ones and four dark ones](assets/backgrounds.webp)
 
-The default is white paper. You can choose one of 182 gradients (109 light, 73 dark) or [your own image](#adding-your-own-images). The notes turn black or white to suit the background. If they are hard to read, lower "Strength" or raise "Blur".
+The default is white paper. You can choose one of 190 gradients (113 light, 77 dark) or [your own image](#adding-your-own-images). The notes turn black or white to suit the background. If they are hard to read, lower "Strength" or raise "Blur".
 
 <details>
-<summary>Show all 182 backgrounds</summary>
+<summary>Show all 190 backgrounds</summary>
 
-![Previews of the 182 backgrounds, sorted into light and dark](assets/backgrounds-all.webp)
+![Previews of the 190 backgrounds, sorted into light and dark](assets/backgrounds-all.webp)
 
 </details>
 
@@ -247,6 +251,10 @@ Drag the words and the character in the preview, or drag the right corners of a 
 This makes text for the description on YouTube and elsewhere. The title, authors, key, tempo and time signature come from the score, and the time stamps from its rehearsal marks. Rename the marks to something like "Verse" or "Chorus", then press "Copy".
 
 [YouTube shows chapters when there are at least three time stamps, the first is 0:00 and each chapter lasts at least 10 seconds](https://support.google.com/youtube/answer/9884579?hl=en). Shorter sections are joined with the one before. An end card of 10 seconds or more becomes a chapter of its own.
+
+## Animations in the app
+
+Tabs, lists and other parts of the window move briefly when you use them. To stop this, turn off "Animation effects" in the Windows settings under "Accessibility" > "Visual effects". Your videos are not affected.
 
 ## Keyboard shortcuts
 

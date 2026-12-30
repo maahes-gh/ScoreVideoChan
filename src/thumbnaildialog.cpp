@@ -75,6 +75,7 @@ void ThumbnailDialog::buildSettings(QVBoxLayout *layout) {
         settings = edit.cover;
         if (!settings.figure.isEmpty() && settings.figure != recorded.figure)
             figureFolder = QFileInfo(settings.figure).absolutePath();
+        canvas->blend();
         showSettings();
     };
     templates->kept = [this](const QString &key) {
@@ -154,7 +155,10 @@ void ThumbnailDialog::addFigure(QVBoxLayout *layout) {
 void ThumbnailDialog::addBackground(QVBoxLayout *layout) {
     auto form = addSection(layout, say("背景", "Background"), "background")->form;
     form->addRow(backgrounds);
-    backgrounds->picked = [this](const QString &key) { setBackground(key); };
+    backgrounds->picked = [this](const QString &key) {
+        canvas->blend();
+        setBackground(key);
+    };
     backgrounds->removed = [this](const QString &file) { forget(file); };
     backgrounds->offer(
         {[] { return say(meshes()[Cover{}.mesh].japanese, meshes()[Cover{}.mesh].inEnglish); },

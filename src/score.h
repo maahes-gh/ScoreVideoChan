@@ -186,8 +186,13 @@ struct Flow {
     static constexpr Range places{20, 80};
     bool on = false;
     int ahead = 0;  // how clear the notes are before they sound, in percent
-    int light = 40; // around those that have just sounded, in percent
+    int light = 15; // around those that have just sounded, in percent
     int place = 50; // where in the picture they sound, in percent of its width
+    int tint = 100; // how much those that have just sounded take the colour of the light
+    int past = 100; // how clear the notes are a while after they sounded
+    int lines = 60; // how clear the staves are, so that the notes stand out
+    int edges = 8;  // over which part of the width the score fades out at both ends
+    static constexpr int widest = 30;
     bool operator==(const Flow &) const = default;
 };
 // What lies behind the score in the video.
@@ -211,7 +216,7 @@ struct Backdrop {
 struct Piano {
     static constexpr Range tall{12, 35};
     static constexpr int farthest = 600000;
-    static constexpr int colours = 16; // see glows
+    static constexpr int colours = 18; // see glows
     bool on = false;
     QString midi;  // used instead of the notes of the score, may be empty
     int shift = 0; // ms by which it plays later

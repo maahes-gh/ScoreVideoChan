@@ -751,6 +751,7 @@ void Editor::showData(Data result, const Edit &e, const QString &path) {
     timeline->letGo();
     timeline->plan = &plan;
     timeline->fit();
+    canvas->present();
     refresh();
 }
 
@@ -1011,6 +1012,7 @@ void Editor::applyTemplate(Edit next, const Templates::Look &look) {
             next = both;
     }
     const auto missing = dropMissing(next, edit);
+    canvas->blend();
     apply(next);
     templates->tell(told.join('\n'));
     if (!missing.isEmpty())

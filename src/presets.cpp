@@ -660,8 +660,8 @@ QList<Group> groups() {
 // A template has one accent. The light of the keys is a pale one of glows, and the few marks
 // of the title have the full colour with the same hue.
 static int accentWith(const Moods::Style &style, const Keys &keys) {
-    static constexpr std::array<int, 6> full{3, 5, 6, 8, 9, 2};
-    constexpr int pale = Piano::colours - int(full.size());
+    static constexpr std::array<int, 8> full{3, 5, 6, 8, 9, 2, 8, 7};
+    constexpr int pale = Piano::colours - int(full.size()); // the first pale one
     return style.colour || keys.colour < pale ? style.colour : full[size_t(keys.colour - pale)];
 }
 
@@ -708,6 +708,8 @@ QList<Templates::Look> Templates::presets(Kind kind) {
                 if (ahead != Motion::still) {
                     look.edit.flow.on = true;
                     look.edit.flow.ahead = ahead;
+                    look.edit.flow.past = 65;
+                    look.edit.flow.edges = 14;
                 }
                 // A slow change that rushes in the middle would startle.
                 look.edit.pace = fade > 1000 ? Edit::Gentle : Edit::Lively;

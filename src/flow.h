@@ -31,7 +31,8 @@ class Ribbon {
         double centre; // the row for the middle of the room, in pixels of the picture
         double shift;  // by hand, to the right
         double margin; // that stays free at both ends
-        QColor light;
+        QColor light;  // around the notes
+        QColor tint;   // of the notes themselves, as it looks in the picture
         bool dark;
     };
     void draw(Sheet &, const View &, const Flow &, int ms);
@@ -52,8 +53,10 @@ class Ribbon {
     void smoothCamera();
     double level(int system, double y) const; // moves a place on a page to the usual staves
     double leftOf(const View &, int place, int ms, double wide) const;
-    Part partOf(const Piece &, double left, double wide, double scale, const View &, int ahead, int ms);
-    static void gather(QImage &notes, const QList<Part> &, double top, double ratio,
+    Part partOf(const Piece &, double left, double wide, double scale, const View &, const Flow &,
+                int ms);
+    struct Look;
+    static void gather(QImage &notes, const QList<Part> &, double top, double ratio, const Look &,
                        QVector<float> &glow);
     std::shared_ptr<const Raster> rasterOf(int system, double scale);
     std::shared_ptr<Raster> make(int system, double scale);

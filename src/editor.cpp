@@ -42,6 +42,8 @@ Editor::Editor() {
     buildPlayback(left);
     scroll->setWidgetResizable(true);
     scroll->setWidget(panel);
+    glideWheel(scroll);
+    glideHovers();
     auto right = new QVBoxLayout;
     main->addLayout(right);
     lockNote->setText(say("出力が終わると編集できます", "You can edit again after the export"));
@@ -271,7 +273,6 @@ void Editor::applyTheme() {
             outline: none; selection-background-color: @chosen; selection-color: @ink; }
         QComboBox QAbstractItemView::item { min-height: 28px; }
         QComboBox QAbstractItemView::item:selected { background: @chosen; color: @ink; }
-        QPushButton:enabled:hover, QComboBox:enabled:hover { border-color: @muted; background: @hover; }
         QPushButton:pressed { background: @line; }
         QPushButton:disabled, QComboBox:disabled, QAbstractSpinBox:disabled { color: @muted;
             background: transparent; }
@@ -279,24 +280,19 @@ void Editor::applyTheme() {
             border-color: @ink; }
         QPushButton#primary, QPushButton#goal { font-weight: bold; padding: 6px 14px; }
         QPushButton#primary:enabled { background: @chosen; border-color: @chosen; }
-        QPushButton#primary:enabled:hover { border-color: @second; }
         QPushButton#primary:enabled:focus { border-color: @ink; }
         QPushButton#goal:enabled { background: @gold; color: #19140e; border-color: @gold; }
-        QPushButton#goal:enabled:hover { background: @bright; border-color: @bright; }
         QPushButton#goal:enabled:focus { border: 2px solid @ink; padding: 5px 13px; }
         QPushButton#quiet { background: transparent; border-color: transparent; color: @second; }
-        QPushButton#quiet:enabled:hover { background: @hover; color: @ink; }
         QPushButton#quiet:focus { border-color: @ink; }
         QPushButton#quiet:disabled { color: @muted; }
         QDialog QPushButton { min-width: 64px; }
         QPushButton#icon { background: transparent; border-color: transparent; padding: 6px;
             min-width: 0; }
-        QPushButton#icon:enabled:hover { background: @hover; }
         QPushButton#icon:focus { border-color: @ink; }
         QPushButton#icon:checked { background: @chosen; }
         QPushButton#play { padding: 6px; min-width: 46px; }
         QPushButton#play:enabled { background: @chosen; border-color: @chosen; }
-        QPushButton#play:enabled:hover { border-color: @second; }
         QPushButton#play:focus { border-color: @ink; }
         QPushButton#menu::menu-indicator { image: none; }
         QWidget#job { background: @surface; border: 1px solid @line; border-radius: 8px; }
@@ -323,6 +319,7 @@ void Editor::applyTheme() {
         QSlider::handle:horizontal:focus { border-color: @muted; }
         QSlider::sub-page:horizontal:disabled { background: @line; }
         QSlider::handle:horizontal:disabled { background: @muted; border-color: @muted; }
+        QLabel#listName { font-weight: bold; }
         QLabel#heading { font-weight: bold; font-size: 15px; padding-top: 10px; color: @sign;
             qproperty-indent: 0; }
         QWidget#tabs { background: @fill; border: 1px solid @line; border-radius: 9px; }
@@ -349,7 +346,6 @@ void Editor::applyTheme() {
     )");
     for (const auto &[token, value] :
          {std::pair{"@fill", QString(dark ? "rgba(255,255,255,12)" : "rgba(0,0,22,9)")},
-          {"@hover", dark ? "rgba(255,255,255,26)" : "rgba(0,0,22,20)"},
           {"@line", dark ? "rgba(255,255,255,40)" : "rgba(0,0,32,44)"},
           {"@base", base.name()},
           {"@surface", surface.name()},
@@ -358,7 +354,6 @@ void Editor::applyTheme() {
           {"@muted", muted.name()},
           {"@chosen", chosen.name()},
           {"@gold", gold.name()},
-          {"@bright", gold.lighter(110).name()},
           {"@sign", sign.name()},
           {"@tint", dark ? "rgba(212,180,131,24)" : "rgba(223,183,102,46)"}})
         style.replace(token, value);
@@ -565,6 +560,7 @@ void Editor::history(bool back) {
         return;
     typing = nullptr; // the next letter is a step of its own
     (back ? redo : undo).append(edit);
+    canvas->blend();
     apply(from.takeLast(), false);
 }
 
@@ -745,7 +741,7 @@ void Editor::refresh() {
     for (auto button : shapes.keys())
         button->setEnabled(loaded);
     // Another score, another language or other settings have to wait for the video.
-    for (auto part : {head, rail, panel})
+    for (QWidget *part : std::initializer_list<QWidget *>{head, rail, panel})
         part->setEnabled(loaded && !exporting);
     openButton->setEnabled(!exporting);
     setupButton->setEnabled(!exporting);
@@ -757,6 +753,17 @@ void Editor::refresh() {
         here->setTitle(say("この画面", "This screen"));
         audioNote->hide();
         soundNote->hide();
+        // The settings of a new score, or the pages would show rows that nobody needs.
+        updating = true;
+        refreshScore();
+        refreshTransition();
+        refreshBackdrop();
+        refreshPiano();
+        zoom->setValue(edit.base.zoom);
+        motion->setValue(edit.motion);
+        updating = false;
+        for (auto label : labels)
+            label->check();
         return;
     }
     updating = true;

@@ -56,7 +56,8 @@ class PlayBar : public QWidget {
   private:
     void showVolume();
     Player &player;
-    QPushButton *back, *play, *next, *mute;
+    QPushButton *back, *next, *mute;
+    PlayButton *play = new PlayButton;
     Slider *volume = new Slider;
     int loud = 100; // before muting
 };

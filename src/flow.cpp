@@ -1,4 +1,5 @@
 #include "flow.h"
+#include "lettering.h"
 #include "parts.h"
 #include "thumbnail.h"
 #include <algorithm>
@@ -8,16 +9,28 @@ namespace {
 constexpr double gap = 4;           // between systems whose staves are not alike
 constexpr int fine = 64;            // places in one space
 constexpr int always = 0;           // the place of what does not wait for the music
-constexpr quint16 silent = 1 << 15; // what appears without a light
+constexpr quint16 silent = 1 << 15; // what appears without a light, alone: a clef and the like
 constexpr int largest = silent - 2;
-constexpr int beat = 20;         // ms between two places of the camera
-constexpr double calm = 420;     // ms over which it is averaged, twice
-constexpr double appears = 110;  // ms
-constexpr int quarter = 4;       // the light is drawn with fewer pixels
-constexpr double usualSize = 28; // pixels for one space at 100%, if there is room
-constexpr int block = 32;        // pixels of a row that are looked at together
+constexpr int beat = 20;                    // ms between two places of the camera
+constexpr double calm = 420;                // ms over which it is averaged, twice
+constexpr double appears = 110;             // ms
+constexpr double rests = 900, fades = 1800; // ms until a note goes back, and how long that takes
+constexpr int quarter = 4;                  // the light is drawn with fewer pixels
+constexpr double usualSize = 28;            // pixels for one space at 100%, if there is room
+constexpr int block = 32;                   // pixels of a row that are looked at together
 
 double between(double low, double high, double part) { return low + (high - low) * part; }
+
+// A part of a colour that is multiplied with its alpha
+QRgb weaker(QRgb pixel, float part) {
+    const auto less = [part](int value) { return int(float(value) * part + .5f); };
+    return qRgba(less(qRed(pixel)), less(qGreen(pixel)), less(qBlue(pixel)), less(qAlpha(pixel)));
+}
+
+double eased(double part) {
+    part = qBound(0., part, 1.);
+    return part * part * (3 - 2 * part);
+}
 
 // The larger of the two, without a corner where they meet
 double softMax(double a, double b, double soft) {
@@ -565,6 +578,8 @@ std::shared_ptr<Ribbon::Raster> Ribbon::make(int system, double scale) {
                     reinterpret_cast<QRgb *>(r.colours.scanLine(y))[x] =
                         qUnpremultiply(pixel) | 0xff000000;
                 }
+                if (d.kind == Drawn::Header && !r.ink[row + x])
+                    r.places[row + x] = silent;
                 auto &ink = (waits ? r.ink : r.base)[row + x];
                 if (waits) {
                     const quint16 now = fixed ? fixed : tick(r.left + (x + .5) / scale * r.unit - late);
@@ -638,7 +653,7 @@ double Ribbon::leftOf(const View &view, int place, int ms, double wide) const {
 }
 
 Ribbon::Part Ribbon::partOf(const Piece &p, double left, double wide, double scale, const View &view,
-                            int ahead, int ms) {
+                            const Flow &flow, int ms) {
     const double ratio = scale / view.scale;
     const int width = qRound(wide * view.scale);
     Part part{rasterOf(p.system, scale), (p.at - left) * view.scale, 0, 0, 0, 0, {}, {}, {}};
@@ -659,9 +674,10 @@ Ribbon::Part Ribbon::partOf(const Piece &p, double left, double wide, double sca
         if (k < begin)
             continue;
         const double since = ms - double(p.times[qBound(0, k, int(p.times.size()) - 1)]);
-        double clear = qBound(0., since / appears + .5, 1.);
-        clear = clear * clear * (3 - 2 * clear);
-        part.shown[i] = uchar(qRound(255 * between(ahead / 100., 1, clear)));
+        const double clear = eased(since / appears + .5);
+        const double over = eased((since - rests) / fades);
+        part.shown[i] = uchar(
+            qRound(255 * between(flow.ahead / 100., 1, clear) * between(1, flow.past / 100., over)));
         part.lit[i] = uchar(qRound(255 * clear * std::exp(-qMax(0., since) / 620)));
     }
     part.columns.fill({-1, 0, 0}, r.width);
@@ -677,18 +693,31 @@ Ribbon::Part Ribbon::partOf(const Piece &p, double left, double wide, double sca
     return part;
 }
 
+// How the notes and the staves are drawn
+struct Ribbon::Look {
+    int lines;                 // how clear the staves are, up to 255
+    std::array<float, 3> tint; // what the notes give up of their ink while they sound
+    QVector<float> veil;       // how clear every column of the picture is, empty for all of them
+    static float at(int x, int width, int edges) { // the same from both ends
+        const double wide = width * edges / 100.;
+        return edges ? float(eased((qMin(x, width - 1 - x) + .5) / wide)) : 1;
+    }
+};
+
 // Draws the notes and collects the light, unless there is no room for it.
-void Ribbon::gather(QImage &notes, const QList<Part> &parts, double top, double ratio,
+void Ribbon::gather(QImage &notes, const QList<Part> &parts, double top, double ratio, const Look &look,
                     QVector<float> &glow) {
     const int width = notes.width(), height = notes.height();
     const int across = width / quarter + 1, down = height / quarter + 1;
     const bool light = !glow.isEmpty();
+    const bool tinted = std::ranges::any_of(look.tint, [](float part) { return part > 0; });
     const bool coloured =
         std::ranges::any_of(parts, [](const Part &p) { return !p.raster->colours.isNull(); });
     const auto shine = glow.data();
     const Rows rows(notes);
     inParts(0, down, [&](int first, int last) {
-        // black, red, green and blue: how much of the paper they take away
+        // How much of the paper is taken away: black and the part of it that sounds, or red,
+        // green and blue. The colour of what sounds comes last, once for every pixel.
         QVector<float> sums(qsizetype(width) * 4 + 4), lit(width);
         for (int y = first * quarter; y < qMin(height, last * quarter); ++y) {
             bool any = false;
@@ -718,10 +747,15 @@ void Ribbon::gather(QImage &notes, const QList<Part> &parts, double top, double 
                             const auto &[x, near, far] = places[at - row];
                             if ((!waiting && !fixed) || x < 0)
                                 continue;
-                            int dark = fixed * 255;
+                            int dark = fixed * (!waiting && r.places[at] == silent ? 255 : look.lines);
+                            float sounds = 0;
                             if (waiting) {
                                 const int place = r.places[at] & ~silent;
-                                dark = qMax(dark, waiting * shown[place]);
+                                if (const int clear = waiting * shown[place]; clear > dark) {
+                                    dark = clear;
+                                    if (tinted && !(r.places[at] & silent))
+                                        sounds = float(bright[place]) / 255.f;
+                                }
                                 if (light && !(r.places[at] & silent))
                                     lit[x] +=
                                         heavy * (near + far) * float(waiting * bright[place]) / 65025.f;
@@ -730,13 +764,18 @@ void Ribbon::gather(QImage &notes, const QList<Part> &parts, double top, double 
                             if (!coloured) {
                                 sums[x * 4] += amount * near;
                                 sums[x * 4 + 4] += amount * far;
+                                if (sounds > 0) {
+                                    sums[x * 4 + 1] += amount * sounds * near;
+                                    sums[x * 4 + 5] += amount * sounds * far;
+                                }
                                 continue;
                             }
                             const QRgb colour = colours ? colours[at] : 0;
                             const int takes[]{255 - qRed(colour), 255 - qGreen(colour),
                                               255 - qBlue(colour)};
                             for (int i = 0; i < 3; ++i) {
-                                const float share = amount * float(takes[i]) / 255.f;
+                                const float share = amount * float(takes[i]) / 255.f *
+                                                    (1 - sounds * look.tint[size_t(i)]);
                                 sums[x * 4 + 1 + i] += share * near;
                                 sums[x * 4 + 5 + i] += share * far;
                             }
@@ -747,12 +786,25 @@ void Ribbon::gather(QImage &notes, const QList<Part> &parts, double top, double 
             if (!any)
                 continue;
             const auto out = rows[y];
+            if (!look.veil.isEmpty())
+                for (int x = 0; x < width; ++x) {
+                    const float clear = look.veil[x];
+                    if (clear >= 1)
+                        continue;
+                    for (int i = 0; i < 4; ++i)
+                        sums[x * 4 + i] = qMin(sums[x * 4 + i], 255.f) * clear;
+                    lit[x] *= clear;
+                }
             for (int x = 0; x < width; ++x) {
-                const auto part = [&](int i) { return 255 - qMin(255, int(sums[x * 4 + i] + .5f)); };
+                const float *sum = sums.constData() + qsizetype(x) * 4;
+                const auto left = [](float taken) { return 255 - qMin(255, int(taken + .5f)); };
                 if (coloured) {
-                    out[x] = qRgb(part(1), part(2), part(3));
+                    out[x] = qRgb(left(sum[1]), left(sum[2]), left(sum[3]));
+                } else if (sum[1] > 0) {
+                    const auto of = [&](size_t i) { return left(sum[0] - sum[1] * look.tint[i]); };
+                    out[x] = qRgb(of(0), of(1), of(2));
                 } else {
-                    const int grey = part(0);
+                    const int grey = left(sum[0]);
                     out[x] = qRgb(grey, grey, grey);
                 }
                 if (light && lit[x] > 0)
@@ -771,19 +823,45 @@ void Ribbon::draw(Sheet &sheet, const View &view, const Flow &flow, int ms) {
     QList<Part> parts;
     for (const auto &p : pieces)
         if (p.at < left + wide && p.at + (p.to - p.from) / data.systems[p.system].space > left)
-            parts.append(partOf(p, left, wide, scale, view, flow.ahead, ms));
+            parts.append(partOf(p, left, wide, scale, view, flow, ms));
     QVector<float> glow;
     if (flow.light > 0)
         glow.resize(qsizetype(width / quarter + 1) * (height / quarter + 1));
-    gather(sheet.notes, parts, top, ratio, glow);
+    Look look{qRound(flow.lines * 2.55), {}, {}};
+    // On a dark ground black and white change places when the sheet is printed.
+    const int tint[]{view.tint.red(), view.tint.green(), view.tint.blue()};
+    const int ends = view.dark ? 255 - std::ranges::max(tint) - std::ranges::min(tint) : 0;
+    for (size_t i = 0; i < 3; ++i)
+        look.tint[i] = float((tint[i] + ends) * flow.tint) / 25500.f;
+    if (flow.edges > 0) {
+        look.veil.resize(width);
+        for (int x = 0; x < width; ++x)
+            look.veil[x] = Look::at(x, width, flow.edges);
+    }
+    gather(sheet.notes, parts, top, ratio, look, glow);
     for (const auto &part : parts) {
         const auto &r = *part.raster;
         if (r.pictures.isNull())
             continue;
         QPainter painter(sheet.pictures.isNull() ? &sheet.notes : &sheet.pictures);
         painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        painter.drawImage(QRectF(part.at, top, (part.to - part.from) / ratio, r.height / ratio),
-                          r.pictures, QRectF(part.from, 0, part.to - part.from, r.height));
+        const QRectF place(part.at, top, (part.to - part.from) / ratio, r.height / ratio);
+        const QRectF from(part.from, 0, part.to - part.from, r.height);
+        if (look.veil.isEmpty()) {
+            painter.drawImage(place, r.pictures, from);
+            continue;
+        }
+        auto layer = emptyLayer(sheet.notes.size());
+        QPainter over(&layer);
+        over.setRenderHint(QPainter::SmoothPixmapTransform);
+        over.drawImage(place, r.pictures, from);
+        over.end();
+        inParts(0, height, [&, rows = Rows(layer)](int first, int last) {
+            for (int y = first; y < last; ++y)
+                for (int x = 0; x < width; ++x)
+                    rows[y][x] = weaker(rows[y][x], look.veil[x]);
+        });
+        painter.drawImage(0, 0, layer);
     }
     // The next system is made while there is time.
     const auto next = std::ranges::find_if(pieces, [&](const Piece &p) { return p.at >= left + wide; });

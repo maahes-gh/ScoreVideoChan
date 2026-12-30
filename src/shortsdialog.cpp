@@ -163,6 +163,7 @@ void ShortsDialog::buildSettings(QVBoxLayout *layout) {
     };
     templates->chosen = [this](const Edit &edit, const Templates::Look &) {
         settings = edit.shorts;
+        canvas->blend();
         showSettings();
     };
     templates->kept = [this](const QString &key) {
@@ -312,7 +313,7 @@ void ShortsDialog::addFinale(QVBoxLayout *layout) {
                     true});
     }
     auto picture =
-        needed(new QCheckBox(say("本編のサムネイルを見せる", "Show the thumbnail of the video")));
+        needed(new CheckBox(say("本編のサムネイルを見せる", "Show the thumbnail of the video")));
     picture->setToolTip(say("「サムネイル」で作った画像を、カードの中央に置きます。",
                             "Puts the picture from the window for the thumbnail on the card."));
     connect(picture, &QCheckBox::toggled, this, [this](bool on) {

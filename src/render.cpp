@@ -280,14 +280,17 @@ Sheet Renderer::running(QSize size, const Plan &p, int ms) {
     auto tint = plain ? Tint{.82, .1, 268} : tintOf(bare->accent);
     if (const auto &glow = glows[size_t(p.edit.piano.colour)]; p.edit.piano.on && p.edit.piano.colour)
         tint = {.82, glow.chroma, glow.hue};
+    // The notes themselves need more contrast than what lies around them.
+    const auto ink = colourOf(dark ? Tint{.87, qMin(tint.chroma, .085), tint.hue}
+                                   : Tint{.55, qBound(.08, tint.chroma * 1.5, .12), tint.hue});
     if (!dark)
-        tint = {.8, qMax(.11, tint.chroma), tint.hue};
+        tint = {.8, qMax(.09, tint.chroma), tint.hue};
     const auto pose = poseAt(p, ms);
     const double pixels = size.width() / 1920.;
     ribbon->draw(result,
                  {p.scenes.first().scale * pose.zoom / 100 * pixels,
                   (p.stage / 2. + pose.y * 10.8) * pixels, pose.x * 19.2 * pixels, p.edit.margin * pixels,
-                  colourOf(tint), dark},
+                  colourOf(tint), ink, dark},
                  p.edit.flow, ms - p.intro);
     return result;
 }

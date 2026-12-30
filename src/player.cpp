@@ -191,8 +191,8 @@ PlayBar::PlayBar(Player &p) : player(p) {
         return button;
     };
     back = add("back", say("前の画面へ (←)", "Previous screen (←)"), [this] { player.step(-1); });
-    play = add("play", {}, [this] { player.toggle(); });
-    play->setObjectName("play");
+    connect(play, &QPushButton::clicked, this, [this] { player.toggle(); });
+    row->addWidget(play);
     play->setIconSize(QSize(24, 24));
     play->setFixedSize(60, 40);
     next = add("next", say("次の画面へ (→)", "Next screen (→)"), [this] { player.step(1); });
@@ -216,10 +216,7 @@ void PlayBar::refresh() {
     const bool on = player.playing();
     setShape(back, "back");
     setShape(next, "next");
-    setShape(play, on ? "pause" : "play");
-    play->setToolTip(on ? say("停止 (スペース)", "Stop (Space)")
-                        : say("再生 (スペース)", "Play (Space)"));
-    play->setAccessibleName(on ? say("停止", "Stop") : say("再生", "Play"));
+    play->setPlaying(on);
     volume->setValue(QSettings().value("volume", 100).toInt());
     showVolume();
 }

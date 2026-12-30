@@ -13,7 +13,8 @@ struct Choice {
 };
 
 // Opens below a button and shows a small picture of every choice under the headings of
-// their groups. Pictures move while the pointer is over them.
+// their groups. Pictures move while the pointer is over them. The name and a button that closes
+// the list stay above them.
 class TileList : public QFrame {
   public:
     // The hint is shown while no choice is described.
@@ -43,9 +44,11 @@ class TileList : public QFrame {
     QSet<QByteArray> drawing; // have been asked for
     Tile *playing = nullptr;
     bool busy = false; // with a frame
+    Glide opened;      // how much of the time of the opening has passed, 0 to 1
     QTimer timer;
     QElapsedTimer clock;
     QWidget *inside = nullptr;
+    QPushButton *closeButton = iconButton("close", say("閉じる (Esc)", "Close (Esc)"));
     QScrollArea *scroll = new QScrollArea;
     QLabel *about = new QLabel;
     QThreadPool pool;

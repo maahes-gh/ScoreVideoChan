@@ -38,7 +38,8 @@ bool meets(QPointF from, QPointF to, const QRectF &box) {
            between(from.y(), to.y(), box.top(), box.bottom());
 }
 
-// The colours of the keys have a trace of the light around them.
+// The colours of the keys have a trace of the light around them, but no more than their
+// ground: on grey they would look muddy.
 struct Shades {
     double chroma, hue;
     QColor operator()(double lightness, double more = 1) const {
@@ -46,10 +47,14 @@ struct Shades {
     }
 };
 Shades shadesOf(const Ground &ground, const Piano &piano) {
-    const bool dark = ground.tone.dark;
-    // White light on a grey ground leaves the keys without a colour, too.
-    const bool colourless = dark && piano.colour == 1 && tintOf(ground.tone.paper).chroma < .008;
-    return {colourless ? 0 : dark ? .022 : .008, tintOf(dark ? ground.accent : ground.tone.paper).hue};
+    if (!ground.tone.dark)
+        return {.008, tintOf(ground.tone.paper).hue};
+    const auto paper = tintOf(ground.tone.paper);
+    if (piano.colour == 1 && paper.chroma < .008) // nor with white light
+        return {0, 0};
+    const double grey = greyness(ground.mean);
+    return {.022 * (1 - grey) + qMin(paper.chroma, .01) * grey,
+            tintOf(grey < 1 ? ground.accent : ground.tone.paper).hue};
 }
 
 // The upper face of a black key and its front, where it catches the light of the room. The
