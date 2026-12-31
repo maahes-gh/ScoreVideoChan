@@ -13,12 +13,15 @@ class TimeBox : public SpinBox {
 };
 
 // Chooses the part of the piece that is exported: all of it, some measures, a stretch
-// of time, or one section between two rehearsal marks.
+// of time, the title, the end card, or one section between two rehearsal marks.
 class ExtentBox : public QWidget {
   public:
-    ExtentBox(Data, const Plan &whole);
+    // Without cards, the title and the end card are not offered by themselves.
+    ExtentBox(Data, const Plan &whole, bool cards = true);
     std::function<void()> changed, released; // an end that was dragged
     void set(const Extent &);
+    void setTail(int ms); // the card that follows the part in any case, 0 if there is none
+    void set(int start, int end) { set(nearest(start, end)); } // in ms of the video
     const Extent &extent() const { return now; }
     Plan part() const { return cut(whole, now, data->music); }
     int length() const { // in ms
@@ -42,8 +45,9 @@ class ExtentBox : public QWidget {
     Data data;
     const Plan whole;
     Extent now;
+    int tail = 0;
     bool updating = false;
-    QList<QPair<int, int>> sections; // from and to in ms of the video
+    QList<QPair<int, int>> sections; // from and to in ms of the video, as in the list
     ComboBox *kind = new ComboBox, *section = new ComboBox;
     SpinBox *first, *last;
     TimeBox *from, *to;

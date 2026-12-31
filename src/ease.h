@@ -39,8 +39,11 @@ class Glide : public QVariantAnimation {
     double now, end;
 };
 
-// The widget becomes clear while it comes from this far away.
-void enter(QWidget *, QPoint from, int ms = Beat::usual);
+// The widget becomes clear while it comes from this far away. One that waits is not to be seen
+// until then.
+void enter(QWidget *, QPoint from, int ms = Beat::usual, int wait = -1);
+// The same for a page, whose rows come one after the other.
+void enterRows(QWidget *, QPoint from);
 // Hides the widget. A picture of it goes this far and fades.
 void withdraw(QWidget *, QPoint to, int ms = Beat::usual);
 
@@ -68,5 +71,8 @@ class Fold : public QWidget {
 
 // The wheel moves the area smoothly. A touchpad does that by itself.
 void glideWheel(QScrollArea *);
-// The buttons and boxes of all windows light up and calm down below the pointer.
+// A ring and a few sparks around a place of the window, for work that took long and is done.
+void celebrate(QWidget *window, QPoint centre);
+// The buttons and boxes of all windows light up from where the pointer comes in, and calm down.
+// A wave runs from where they are pressed, and an icon acts out what it does.
 void glideHovers();

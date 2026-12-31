@@ -80,7 +80,54 @@ void FullScreen::rest() {
     setCursor(Qt::BlankCursor);
 }
 
-void FullScreen::paintEvent(QPaintEvent *) { QPainter(this).fillRect(rect(), Qt::black); }
+// Where the picture is on the desktop
+static QRect placeOf(const Canvas *canvas) {
+    const auto place = canvas->target();
+    return {canvas->mapToGlobal(place.topLeft()), place.size()};
+}
+
+void FullScreen::open(const Canvas *from) {
+    canvas->show(from->image());
+    if (animated()) {
+        small = placeOf(from);
+        window = from->window()->grab();
+        place = from->window()->geometry();
+        canvas->hide();
+        grown.set(0);
+        connect(&grown, &QAbstractAnimation::finished, this, [this] {
+            window = {};
+            canvas->setVisible(true);
+            bar->raise();
+        });
+    }
+    setScreen(from->screen());
+    showFullScreen();
+    setFocus();
+}
+
+void FullScreen::leaveTo(const Canvas *to) {
+    fly(to->window(), QPixmap::fromImage(canvas->image()), placeOf(canvas), placeOf(to));
+    deleteLater();
+    to->window()->activateWindow();
+}
+
+void FullScreen::showEvent(QShowEvent *) { grown.to(1); }
+
+void FullScreen::paintEvent(QPaintEvent *) {
+    QPainter painter(this);
+    painter.fillRect(rect(), Qt::black);
+    if (window.isNull())
+        return;
+    painter.setOpacity(1 - grown);
+    painter.drawPixmap(mapFromGlobal(place.topLeft()), window);
+    painter.setOpacity(1);
+    const auto from = QRectF(small.translated(-mapToGlobal(QPoint()))), to = QRectF(canvas->target());
+    const auto on = [this](double a, double b) { return a + (b - a) * grown; };
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.drawImage(QRectF(QPointF(on(from.left(), to.left()), on(from.top(), to.top())),
+                             QPointF(on(from.right(), to.right()), on(from.bottom(), to.bottom()))),
+                      canvas->image());
+}
 
 void FullScreen::resizeEvent(QResizeEvent *) {
     canvas->setGeometry(rect());

@@ -1,6 +1,7 @@
 #include "pace.h"
 #include <array>
 #include <cmath>
+#include <numbers>
 
 namespace {
 // The curve of cubic-bezier() in CSS from (0, 0) to (1, 1), as a table: finding the time on
@@ -55,6 +56,11 @@ double Pace::calm(double part) {
 double Pace::spring(double part) {
     part = qBound(0., part, 1.) - 1;
     return 1 + 2.4 * part * part * part + 1.4 * part * part;
+}
+
+double Pace::swing(double part) {
+    part = qBound(0., part, 1.);
+    return 1.4 * std::sin(3 * std::numbers::pi * part) * (1 - part) * (1 - part);
 }
 
 Pace::Size Pace::jelly(double part) {

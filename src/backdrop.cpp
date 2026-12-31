@@ -1,9 +1,11 @@
 // What lies behind the score in the video.
+#include "hues.h"
 #include "stage.h"
 #include <QCache>
 #include <QFileInfo>
 #include <QMutex>
 #include <cmath>
+#include <emmintrin.h>
 #include <numbers>
 
 namespace {
@@ -247,7 +249,8 @@ QImage Gradient::draw(QSize size) const {
             sum.light = qBound(.05, sum.light + grain / 200, .995);
             for (double *part : {&sum.a, &sum.b}) // shadows are paler, or they would glow
                 *part *= qMin(1., sum.light / before);
-            out[x] = colourFrom(sum).rgb();
+            const auto pixel = pixelOf(sum.light, sum.a, sum.b);
+            out[x] = pixel ? *pixel : colourFrom(sum).rgb();
         }
     };
     inParts(0, size.height(), [&](int from, int to) {
@@ -299,7 +302,42 @@ const std::array<Glow, Piano::colours> glows{
      {"淡い緑", "Pale green", .055, 150},
      {"淡い黄", "Pale yellow", .06, 95},
      {"淡い水色", "Pale light blue", .055, 205},
-     {"淡い藍", "Pale indigo", .055, 270}}};
+     {"淡い藍", "Pale indigo", .055, 270},
+     {"分裂補色 (背景に合わせる)", "Split complement (to the background)", .06, 0}}};
+
+// The light on a background without a colour of its own
+static QColor neutralLight() { return colourOf(Tint{.82, .085, 70}); }
+
+Tint glowOf(int colour, const QColor &accent, int hand) {
+    const auto own = tintOf(accent);
+    if (colour != Glows::Beside) {
+        const auto &glow = glows[size_t(qBound(0, colour, Piano::colours - 1))];
+        const auto tint = colour ? Tint{.82, glow.chroma, glow.hue} : own;
+        return {tint.light, tint.chroma, std::fmod(tint.hue + 720 - 32 * (hand % 3), 360)};
+    }
+    // Gold leads on what is across from it, from blue to purple, and where nothing does. The two
+    // hues of the windows go with it, the one first that is further from the background.
+    const auto between = [](double a, double b) { return std::abs(std::remainder(a - b, 360)); };
+    const bool grey = accent.rgb() == neutralLight().rgb();
+    std::array hues{Hues::lead, Hues::sky, Hues::wisteria};
+    if (!grey) {
+        const auto strange = [&](double hue) {
+            return qMin(between(hue, Hues::lead),
+                        qMin(between(hue, Hues::sky), between(hue, Hues::wisteria)));
+        };
+        if (between(own.hue, Hues::lead) < 124) {
+            // Of the two hues beside the complement, that comes first which the windows know.
+            hues = {own.hue + 150, own.hue + 210, own.hue};
+            if (strange(hues[1]) < strange(hues[0]))
+                std::swap(hues[0], hues[1]);
+        } else {
+            if (between(own.hue, hues[1]) < between(own.hue, hues[2]))
+                std::swap(hues[1], hues[2]);
+            hues[2] = own.hue;
+        }
+    }
+    return {.82, glows[Glows::Beside].chroma, std::fmod(hues[size_t(hand % 3)], 360)};
+}
 
 // A smaller picture has other roundings, which must not decide about a colour.
 static QColor averageOf(const Field &field, const QColor &paper = Qt::black, double veil = 0) {
@@ -331,7 +369,7 @@ static QColor accentOf(const QImage &image) {
         }
     // Without a colour of its own, a warm light goes with everything.
     if (total / (small.width() * small.height()) < .008)
-        return colourOf(Tint{.82, .085, 70});
+        return neutralLight();
     const double hue = std::fmod(std::atan2(y, x) * 180 / std::numbers::pi + 360, 360);
     return colourOf(Tint{.82, .125, hue});
 }
@@ -465,21 +503,34 @@ void print(QImage &picture, const Sheet &score, const Tone &tone, int from, int 
     const int ink[]{tone.ink.red(), tone.ink.green(), tone.ink.blue()};
     // Products of two parts from 0 to 255
     const auto times = [](int a, int b) { return (a * b + 127) / 255; };
+    std::array<std::array<int, 256>, 3> inked; // what the ink leaves of the ground
+    for (size_t k = 0; k < 3; ++k)
+        for (int i = 0; i < 256; ++i)
+            inked[k][size_t(i)] = tone.dark ? 255 - times(i, ink[k]) : ink[k] + times(255 - ink[k], i);
+    // Four pixels at once: most of a score is white, and most of its pictures are empty.
+    const auto all = [](const QRgb *pixels, __m128i bits, __m128i wanted) {
+        const auto four = _mm_loadu_si128(reinterpret_cast<const __m128i *>(pixels));
+        return _mm_movemask_epi8(_mm_cmpeq_epi32(_mm_and_si128(four, bits), wanted)) == 0xffff;
+    };
+    const auto colours = _mm_set1_epi32(RGB_MASK), alpha = _mm_set1_epi32(int(0xff000000));
     const Rows lines(picture);
     const auto line = [&](int y) {
         const auto out = lines[y];
         const auto in = reinterpret_cast<const QRgb *>(score.notes.constScanLine(y));
         for (int x = 0; x < picture.width(); ++x) {
-            if ((in[x] & RGB_MASK) == RGB_MASK)
+            if ((in[x] & RGB_MASK) == RGB_MASK) {
+                while (x + 5 <= picture.width() && all(in + x + 1, colours, colours))
+                    x += 4;
                 continue;
+            }
             int parts[]{qRed(in[x]), qGreen(in[x]), qBlue(in[x])};
             const int below[]{qRed(out[x]), qGreen(out[x]), qBlue(out[x])};
             const int ends = std::max({parts[0], parts[1], parts[2]}) + //
                              std::min({parts[0], parts[1], parts[2]});
             for (int k = 0; k < 3; ++k)
-                parts[k] = tone.dark
-                               ? 255 - times(255 - below[k], 255 - times(parts[k] + 255 - ends, ink[k]))
-                               : times(below[k], ink[k] + times(255 - ink[k], parts[k]));
+                parts[k] = tone.dark ? 255 - times(255 - below[k],
+                                                   inked[size_t(k)][size_t(parts[k] + 255 - ends)])
+                                     : times(below[k], inked[size_t(k)][size_t(parts[k])]);
             out[x] = qRgb(parts[0], parts[1], parts[2]);
         }
         if (score.pictures.isNull())
@@ -490,6 +541,9 @@ void print(QImage &picture, const Sheet &score, const Tone &tone, int from, int 
                 out[x] = qRgb(qRed(over[x]) + times(qRed(out[x]), left),
                               qGreen(over[x]) + times(qGreen(out[x]), left),
                               qBlue(over[x]) + times(qBlue(out[x]), left));
+            else
+                while (x + 5 <= picture.width() && all(over + x + 1, alpha, _mm_setzero_si128()))
+                    x += 4;
     };
     inParts(qMax(0, from), qMin(to, picture.height()), [&](int first, int last) {
         for (int y = first; y < last; ++y)

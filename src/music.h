@@ -37,8 +37,9 @@ struct Music {
 };
 
 // Adds what a MusicXML file tells to the bars. Leaves everything else empty if the file
-// does not have the same measures.
-void readMusic(Music &, const QString &file, int measures);
+// does not have the same measures. The score itself, as in a .mscx file, also has the
+// rehearsal marks that are hidden.
+void readMusic(Music &, const QString &file, int measures, const QByteArray &score = {});
 // "ト長調", or both names of the signature if the notes do not decide it.
 QString keyName(int fifths, std::optional<bool> minor);
 struct Note;

@@ -2,6 +2,7 @@
 #include "pace.h"
 #include "stage.h"
 #include <cmath>
+#include <emmintrin.h>
 #include <numbers>
 
 namespace {
@@ -97,30 +98,61 @@ const QList<Travel> &travels() {
     return all;
 }
 
-Passage::Passage(const Edit &e, const QImage &m, double p, int r)
-    : edit(e), mask(m), progress(p), rows(r) {}
+Passage::Passage(const Crossing &c, const QImage &m, double p, int r)
+    : way(c), mask(m), progress(p), rows(r) {}
 
-double Passage::paced(double part) const { return lively(edit.pace, part); }
+double Passage::paced(double part) const { return lively(way.pace, part); }
 
 void Passage::draw(QImage &next, const QImage &previous) const {
-    if (edit.travel)
-        travel(next, previous);
-    else if (edit.maskPath.isEmpty())
-        fade(next, previous);
+    if (way.travel)
+        travel(next, previous, false);
+    else if (way.maskPath.isEmpty())
+        fade(next, previous, 0);
     else
         wipe(next, previous);
 }
 
-void Passage::fade(QImage &next, const QImage &previous) const {
+bool Passage::floats() const {
+    return (way.travel >= Drift && way.travel <= Farther) || way.travel == Turn;
+}
+
+void Passage::drawWhole(QImage &next, const QImage &previous) const {
+    if (floats()) {
+        fade(next, previous, 0);
+    } else if (way.travel) {
+        fade(next, previous, rows);
+        travel(next, previous, true);
+    } else {
+        draw(next, previous);
+    }
+}
+
+void Passage::fade(QImage &next, const QImage &previous, int first) const {
     // A rush would look like a cut.
-    const double part = edit.pace == Edit::Steady ? progress : Pace::calm(progress);
+    const double part = way.pace == Edit::Steady ? progress : Pace::calm(progress);
     const int share = qRound(part * 256);
+    const auto before = _mm_set1_epi16(short(256 - share)), after = _mm_set1_epi16(short(share));
     const Rows lines(next);
-    inParts(0, next.height(), [&](int from, int to) {
+    inParts(first, next.height(), [&](int from, int to) {
         for (int y = from; y < to; ++y) {
             const auto out = lines[y];
             const auto old = reinterpret_cast<const QRgb *>(previous.constScanLine(y));
-            for (int x = 0; x < next.width(); ++x)
+            int x = 0;
+            for (; x + 4 <= next.width(); x += 4) { // most of them are the same in both
+                const auto a = _mm_loadu_si128(reinterpret_cast<const __m128i *>(old + x)),
+                           b = _mm_loadu_si128(reinterpret_cast<const __m128i *>(out + x));
+                if (_mm_movemask_epi8(_mm_cmpeq_epi32(a, b)) == 0xffff)
+                    continue;
+                const auto half = [&](auto unpack) {
+                    const auto l = unpack(a, _mm_setzero_si128()), r = unpack(b, _mm_setzero_si128());
+                    return _mm_srli_epi16(
+                        _mm_add_epi16(_mm_mullo_epi16(l, before), _mm_mullo_epi16(r, after)), 8);
+                };
+                const auto low = half([](auto p, auto q) { return _mm_unpacklo_epi8(p, q); }),
+                           high = half([](auto p, auto q) { return _mm_unpackhi_epi8(p, q); });
+                _mm_storeu_si128(reinterpret_cast<__m128i *>(out + x), _mm_packus_epi16(low, high));
+            }
+            for (; x < next.width(); ++x)
                 if (out[x] != old[x])
                     out[x] = mixed(old[x], out[x], share);
         }
@@ -130,12 +162,12 @@ void Passage::fade(QImage &next, const QImage &previous) const {
 // The new screen follows behind the sheets, each a little later than the one before.
 double Passage::head(int sheet) const {
     constexpr double apart = .14;
-    const double last = 1 - apart * edit.sheets;
-    return paced(qBound(0., (progress - apart * (edit.sheets - sheet)) / last, 1.));
+    const double last = 1 - apart * way.sheets;
+    return paced(qBound(0., (progress - apart * (way.sheets - sheet)) / last, 1.));
 }
 
 void Passage::wipe(QImage &next, const QImage &previous) const {
-    const auto table = shares(sheets() ? head(0) : paced(progress), edit.reverse);
+    const auto table = shares(sheets() ? head(0) : paced(progress), way.reverse);
     const Rows lines(next);
     inParts(0, next.height(), [&](int from, int to) {
         for (int y = from; y < to; ++y) {
@@ -152,16 +184,18 @@ void Passage::wipe(QImage &next, const QImage &previous) const {
 void Passage::drawSheets(QImage &over, const QColor &paper, const QColor &accent) const {
     const auto base = tintOf(paper), light = tintOf(accent);
     const bool dark = base.light < .6;
-    const auto gone = shares(head(0), edit.reverse);
+    // On a grey ground, a trace of colour would look like dust.
+    const double colourful = 1 - .75 * greyness(paper);
+    const auto gone = shares(head(0), way.reverse);
     std::array<QRgb, 2> colours;
     std::array<std::array<int, 256>, 2> tables;
-    for (int i = 0; i < edit.sheets; ++i) {
+    for (int i = 0; i < way.sheets; ++i) {
         // The first one is close to the paper, the second one a little farther from it.
-        const double step = edit.sheets - i == 1 ? 1 : 2;
+        const double step = way.sheets - i == 1 ? 1 : 2;
         colours[size_t(i)] = colourOf({base.light + step * (dark ? .055 : -.045),
-                                       qMin(light.chroma, .01 + .01 * step), light.hue})
+                                       colourful * qMin(light.chroma, .01 + .01 * step), light.hue})
                                  .rgb();
-        tables[size_t(i)] = shares(head(edit.sheets - i), edit.reverse);
+        tables[size_t(i)] = shares(head(way.sheets - i), way.reverse);
     }
     const Rows lines(over);
     inParts(0, qMin(rows, over.height()), [&](int from, int to) {
@@ -175,7 +209,7 @@ void Passage::drawSheets(QImage &over, const QColor &paper, const QColor &accent
                     continue;
                 const auto below = out[x];
                 auto colour = mixed(below, colours[0], tables[0][n]);
-                if (edit.sheets > 1)
+                if (way.sheets > 1)
                     colour = mixed(colour, colours[1], tables[1][n]);
                 out[x] = mixed(below, colour, left);
             }
@@ -183,37 +217,42 @@ void Passage::drawSheets(QImage &over, const QColor &paper, const QColor &accent
     });
 }
 
-void Passage::travel(QImage &next, const QImage &previous) const {
+void Passage::travel(QImage &next, const QImage &previous, bool whole) const {
+    const auto format = next.format();
+    if (whole) // for the stage, which would take them for ink on paper
+        next = std::move(next).convertToFormat(QImage::Format_ARGB32_Premultiplied);
     Stage stage(next, rows);
-    const double way = edit.reverse ? -1 : 1;
+    if (whole) // or a line would be seen between the two
+        stage.put(way.travel == Curtain ? next : previous, 0, 0);
+    const double side = way.reverse ? -1 : 1;
     // The old one leaves quickly, the new one takes its time to arrive.
     const double out = qBound(0., progress / .48, 1.), in = qBound(0., (progress - .34) / .66, 1.);
-    const bool steady = edit.pace == Edit::Steady;
+    const bool steady = way.pace == Edit::Steady;
     const double gone = steady ? out : Pace::leave(out), here = steady ? in
-                                                                : edit.pace == Edit::Gentle
+                                                                : way.pace == Edit::Gentle
                                                                     ? Pace::calm(in)
                                                                     : Pace::arrive(in);
     const double part = paced(progress);
-    switch (edit.travel) {
+    switch (way.travel) {
     case Left:
-        stage.put(previous, -way * part, 0);
-        stage.put(next, way * (1 - part), 0);
+        stage.put(previous, -side * part, 0);
+        stage.put(next, side * (1 - part), 0);
         break;
     case Up:
-        stage.put(previous, 0, -way * part);
-        stage.put(next, 0, way * (1 - part));
+        stage.put(previous, 0, -side * part);
+        stage.put(next, 0, side * (1 - part));
         break;
     case Drift:
-        stage.put(previous, -way * .14 * gone, 0, 1 - gone);
-        stage.put(next, way * .14 * (1 - here), 0, here);
+        stage.put(previous, -side * .14 * gone, 0, 1 - gone);
+        stage.put(next, side * .14 * (1 - here), 0, here);
         break;
     case Rise:
-        stage.put(previous, 0, -way * .08 * gone, 1 - gone);
-        stage.put(next, 0, way * .08 * (1 - here), here);
+        stage.put(previous, 0, -side * .08 * gone, 1 - gone);
+        stage.put(next, 0, side * .08 * (1 - here), here);
         break;
     case Nearer:
     case Farther: {
-        const double sign = way * (edit.travel == Nearer ? 1 : -1);
+        const double sign = side * (way.travel == Nearer ? 1 : -1);
         const double old = 1 + sign * .12 * gone, fresh = 1 - sign * .1 * (1 - here);
         stage.put(previous, 0, 0, 1 - gone, old, old);
         stage.put(next, 0, 0, here, fresh, fresh);
@@ -225,8 +264,8 @@ void Passage::travel(QImage &next, const QImage &previous) const {
         for (size_t i = 0; i < late.size(); ++i) {
             const double at = paced(qBound(0., (progress - late[i] * most) / (1 - most), 1.));
             const QRectF strip(0, double(i) / count, 1, 1 / count);
-            stage.put(previous, -way * at, 0, 1, 1, 1, strip);
-            stage.put(next, way * (1 - at), 0, 1, 1, 1, strip);
+            stage.put(previous, -side * at, 0, 1, 1, 1, strip);
+            stage.put(next, side * (1 - at), 0, 1, 1, 1, strip);
         }
         break;
     }
@@ -238,28 +277,30 @@ void Passage::travel(QImage &next, const QImage &previous) const {
                                  : .025 * std::sin((progress - .5) / .5 * 1.5 * std::numbers::pi) *
                                        std::pow(1 - (progress - .5) / .5, 1.2);
         const double at = first + swing;
-        stage.put(previous, -way * at, 0);
-        stage.put(next, way * (1 - at), 0);
+        stage.put(previous, -side * at, 0);
+        stage.put(next, side * (1 - at), 0);
         break;
     }
     case Curtain: {
-        const double fresh = 1 - .06 * (1 - here);
-        stage.put(next, 0, 0, here, fresh, fresh);
-        const double open = .5 * part;
-        stage.put(previous, -open, 0, 1 - out * out, 1, 1, {0, 0, .5, 1});
-        stage.put(previous, open, 0, 1 - out * out, 1, 1, {.5, 0, .5, 1});
+        const double fresh = whole ? 1 : 1 - .06 * (1 - here);
+        stage.put(next, 0, 0, whole ? 0 : here, fresh, fresh);
+        const double open = .5 * part, shown = whole ? 1 : 1 - out * out;
+        stage.put(previous, -open, 0, shown, 1, 1, {0, 0, .5, 1});
+        stage.put(previous, open, 0, shown, 1, 1, {.5, 0, .5, 1});
         break;
     }
     case Turn: {
         const double turned = std::cos(part * std::numbers::pi);
-        const auto &side = turned > 0 ? previous : next;
-        stage.put(side, 0, 0, 1, qMax(.002, std::abs(turned)), 1 - .04 * (1 - std::abs(turned)));
+        const auto &face = turned > 0 ? previous : next;
+        stage.put(face, 0, 0, 1, qMax(.002, std::abs(turned)), 1 - .04 * (1 - std::abs(turned)));
         break;
     }
     default:
         break;
     }
     next = stage.finish();
+    if (whole)
+        next = std::move(next).convertToFormat(format);
 }
 
 // Two systems on a sheet of a colour
@@ -283,7 +324,7 @@ static QImage screen(QSize size, const QColor &paper, const QColor &ink) {
     return image;
 }
 
-QImage showPassage(const Edit &look, QSize size, int ms) {
+QImage showPassage(const Crossing &look, QSize size, int ms) {
     const auto old = screen(size, 0xf1f3f8, 0x8a93ab);
     auto next = screen(size, 0xa9b6d4, 0xf7f9fd);
     const bool still = ms < 0;

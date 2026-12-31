@@ -209,19 +209,24 @@ QColor faint(QColor colour, double part) {
 }
 
 Colours::Colours(const Tone &tone, const QColor &light, int chosen) {
-    auto tint = tintOf(light);
-    if (chosen > 0 && chosen < Piano::colours)
-        tint = {.82, glows[size_t(chosen)].chroma, glows[size_t(chosen)].hue};
-    else if (!tone.dark && tint.chroma < .1)
+    auto tint = glowOf(chosen, light);
+    double other = tint.hue - 48; // of the second colour
+    double pale = .65;            // how light the marks are on a pale ground
+    if (chosen == Glows::Beside) {
+        tint.chroma = .13; // few marks, unlike the wide light of the keys
+        other = glowOf(chosen, light, 1).hue;
+        pale = .61; // a contrast of 3 on every background
+    } else if (!chosen && !tone.dark && tint.chroma < .1) {
         tint = {.82, .1, 268}; // on white, where the warm light would be brown
-    const auto hue = [&](double turn) { return std::fmod(tint.hue + turn + 360, 360); };
+        other = tint.hue - 48;
+    }
     dark = tone.dark;
     ink = tone.ink;
     paper = tone.paper;
     soft = faint(ink, .72);
-    accent = colourOf({dark ? .8 : .65, tint.chroma * .85, hue(0)});
-    second = colourOf({dark ? .78 : .66, tint.chroma * (dark ? .8 : .85), hue(-48)});
-    field = colourOf({dark ? .36 : .925, tint.chroma * (dark ? .42 : .3), hue(0)});
+    accent = colourOf({dark ? .8 : pale, tint.chroma * .85, tint.hue});
+    second = colourOf({dark ? .78 : pale + .01, tint.chroma * (dark ? .8 : .85), other});
+    field = colourOf({dark ? .36 : .925, tint.chroma * (dark ? .42 : .3), tint.hue});
     if (dark) { // yellow and orange would be a muddy brown, so it is mostly a lighter ground
         const auto ground = tintOf(paper);
         field = mixOf(colourOf({.34, qMin(ground.chroma * 2, .075), ground.hue}), field, .15);

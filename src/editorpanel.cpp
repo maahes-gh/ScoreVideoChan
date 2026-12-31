@@ -82,7 +82,7 @@ void Editor::showPage(const QString &shape) {
     }
     rail->open(open.first);
     if (last && last != open.first) // from the side where its tab is
-        enter(open.second, {0, last->y() < open.first->y() ? 14 : -14});
+        enterRows(open.second, {0, last->y() < open.first->y() ? 18 : -18});
     settings.setValue("page", open.first->shape);
     scroll->verticalScrollBar()->setValue(0);
 }
@@ -103,12 +103,12 @@ Section *Editor::addSection(const QString &title, const QString &key) {
 void Editor::buildTemplates() {
     addForm();
     templates = new TemplateBar(Templates::Video);
-    templates->settings = [this] { return edit; };
+    templates->settings = [this] { return worn(act()); };
     templates->chosen = [this](const Edit &next, const Templates::Look &look) {
         applyTemplate(next, look);
     };
     templates->kept = [this](const QString &key) {
-        edit.origin = key; // nothing that can be seen, so there is nothing to undo
+        edit.look(act()).origin = key; // nothing that can be seen, so there is nothing to undo
         refresh();
     };
     templates->reset = [this] { reset(); };
@@ -119,6 +119,22 @@ void Editor::buildTemplates() {
     auto label = new FieldLabel(say("テンプレート", "Template"), {});
     label->setBuddy(templates);
     form->addRow(label, templates);
+    auto parts = iconButton("template", say("途中でテンプレートを切り替える\n"
+                                            "曲を分割して、区間ごとに別のテンプレートを使えます。",
+                                            "Change the template on the way\nDivides the piece, so that "
+                                            "every part can have a template of its own."));
+    parts->setFixedSize(33, 33);
+    templates->addButton(parts);
+    shapes[parts] = "template";
+    connect(parts, &QPushButton::clicked, this,
+            [this, parts] { offerActs(parts->mapToGlobal(QPoint(0, parts->height() + 4)), player.pos); });
+    actNote->setObjectName("hint");
+    actNote->setToolTip(
+        say("「楽譜」「背景」「ピアノ」「トランジション」の設定は、この区間だけに使います。\n"
+            "タイトル、エンドカード、音声、動画の設定は、曲全体で共通です。",
+            "The pages Score, Background, Piano and Transition belong to this part.\n"
+            "The title, the end card, the audio and the video belong to the whole piece."));
+    form->addRow(actNote);
 }
 
 void Editor::buildArrangement() {
@@ -131,7 +147,7 @@ void Editor::buildArrangement() {
                          "Scrolling joins the score into one line. The notes appear as they sound."));
     addSetting(say("表示方法", "View"), view,
                {[views] { return views[0]; },
-                [this] { return !edit.flow.on; },
+                [this] { return !look().flow.on; },
                 [this] { view->setCurrentIndex(0); },
                 {},
                 false,
@@ -238,21 +254,15 @@ void Editor::buildPlacement() {
     dy = add(say("縦位置", "Vertical"), {-100, 100}, 1, &Pose::y);
     auto row = addRow();
     addButton(
-        row, say("キーフレームを追加", "Add keyframe"),
-        [this] {
-            if (!plan.inMusic(player.pos))
-                return;
-            mode->setCurrentIndex(2);
-            changePose(poseAt(plan, player.pos));
-        },
+        row, say("キーフレームを追加", "Add keyframe"), [this] { addKey(); },
         say("今の再生位置に追加します。再生がここまで進むと、楽譜が指定した大きさと位置に変わります。",
             "Adds one at the current time. When playback gets here, the score moves to the size and "
             "position you set."));
     removeKey = addButton(
         row, say("削除", "Delete"),
         [this] { change([this](Edit &e) { e.keys.remove(player.pos - plan.intro); }); },
-        say("選んでいるキーフレームを消します。タイムラインの三角の印を押すと選べます。",
-            "Deletes the selected keyframe. Click a triangle on the timeline to select it."));
+        say("選んでいるキーフレームを消します。タイムラインのひし形の印を押すと選べます。",
+            "Deletes the selected keyframe. Click its mark on the timeline to select it."));
     motion = addField(say("移動時間", "Move time"), {0, 2000}, 50, " ms", &Edit::motion);
 }
 
@@ -283,7 +293,7 @@ void Editor::buildBackdrop() {
     backdrops->picked = [this](const QString &key) { chooseBackdrop(key); };
     backdrops->removed = [this](const QString &) { forgetImages(); };
     backdrops->offer({[] { return say("白い紙", "White paper"); },
-                      [this] { return edit.backdrop.blank(); },
+                      [this] { return look().backdrop.blank(); },
                       [this] { chooseBackdrop("paper"); },
                       {},
                       false,
@@ -347,8 +357,7 @@ void Editor::buildPiano() {
             player.pause();
             useMidi(QFileDialog::getOpenFileName(
                 this, say("鍵盤で鳴らすMIDIを選ぶ", "Choose the MIDI for the keyboard"),
-                settings.value("midiFolder").toString(),
-                typeFilter(say("MIDIファイル", "MIDI files"), midiTypes)));
+                lastFolder("midiFolder"), typeFilter(say("MIDIファイル", "MIDI files"), midiTypes)));
         },
         say("自分で用意したMIDIファイルに合わせて鍵盤を動かします。音声は変わりません。",
             "Moves the keys to your own MIDI file. The sound stays the same."));
@@ -403,77 +412,18 @@ void Editor::buildPiano() {
 }
 
 void Editor::buildTransition() {
-    addForm();
+    entrance = addSection(say("テンプレートの切り替わり", "Into this template"), "entrance");
+    wayIn = addWays(true);
+    addButton(
+        addRow(), say("試す", "Try it"), [this] { tryEntrance(); },
+        say("この区間に切り替わる直前から再生します。", "Plays from just before this part begins."));
+    addSection(say("画面の切り替わり", "Between screens"), "ways");
     wipeNote->setObjectName("hint");
     wipeNote->setWordWrap(true);
     wipeNote->setText(say("スクロール表示では、タイトルやエンドカードとの境目だけに使います。",
                           "With a scrolling score, only used beside the title and the end card."));
     form->addRow(wipeNote);
-    QList<Choice> choices;
-    const auto add = [&](const QString &key, const QString &name, const QString &about, int length,
-                         int travel) {
-        Edit look;
-        look.fade = length;
-        look.travel = travel;
-        choices.append({key, name, about, travel ? say("動く", "On the move") : say("基本", "Basic"),
-                        "passage/" + key.toUtf8(),
-                        [look](QSize size, int ms) { return showPassage(look, size, ms); }, passageLoop});
-    };
-    add("cut", say("カット", "Cut"), say("間を置かず、一瞬で切り替えます。", "Changes at once."), 0, 0);
-    add("fade", recommended(say("フェード", "Fade")),
-        say("前の画面が薄くなり、次の画面が重なって現れます。",
-            "The next screen appears while the old one grows pale."),
-        passageLasts, 0);
-    for (int i = 1; i < travels().size(); ++i) {
-        const auto &way = travels()[i];
-        add("travel/" + QString::number(i), say(way.japanese, way.inEnglish),
-            say(way.about, way.aboutInEnglish), passageLasts, i);
-    }
-    transitions = new Picker(Gallery::Transitions, choices);
-    transitions->picked = [this](const QString &key) { chooseTransition(key); };
-    transitions->removed = [this](const QString &) { forgetImages(); };
-    reverseBox->setToolTip(
-        say("向きや順番を逆にします。画像を使うものは、白い部分から先に切り替わります。",
-            "Turns the direction around. With an image, the white parts change "
-            "first."));
-    addSwitch(reverseBox, &Edit::reverse);
-    transitions->row->addWidget(reverseBox);
-    transitions->offer({[] { return say("フェード", "Fade"); },
-                        [this] { return edit.fade && edit.maskPath.isEmpty() && !edit.travel; },
-                        [this] { chooseTransition("fade"); },
-                        {},
-                        false,
-                        fromTemplate(
-                            [](Edit &a, Edit &b) {
-                                a.maskPath = b.maskPath;
-                                a.reverse = b.reverse;
-                                a.travel = b.travel;
-                                a.fade = b.fade;
-                            },
-                            [](Edit &e) {
-                                return !e.fade                ? say("カット", "Cut")
-                                       : e.travel             ? say(travels()[e.travel].japanese,
-                                                                    travels()[e.travel].inEnglish)
-                                       : e.maskPath.isEmpty() ? say("フェード", "Fade")
-                                                              : Gallery::name(e.maskPath);
-                            })});
-    form->addRow(transitions);
-    fade = addField(say("長さ", "Length"), {0, 5000}, 100, " ms", &Edit::fade);
-    fade->setSpecialValueText(say("カット", "Cut"));
-    pace = addChoice(say("緩急", "Pace"),
-                     {say("メリハリ", "Lively"), say("なめらか", "Gentle"), say("一定", "Steady")},
-                     [](Edit &e) -> int & { return e.pace; });
-    pace->setToolTip(say("メリハリ: ため、一気に進み、ゆっくり止まります。\n"
-                         "なめらか: 静かに動き始め、静かに止まります。\n一定: 同じ速さで進みます。",
-                         "Lively: holds back, rushes across and settles.\nGentle: starts and ends "
-                         "softly.\nSteady: always the same speed."));
-    sheets =
-        addChoice(say("色の面", "Sheets"), {say("なし", "None"), say("1枚", "One"), say("2枚", "Two")},
-                  [](Edit &e) -> int & { return e.sheets; });
-    sheets->setToolTip(say("背景に近い色の面が先に通り過ぎ、そのあとに次の画面が出ます。\n"
-                           "「質感」「向き」「形」「分割」と、自分で追加した画像で使えます。",
-                           "Plain sheets in a colour close to the background run ahead of the next "
-                           "screen.\nFor everything that goes along an image."));
+    ways = addWays(false);
     fadeInBox->setToolTip(
         say("動画の始まりで、背景だけの画面からタイトルに変わるところにも使います。\n"
             "タイトルと楽譜の間には、オフにしても使います。",
@@ -490,6 +440,104 @@ void Editor::buildTransition() {
         say("次のトランジションの直前から再生します。", "Plays from just before the next transition."));
 }
 
+Editor::Ways Editor::addWays(bool into) {
+    Ways result;
+    QList<Choice> choices;
+    const auto add = [&](const QString &key, const QString &name, const QString &about, int length,
+                         int travel) {
+        Edit look;
+        look.fade = length;
+        look.travel = travel;
+        choices.append({key, name, about, travel ? say("動く", "On the move") : say("基本", "Basic"),
+                        "passage/" + key.toUtf8(),
+                        [look](QSize size, int ms) { return showPassage(look, size, ms); }, passageLoop});
+    };
+    add("cut", say("カット", "Cut"), say("間を置かず、一瞬で切り替えます。", "Changes at once."), 0, 0);
+    const auto fadeName = say("フェード", "Fade");
+    add("fade", into ? fadeName : recommended(fadeName),
+        say("前の画面が薄くなり、次の画面が重なって現れます。",
+            "The next screen appears while the old one grows pale."),
+        passageLasts, 0);
+    for (int i = 1; i < travels().size(); ++i) {
+        const auto &way = travels()[i];
+        add("travel/" + QString::number(i), say(way.japanese, way.inEnglish),
+            say(way.about, way.aboutInEnglish), passageLasts, i);
+    }
+    const auto choose = [this, into](const QString &key) {
+        const auto alter = [key](Edit &e) { chooseTransition(e, key); };
+        into ? changeEntrance(alter) : change(alter);
+    };
+    auto picker = result.picker = new Picker(Gallery::Transitions, choices);
+    picker->picked = choose;
+    picker->removed = [this](const QString &) { forgetImages(); };
+    result.reverse = new CheckBox(say("反転", "Invert"));
+    result.reverse->setToolTip(
+        say("向きや順番を逆にします。画像を使うものは、白い部分から先に切り替わります。",
+            "Turns the direction around. With an image, the white parts change "
+            "first."));
+    addSwitch(result.reverse, &Edit::reverse, into);
+    picker->row->addWidget(result.reverse);
+    picker->offer(into ? automaticEntrance()
+                       : Usual{[] { return say("フェード", "Fade"); },
+                               [this] {
+                                   const auto &now = look();
+                                   return now.fade && now.maskPath.isEmpty() && !now.travel;
+                               },
+                               [choose] { choose("fade"); },
+                               {},
+                               false,
+                               fromTemplate(
+                                   [](Edit &a, Edit &b) {
+                                       a.maskPath = b.maskPath;
+                                       a.reverse = b.reverse;
+                                       a.travel = b.travel;
+                                       a.fade = b.fade;
+                                   },
+                                   [](Edit &e) {
+                                       return !e.fade                ? say("カット", "Cut")
+                                              : e.travel             ? say(travels()[e.travel].japanese,
+                                                                           travels()[e.travel].inEnglish)
+                                              : e.maskPath.isEmpty() ? say("フェード", "Fade")
+                                                                     : Gallery::name(e.maskPath);
+                                   })});
+    form->addRow(picker);
+    result.fade = addField(say("長さ", "Length"), {0, 5000}, 100, " ms", &Edit::fade, into);
+    result.fade->setSpecialValueText(say("カット", "Cut"));
+    result.pace = addChoice(
+        say("緩急", "Pace"),
+        {say("メリハリ", "Lively"), say("なめらか", "Gentle"), say("一定", "Steady")},
+        [](Edit &e) -> int & { return e.pace; }, into);
+    result.pace->setToolTip(
+        say("メリハリ: ため、一気に進み、ゆっくり止まります。\n"
+            "なめらか: 静かに動き始め、静かに止まります。\n一定: 同じ速さで進みます。",
+            "Lively: holds back, rushes across and settles.\nGentle: starts and ends "
+            "softly.\nSteady: always the same speed."));
+    result.sheets = addChoice(
+        say("色の面", "Sheets"), {say("なし", "None"), say("1枚", "One"), say("2枚", "Two")},
+        [](Edit &e) -> int & { return e.sheets; }, into);
+    result.sheets->setToolTip(
+        say("背景に近い色の面が先に通り過ぎ、そのあとに次の画面が出ます。\n"
+            "「質感」「向き」「形」「分割」と、自分で追加した画像で使えます。",
+            "Plain sheets in a colour close to the background run ahead of the next "
+            "screen.\nFor everything that goes along an image."));
+    return result;
+}
+
+void Editor::Ways::show(const Crossing &way) {
+    const bool image = !way.maskPath.isEmpty();
+    picker->select(!way.fade    ? "cut"
+                   : way.travel ? "travel/" + QString::number(way.travel)
+                   : image      ? way.maskPath
+                                : "fade");
+    reverse->setChecked(way.reverse);
+    reverse->setEnabled(way.fade && (way.travel || image));
+    fade->setValue(way.fade);
+    pace->setCurrentIndex(way.pace);
+    pace->setEnabled(way.fade > 0);
+    sheets->setCurrentIndex(way.sheets);
+    sheets->setEnabled(way.fade && !way.travel && image);
+}
+
 // The title at the start of the video: a design, its motion, and what it says.
 void Editor::buildAudio() {
     addForm();
@@ -502,7 +550,7 @@ void Editor::buildAudio() {
         player.pause();
         const auto file = QFileDialog::getOpenFileName(
             this, say("差し替える音声を選ぶ", "Choose the replacement audio"),
-            settings.value("audioFolder").toString(), audioFilter());
+            lastFolder("audioFolder", QStandardPaths::MusicLocation), audioFilter());
         if (file.isEmpty())
             return;
         settings.setValue("audioFolder", QFileInfo(file).absolutePath());
@@ -559,12 +607,7 @@ void Editor::buildVideo() {
     rangeRow->setContentsMargins(0, 0, 0, 0);
     form->addRow(rangeRow);
     addButton(
-        addRow(), say("範囲を再生", "Play the range"),
-        [this] {
-            player.pause();
-            player.seek(timeline->part.low);
-            player.toggle();
-        },
+        addRow(), say("範囲を再生", "Play the range"), [this] { player.playFrom(timeline->range().low); },
         say("出力する範囲の最初から再生します。", "Plays from where the exported part begins."));
     addSection(say("保存先", "Save as"), "place");
     form->addRow(videoPlace);
@@ -579,11 +622,11 @@ void Editor::buildVideo() {
 
 // The preview shows the end that was moved.
 void Editor::chooseRange(const Extent &extent, bool dragging) {
-    const auto before = timeline->part;
+    const auto before = timeline->range();
     auto next = edit;
     next.extent = extent;
     apply(next, !(dragging && std::exchange(pulling, dragging)));
-    const auto now = timeline->part;
+    const auto now = timeline->range();
     // The first screen is seen best after it has come in.
     if (const auto change = plan.change(now.low); now.low != before.low)
         player.seek(change ? qMin(change.start + change.length, now.high - 1) : now.low);
@@ -615,25 +658,29 @@ Editor::Offer Editor::fromTemplate(const TemplateBar::Copy &copy,
                                    const std::function<QString(Edit &)> &words) {
     return [=, this]() -> std::optional<Back> {
         return templates->back(copy, words, [this](const Edit &next) {
-            apply(next);
+            apply(whole(next));
             forgetImages(); // those of the template may be gone
         });
     };
 }
 
-void Editor::addSwitch(QCheckBox *box, const Place<bool> &place) {
+void Editor::addSwitch(QCheckBox *box, const Place<bool> &place, bool into) {
     Edit first;
     const bool usual = place(first);
     const auto words = [](bool on) { return on ? say("オン", "on") : say("オフ", "off"); };
-    offerUsual(box, {[=] { return words(usual); },
-                     [=] { return box->isChecked() == usual; },
-                     [=] { box->setChecked(usual); },
-                     {},
-                     false,
-                     fromTemplate([place](Edit &a, Edit &b) { place(a) = place(b); },
-                                  [=](Edit &e) { return words(place(e)); })});
-    connect(box, &QCheckBox::toggled, this,
-            [this, place](bool on) { change([&](Edit &e) { place(e) = on; }); });
+    offerUsual(box, into ? automaticEntrance()
+                         : Usual{[=] { return words(usual); },
+                                 [=] { return box->isChecked() == usual; },
+                                 [=] { box->setChecked(usual); },
+                                 {},
+                                 false,
+                                 fromTemplate([place](Edit &a, Edit &b) { place(a) = place(b); },
+                                              [=](Edit &e) { return words(place(e)); })});
+    connect(box, &QCheckBox::toggled, this, [this, place, into](bool on) {
+        const auto alter = [&](Edit &e) { place(e) = on; };
+        if (!updating)
+            into ? changeEntrance(alter) : change(alter);
+    });
 }
 
 SpinBox *Editor::addSpin(const QString &label, Range range, int step, const QString &unit,
@@ -655,18 +702,26 @@ SpinBox *Editor::addSpin(const QString &label, Range range, int step, const QStr
 }
 
 SpinBox *Editor::addField(const QString &label, Range range, int step, const QString &unit,
-                          const Place<int> &place) {
+                          const Place<int> &place, bool into) {
     auto box = std::make_shared<SpinBox *>();
-    *box = addSpin(
-        label, range, step, unit, [this, place](int n) { change([&](Edit &e) { place(e) = n; }); },
-        fromTemplate([place](Edit &a, Edit &b) { place(a) = place(b); },
-                     [place, box](Edit &e) { return (*box)->words(place(e)); }));
+    const auto alter = [this, place, into](int n) {
+        const auto set = [&](Edit &e) { place(e) = n; };
+        into ? changeEntrance(set) : change(set);
+    };
+    *box = addSpin(label, range, step, unit, alter,
+                   into ? Offer([this]() -> std::optional<Back> {
+                       const auto back = automaticEntrance();
+                       return Back{back.action, back.now(), back.set};
+                   })
+                        : fromTemplate([place](Edit &a, Edit &b) { place(a) = place(b); },
+                                       [place, box](Edit &e) { return (*box)->words(place(e)); }));
     Edit first;
     (*box)->setUsual(place(first), say("推奨", "default"));
     return *box;
 }
 
-QComboBox *Editor::addChoice(const QString &label, const QStringList &items, const Place<int> &place) {
+QComboBox *Editor::addChoice(const QString &label, const QStringList &items, const Place<int> &place,
+                             bool into) {
     auto box = new ComboBox;
     box->addItems(items);
     box->letShrink();
@@ -674,16 +729,18 @@ QComboBox *Editor::addChoice(const QString &label, const QStringList &items, con
     Edit first;
     const int usual = place(first);
     addSetting(label, box,
-               {[=] { return word(usual); },
-                [=] { return box->currentIndex() == usual; },
-                [=] { box->setCurrentIndex(usual); },
-                {},
-                false,
-                fromTemplate([place](Edit &a, Edit &b) { place(a) = place(b); },
-                             [=](Edit &e) { return word(place(e)); })});
-    connect(box, &QComboBox::currentIndexChanged, this, [this, place](int n) {
+               into ? automaticEntrance()
+                    : Usual{[=] { return word(usual); },
+                            [=] { return box->currentIndex() == usual; },
+                            [=] { box->setCurrentIndex(usual); },
+                            {},
+                            false,
+                            fromTemplate([place](Edit &a, Edit &b) { place(a) = place(b); },
+                                         [=](Edit &e) { return word(place(e)); })});
+    connect(box, &QComboBox::currentIndexChanged, this, [this, place, into](int n) {
+        const auto alter = [&](Edit &e) { place(e) = n; };
         if (!updating)
-            change([&](Edit &e) { place(e) = n; });
+            into ? changeEntrance(alter) : change(alter);
     });
     return box;
 }
@@ -691,19 +748,17 @@ QComboBox *Editor::addChoice(const QString &label, const QStringList &items, con
 // ---------------------------------------------------------------- Choices with consequences
 
 // A shape needs more time than a fade before it can be seen.
-static int usualFade(const Edit &e) { return e.travel || !e.maskPath.isEmpty() ? 900 : Edit{}.fade; }
+static int usualFade(const Crossing &e) { return e.travel || !e.maskPath.isEmpty() ? 900 : Edit{}.fade; }
 
 // Takes "cut", "fade", "travel/" with an index in travels() or the path of an image.
-void Editor::chooseTransition(const QString &key) {
-    change([&](Edit &e) {
-        const bool usual = !e.fade || e.fade == usualFade(e); // a length set by hand stays
-        e.travel = key.startsWith("travel/") ? key.mid(7).toInt() : 0;
-        e.maskPath = key == "cut" || key == "fade" || e.travel ? QString() : key;
-        if (key == "cut")
-            e.fade = 0;
-        else if (usual)
-            e.fade = usualFade(e);
-    });
+void Editor::chooseTransition(Edit &e, const QString &key) {
+    const bool usual = !e.fade || e.fade == usualFade(e); // a length set by hand stays
+    e.travel = key.startsWith("travel/") ? key.mid(7).toInt() : 0;
+    e.maskPath = key == "cut" || key == "fade" || e.travel ? QString() : key;
+    if (key == "cut")
+        e.fade = 0;
+    else if (usual)
+        e.fade = usualFade(e);
 }
 
 // Takes "paper", "mesh/" with an index in gradients() or the path of an image.
@@ -722,9 +777,10 @@ void Editor::refreshSound() {
     const bool custom = !edit.audioPath.isEmpty();
     player.load(data);
     soundNote->setVisible(!custom && data->basicAudio);
-    soundNote->setText(say("標準音源(MuseScore Basic)で作りました。元の楽譜と音色が違うことがあります。",
+    soundNote->setText(say("標準音源(MuseScore Basic)で作りました。元の楽譜と音色が違うことがあります。"
+                           "音源は「設定」で選べます。",
                            "It was made with standard sounds (MuseScore Basic) and may sound different "
-                           "from the score."));
+                           "from the score. Other sounds can be chosen in Settings."));
     audioName->setText(custom ? audioName->fontMetrics().elidedText(QFileInfo(edit.audioPath).fileName(),
                                                                     Qt::ElideMiddle, 250)
                               : say("楽譜から作った音声", "Audio made from the score"));
@@ -736,7 +792,8 @@ void Editor::refreshSound() {
 }
 
 void Editor::refreshScore() {
-    const auto &flow = edit.flow;
+    const auto &now = look();
+    const auto &flow = now.flow;
     view->setCurrentIndex(flow.on);
     flowPlace->setValue(flow.place);
     ahead->setValue(flow.ahead);
@@ -745,9 +802,9 @@ void Editor::refreshScore() {
     flowTint->setValue(flow.tint);
     flowLines->setValue(flow.lines);
     flowEdges->setValue(flow.edges);
-    margin->setValue(edit.margin);
-    count->setCurrentIndex(edit.count);
-    markBox->setChecked(edit.markFirst);
+    margin->setValue(now.margin);
+    count->setCurrentIndex(now.count);
+    markBox->setChecked(now.markFirst);
     for (QWidget *w : std::initializer_list<QWidget *>{flowPlace, ahead, flowPast, flowTint, flowLight,
                                                        flowLines, flowEdges})
         scoreForm->setRowVisible(w, flow.on);
@@ -762,27 +819,25 @@ void Editor::refreshScore() {
 }
 
 void Editor::refreshTransition() {
-    wipeNote->setVisible(edit.flow.on);
-    reverseBox->setChecked(edit.reverse);
-    fade->setUsual(usualFade(edit), say("推奨", "default"));
-    transitions->select(!edit.fade                ? "cut"
-                        : edit.travel             ? "travel/" + QString::number(edit.travel)
-                        : edit.maskPath.isEmpty() ? "fade"
-                                                  : edit.maskPath);
-    reverseBox->setEnabled(edit.fade && (edit.travel || !edit.maskPath.isEmpty()));
-    pace->setCurrentIndex(edit.pace);
-    pace->setEnabled(edit.fade > 0);
-    sheets->setCurrentIndex(edit.sheets);
-    sheets->setEnabled(edit.fade && !edit.travel && !edit.maskPath.isEmpty());
+    const auto &now = look();
+    wipeNote->setVisible(now.flow.on);
+    ways.fade->setUsual(usualFade(now), say("推奨", "default"));
+    ways.show(now);
+    const int at = act();
+    entrance->setVisible(at > 0);
+    auto automatic = at ? edit.acts[at - 1] : Act{};
+    automatic.own = false;
+    wayIn.fade->setUsual(at ? automatic.enters().fade : lent().fade, say("自動", "auto"));
+    wayIn.show(lent());
     fadeInBox->setChecked(edit.fadeIn);
     fadeOutBox->setChecked(edit.fadeOut);
     // Such a title comes in by itself.
     fadeInBox->setEnabled(edit.fade > 0 && !(plan.intro > 0 && edit.opening.moves()));
-    fadeOutBox->setEnabled(edit.fade > 0);
+    fadeOutBox->setEnabled(edit.look(plan.acts() - 1).fade > 0);
 }
 
 void Editor::refreshBackdrop() {
-    const auto &drop = edit.backdrop;
+    const auto &drop = look().backdrop;
     backdrops->select(!drop.picture.isEmpty() ? drop.picture
                       : drop.blank()          ? "paper"
                                               : "mesh/" + QString::number(drop.mesh));
@@ -808,7 +863,7 @@ void Editor::refreshBackdrop() {
 }
 
 void Editor::refreshPiano() {
-    const auto &piano = edit.piano;
+    const auto &piano = look().piano;
     const bool custom = !piano.midi.isEmpty();
     pianoBox->setChecked(piano.on);
     for (int row = 1; row < pianoForm->rowCount(); ++row)
@@ -847,7 +902,7 @@ void Editor::refreshVideo() {
         rangeBox->released = [this] { pulling = false; };
     }
     rangeBox->set(edit.extent);
-    timeline->part = {shown.from, shown.to};
+    timeline->setRange({shown.from, shown.to});
     rate->setCurrentIndex(edit.fps == 60);
     videoPlace->set(video.file.isEmpty() ? Target{newFile(".mp4")} : video);
     videoNote->setText(say("1920×1080、%1 fps、長さ %2", "1920×1080, %1 fps, %2 long")

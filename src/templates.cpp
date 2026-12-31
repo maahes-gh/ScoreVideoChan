@@ -6,6 +6,7 @@ Edit restyled(const Edit &edit, Edit look) {
     look.offsets = edit.offsets;
     look.poses = edit.poses;
     look.keys = edit.keys;
+    look.acts = edit.acts;
     look.audioPath = edit.audioPath;
     look.audioStart = edit.audioStart;
     look.audioEnd = edit.audioEnd;
@@ -166,6 +167,10 @@ QList<Look> own(Kind kind) {
 }
 
 bool fits(Kind kind, const Edit &edit, const Look &look) {
+    // Hardly any two templates share a background, and most questions end here. The rest
+    // compares copies of everything.
+    if (kind == Video && !(edit.backdrop == look.edit.backdrop))
+        return false;
     auto before = edit, after = apply(kind, edit, look);
     originIn(kind, before) = originIn(kind, after);
     return after == before;

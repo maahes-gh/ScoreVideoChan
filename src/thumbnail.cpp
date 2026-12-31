@@ -38,9 +38,7 @@ QImage tinted(QImage mask, const QColor &color) {
 }
 
 // Fades from calm, blurred notes behind the texts to clear ones.
-void paintNotes(QPainter &painter, const QImage &notes, const QColor &ink, double blur,
-                const QImage &around) {
-    auto clear = shadowOf(notes, ink, blur * 5), calm = shadowOf(notes, ink, blur * 44);
+void paintNotes(QPainter &painter, QImage clear, QImage calm, const QImage &around) {
     for (auto [layer, mode] : {std::pair{&clear, QPainter::CompositionMode_DestinationOut},
                                {&calm, QPainter::CompositionMode_DestinationIn}}) {
         QPainter part(layer);
@@ -262,6 +260,7 @@ void Thumbnail::prepare(const Cover &cover) {
         notes = renderer.slanted(first, size, cover.tilt);
         notesFirst = first;
         notesTilt = cover.tilt;
+        notesBlur = -1;
     }
     const bool other = cover.figure != figurePath;
     if (other) {
@@ -289,8 +288,19 @@ void Thumbnail::prepare(const Cover &cover) {
     backgroundPath = cover.picture;
 }
 
+// Whoever moves a text or the character needs the same notes again and again.
+void Thumbnail::blurNotes(int blur) {
+    if (blur == notesBlur && tone.ink.rgb() == notesInk)
+        return;
+    sharpNotes = shadowOf(notes, tone.ink, blur / 100. * 5);
+    softNotes = shadowOf(notes, tone.ink, blur / 100. * 44);
+    notesBlur = blur;
+    notesInk = tone.ink.rgb();
+}
+
 QImage Thumbnail::draw(const Cover &cover) {
     prepare(cover);
+    blurNotes(cover.blur);
     const auto texts = placeTexts(cover);
     found = {texts[0].spot, texts[1].spot, {}};
     const auto around = aroundTexts(found);
@@ -298,7 +308,7 @@ QImage Thumbnail::draw(const Cover &cover) {
     QPainter painter(&image);
     painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
     painter.setOpacity(qMin(1., (tone.dark ? .5 : .4) * cover.strength / 100));
-    paintNotes(painter, notes, tone.ink, cover.blur / 100., around);
+    paintNotes(painter, sharpNotes, softNotes, around);
     const auto calm = tinted(around, tone.paper);
     // Behind pale notes, the texts need less help.
     const double help = qMin(1., .3 + .7 * cover.strength / 100);

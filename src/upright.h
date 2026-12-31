@@ -36,7 +36,20 @@ class Upright {
         Tone tone() const { return {dark, ink, paper, ink, {.5, 0}}; }
         Colours colours(int chosen) const;
     };
-    Light lightOf(const Plan &, const Shorts &) const;
+    // What lies around the video while it shows one act
+    struct Around {
+        int act = -1;
+        QImage ground, under, texts;
+        Spots spots{};
+        QList<QRectF> lines; // of the title
+        qint64 source = 0;   // of the ground
+        Shorts used, written, decorated;
+        Backdrop usedBehind;
+        QColor usedPaper;
+        Light writtenIn{}, decoratedIn{};
+    };
+    QImage compose(const QImage &video, const Plan &, int act, const Shorts &);
+    Light lightOf(const Plan &, int act, const Shorts &) const;
     void prepareTexts(const Shorts &, const Light &);
     void prepareGround(const QImage &video, const Backdrop &, const Shorts &, const QColor &paper);
     void prepareUnder(const Shorts &, const Light &);
@@ -48,15 +61,11 @@ class Upright {
     const Assets &data;
     Renderer renderer;
     std::unique_ptr<TitleCard::Store> store;
-    QImage ground, under, texts, last; // last is the whole picture
-    QList<QRectF> lines;               // of the title
-    qint64 shown = 0;                  // the video in it
+    std::array<Around, 2> arounds; // of now and of the act before or behind it
+    Around *on = &arounds[0];
+    QImage last;      // the whole picture
+    qint64 shown = 0; // the video in it
     Shorts shownWith;
-    qint64 source = 0; // of the ground
-    Shorts used, written, decorated;
-    Backdrop usedBehind;
-    QColor usedPaper;
-    Light writtenIn{}, decoratedIn{};
     Spots found{};
 
     // For the last card: the end of the video before it, what lies behind the card and the

@@ -23,6 +23,7 @@ struct Reading {
     QList<Part> parts;
     QMap<int, QString> marks, times;
     QMap<double, double> tempi;
+    QList<int> places; // of all measures in the first part, also of those inside a long rest
 };
 
 std::optional<double> levelOf(QStringView sign) {
@@ -159,6 +160,8 @@ void Reader::measure() {
         --hidden;
     else
         ++index;
+    if (result.parts.size() == 1)
+        result.places.append(index);
     now = longest = 0;
     waiting.clear();
     tempi.clear();
@@ -212,6 +215,54 @@ Reading Reader::read() {
         part->measures = index + 1;
     }
     return xml.hasError() ? Reading{} : result;
+}
+
+// The rehearsal marks of a score, by measure. Many are hidden and only there for the list of
+// sections. MuseScore leaves those out of a MusicXML file.
+QMap<int, QString> marksOf(const QByteArray &score, int measures) {
+    QMap<int, QString> all;
+    QXmlStreamReader xml(score);
+    const auto enter = [&](QStringView name) {
+        while (xml.readNextStartElement()) {
+            if (xml.name() == name)
+                return true;
+            xml.skipCurrentElement();
+        }
+        return false;
+    };
+    // The scores of single parts can be inside this one, which skips them.
+    if (!enter(u"museScore") || !enter(u"Score"))
+        return all;
+    while (enter(u"Staff")) {
+        QMap<int, QString> here;
+        int count = 0;
+        while (enter(u"Measure")) {
+            QString text;
+            bool rest = false; // stands for the measures behind it, which are there as well
+            while (!xml.atEnd() &&
+                   !(xml.readNext() == QXmlStreamReader::EndElement && xml.name() == u"Measure")) {
+                if (!xml.isStartElement())
+                    continue;
+                rest |= xml.name() == u"multiMeasureRest";
+                if (xml.name() == u"RehearsalMark" && enter(u"text")) {
+                    const auto words =
+                        xml.readElementText(QXmlStreamReader::IncludeChildElements).simplified();
+                    if (text.isEmpty())
+                        text = words;
+                }
+            }
+            if (rest)
+                continue;
+            if (!text.isEmpty())
+                here.insert(count, text);
+            ++count;
+        }
+        if (count == measures && !xml.hasError())
+            for (auto it = here.cbegin(); it != here.cend(); ++it)
+                if (!all.contains(it.key()))
+                    all.insert(it.key(), it.value());
+    }
+    return all;
 }
 
 // Turns the signs into a line through places in the score. A hairpin leads to the next
@@ -328,15 +379,19 @@ void readHeader(Music &music, QIODevice *file) {
 }
 } // namespace
 
-void readMusic(Music &music, const QString &name, int measures) {
+void readMusic(Music &music, const QString &name, int measures, const QByteArray &score) {
     QFile file(name);
     if (!file.open(QIODevice::ReadOnly))
         return;
     readHeader(music, &file);
     file.seek(0);
-    const auto all = Reader(&file).read();
+    auto all = Reader(&file).read();
     if (all.parts.isEmpty() || all.parts.first().measures != measures)
         return;
+    const auto marks = marksOf(score, int(all.places.size()));
+    for (auto it = marks.cbegin(); it != marks.cend(); ++it)
+        if (const int place = all.places[it.key()]; !all.marks.contains(place))
+            all.marks.insert(place, it.value());
     // The instrument with the most signs speaks for all of them.
     const auto &loudest =
         *std::ranges::max_element(all.parts, {}, [](const Part &p) { return p.signs.size(); });

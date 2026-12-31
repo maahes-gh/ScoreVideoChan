@@ -131,6 +131,7 @@ TileList::TileList(QWidget *parent, const QString &name, const QString &h, QSize
     setAttribute(Qt::WA_NoMouseReplay); // the click on the button that closes it must not open it again
     setAccessibleName(name);
     pool.setMaxThreadCount(qMax(1, QThread::idealThreadCount() / 2));
+    pool.setExpiryTimeout(3000); // ms, each of them keeps pictures of a whole screen
     auto layout = new QVBoxLayout(this);
     layout->setContentsMargins(12, 8, 6, 10);
     layout->setSpacing(6);

@@ -22,6 +22,7 @@ int main(int argc, char **argv) {
     app.setStyle("Fusion");
     app.setWindowIcon(QIcon(":/src/app.ico"));
     chooseLanguage(QSettings());
+    Player::prepare();
     QtWords words;
     app.installTranslator(&words);
     auto editor = new Editor;

@@ -1,5 +1,7 @@
 #pragma once
+#include "doors.h"
 #include "ease.h"
+#include "hues.h"
 #include "stage.h"
 #include "thumbnail.h"
 #include <QFontDatabase>
@@ -28,6 +30,10 @@ inline const QStringList midiTypes{"mid", "midi"};
 QString typeFilter(const QString &name, const QStringList &types);
 QString audioFilter();
 QString imageFilter();
+// Where a file of this kind was chosen last, or else a usual place of the user. Without a
+// place, dialogs would begin in the folder of this program.
+QString lastFolder(const QString &setting,
+                   QStandardPaths::StandardLocation usual = QStandardPaths::DocumentsLocation);
 
 // Marks the value that a setting has at first.
 inline QString recommended(const QString &text) { return text + say(" (推奨)", " (default)"); }
@@ -139,66 +145,21 @@ class Rail : public QWidget {
     Glide top{this}, bottom{this};
 };
 
-// The strip below the preview. The title and the screens of the score share one
-// row. It can be enlarged; a scroll bar then moves the visible part.
-class Timeline : public QWidget {
+// The name of the program. Its letters rise one after the other when the program starts, and
+// the dot falls into its place. They hop below the pointer.
+class Wordmark : public QWidget {
   public:
-    enum class Handle { None, Intro, Scene };
-    const Plan *plan = nullptr;
-    Range part; // what is exported, in ms; the rest is pale
-    std::function<void(int ms)> seek;
-    std::function<void(bool begin)> scrub;
-    // A boundary was dragged by delta ms, which needs Ctrl. free is set while Alt is
-    // held as well.
-    std::function<void(Handle, int scene, int delta, bool free)> commit;
-    std::function<void()> zoomed;
-
-    explicit Timeline(QWidget *parent = nullptr);
-    void setPos(int ms);                       // follows the position when it leaves the visible part
-    void fit();                                // shows the whole piece
-    void zoom(double factor, int anchor = -1); // anchor is an x that stays in place
-    void setMovable(bool);                     // the boundaries, while Ctrl is held
-    void letGo();                              // of a boundary, because the plan is another one
-    bool canZoom(bool in) const { return plan && (in ? goal < maxScale() : goal > 1); }
-    int span() const { return qMax(1, width() - left - right); }
-    double pixels(double ms) const { return ms * scale * span() / plan->duration; }
-    int x(int ms) const { return left + qRound(pixels(ms)) - bar->value(); }
-    static constexpr int left = 6, right = 6, row = 25, rowHeight = 32;
+    Wordmark();
+    void arrive() { rise.set(0), rise.to(1); }
+    QSize sizeHint() const override;
 
   protected:
-    void mousePressEvent(QMouseEvent *) override;
-    void mouseMoveEvent(QMouseEvent *) override;
-    void mouseReleaseEvent(QMouseEvent *) override;
-    void leaveEvent(QEvent *) override;
-    void wheelEvent(QWheelEvent *) override;
-    void resizeEvent(QResizeEvent *) override;
     void paintEvent(QPaintEvent *) override;
+    void enterEvent(QEnterEvent *) override;
 
   private:
-    double maxScale() const { return qMax(1., plan->duration * .2 / span()); } // 200 px per second
-    int timeAt(double x) const;
-    void updateBar();
-    bool inRow(int y) const { return y >= row && y < row + rowHeight; }
-    Handle handleAt(QPoint, int &scene) const;
-    void pick(QPointF);
-    void point();
-    bool edited(int scene) const; // changed by hand
-    void paintTimes(QPainter &) const;
-    void paintBlock(QPainter &, int from, int to, const QColor &fill, const QColor &ink,
-                    const QString &label) const;
-    void paintHandles(QPainter &) const;
-    int boundary(Handle kind, int scene) const { // in ms
-        return kind == Handle::Intro ? plan->intro : plan->sceneStart(scene);
-    }
-    QScrollBar *bar = new QScrollBar(Qt::Horizontal, this);
-    double scale = 1, goal = 1;      // now, and where it is going
-    double fixed = 0;                // the time in ms that stays in place meanwhile
-    int still = 0;                   // where that is
-    Glide growth{this, Beat::usual}; // the way from one scale to the next
-    Handle grabbed = Handle::None, pointed = Handle::None;
-    bool scrubbing = false, movable = false;
-    int pos = 0, item = -1, anchor = 0, ghost = -1;
-    QPoint pointer;
+    QFont letters{"Segoe UI", 18, QFont::Bold};
+    Glide rise{this, 1050, Pace::even, 1}, wave{this, 1000, Pace::even, 1};
 };
 
 // Shows the current frame. Dragging moves the score.
@@ -210,14 +171,17 @@ class Canvas : public QWidget {
     std::function<void()> clicked;          // only while there is no picture
     bool empty() const { return frame.isNull(); }
     void show(const QImage &);
-    void blend();   // the next picture takes the place of this one slowly
-    void present(); // the next picture comes in behind two surfaces that cross the canvas
+    void blend();      // the next picture takes the place of this one slowly
+    void present();    // the next picture comes in behind two surfaces that cross the canvas
+    void dress();      // the same in the colours of that picture, which has another look
+    void invite(bool); // something is held over it that can be opened
     const QImage &image() const { return frame; }
     int pixelWidth() const;  // the width at which a frame needs no scaling
     QSize shape{1920, 1080}; // only the proportions count
 
-  protected:
     QRect target() const; // the place of the picture
+
+  protected:
     void showEvent(QShowEvent *) override { opening.to(1); }
     void paintEvent(QPaintEvent *) override;
     void resizeEvent(QResizeEvent *) override;
@@ -229,8 +193,10 @@ class Canvas : public QWidget {
     QSize area() const { return shape.scaled(size(), Qt::KeepAspectRatio); }
     void paintEmpty(QPainter &) const;
     void paintCrossing(QPainter &) const;
-    enum class Change { None, Blend, Present } next = Change::None, now = Change::None;
+    enum class Change { None, Blend, Present, Dress } next = Change::None, now = Change::None;
     Glide passed{this, Beat::usual, Pace::even}, opening{this, 1500, Pace::even};
+    Glide called{this}, wave{this, 1100, Pace::even, 1}; // while something is held over it
+    std::array<QColor, 2> sheets;
     QImage frame, before;
     QPoint origin;
     bool pressed = false, moving = false;
@@ -289,6 +255,17 @@ class Slider : public QSlider {
     void mousePressEvent(QMouseEvent *) override;
 };
 
+// The arrow of a number box moves the way it counts.
+struct Hop {
+    explicit Hop(QWidget *box) : way(box, 240, Pace::even, 1) {}
+    void to(int steps) { up = steps > 0, way.set(0), way.to(1); }
+    double at(bool upper) const {
+        return upper != up || way >= 1 ? 0 : 3 * Pace::swing(way) * (up ? -1 : 1);
+    }
+    bool up = true;
+    Glide way;
+};
+
 // Writes a word behind the number while it is the usual one.
 class SpinBox : public QSpinBox {
   public:
@@ -314,6 +291,7 @@ class SpinBox : public QSpinBox {
   private:
     void place();
     QString number(QString text) const; // without the prefix and the unit
+    Hop hop{this};
     bool tenths = false;
     int first = 0;
     QLabel *hint = nullptr;
@@ -324,6 +302,10 @@ class SecondsBox : public QDoubleSpinBox {
   protected:
     void paintEvent(QPaintEvent *) override;
     void wheelEvent(QWheelEvent *e) override { e->ignore(); }
+    void stepBy(int steps) override;
+
+  private:
+    Hop hop{this};
 };
 
 // Drawn in the colours of the program, which Qt's own box does not follow.
@@ -337,7 +319,7 @@ class CheckBox : public QCheckBox {
     void paintEvent(QPaintEvent *) override;
 
   private:
-    Glide drawn{this, 200, Pace::calm}; // how much of the tick can be seen
+    Glide drawn{this, 320, Pace::even}; // how much of the tick can be seen
 };
 
 // The wheel scrolls the panel instead of changing the choice under the pointer.
@@ -365,7 +347,7 @@ class PlayButton : public QPushButton {
     Glide bars{this, 220, Pace::calm};
 };
 
-// The arrow of such a box, for others that open a list.
+// The arrow of such a box, for others that open a list. It turns over while the list is open.
 void paintArrow(QPainter &, const QWidget *, QColor = {});
 
 // Looks like a list, because it opens one.

@@ -1,4 +1,6 @@
 #include "widgets.h"
+#include "thumbnail.h"
+#include <numbers>
 
 QString timeText(int ms, bool precise) {
     const QChar zero('0');
@@ -74,6 +76,17 @@ QIcon lineIcon(const QString &name, const QColor &normal, const QColor &disabled
                 "stroke='C' stroke-width='1.7'/>"},
         {"reset", "<path d='M5 5v4.5h4.5M5.6 9.2A7.5 7.5 0 1 1 4.5 13' fill='none' stroke='C' "
                   "stroke-width='1.8'/>"},
+        // Parts of the piece, each with its template
+        {"template", "<path d='M3 7h7v10H3z' fill='C' stroke='C' stroke-width='1.6'/>"
+                     "<path d='M14 7h7v10h-7z' fill='none' stroke='C' stroke-width='1.8'/>"
+                     "<path d='M12 3.5v17' stroke='C' stroke-width='1.6' stroke-dasharray='.1 3.3'/>"},
+        {"actfrom", "<path d='M4 4.5v15' stroke='C' stroke-width='2'/>"
+                    "<path d='M8 7h7v10H8z' fill='C' stroke='C' stroke-width='1.6'/>"
+                    "<path d='m18 9 3 3-3 3' fill='none' stroke='C' stroke-width='2'/>"},
+        {"range", "<path d='M4 5v14M20 5v14' stroke='C' stroke-width='2'/>"
+                  "<path d='M7.5 12h9M9.8 9.4 7.2 12l2.6 2.6M14.2 9.4l2.6 2.6-2.6 2.6' fill='none' "
+                  "stroke='C' stroke-width='1.8'/>"},
+        {"key", "<path d='m12 5 7 7-7 7-7-7z' fill='none' stroke='C' stroke-width='1.9'/>"},
         // The pages of the settings
         {"score", "<path d='M9 17V5.5l10-2V15' fill='none' stroke='C' stroke-width='1.8'/>"
                   "<path d='M9 9.3l10-2' stroke='C' stroke-width='1.8'/>"
@@ -114,8 +127,13 @@ QIcon lineIcon(const QString &name, const QColor &normal, const QColor &disabled
 
 void setShape(QPushButton *button, const QString &shape) {
     const auto colors = QApplication::palette();
-    button->setIcon(
-        lineIcon(shape, colors.color(QPalette::WindowText), colors.color(QPalette::PlaceholderText)));
+    const auto ink = colors.color(QPalette::WindowText), faint = colors.color(QPalette::PlaceholderText);
+    const auto drawn = shape + ink.name() + faint.name();
+    if (button->property("drawn") == drawn)
+        return;
+    button->setProperty("drawn", drawn);
+    button->setProperty("shape", shape); // tells how it moves when it is pressed
+    button->setIcon(lineIcon(shape, ink, faint));
 }
 
 QPushButton *iconButton(const QString &shape, const QString &tip) {
@@ -148,6 +166,11 @@ QString audioFilter() {
 }
 
 QString imageFilter() { return typeFilter(say("画像", "Images"), imageTypes); }
+
+QString lastFolder(const QString &setting, QStandardPaths::StandardLocation usual) {
+    const auto last = QSettings().value(setting).toString();
+    return !last.isEmpty() && QFileInfo(last).isDir() ? last : QStandardPaths::writableLocation(usual);
+}
 
 namespace {
 class UsualOffer : public QObject {
@@ -423,9 +446,12 @@ void Tab::paintEvent(QPaintEvent *) {
         painter.drawRoundedRect(whole, 7, 7);
     }
     const auto shade = isEnabled() ? ink : muted;
+    painter.save();
+    painter.translate(width() / 2, height() / 2 + 2); // it stands on its lower edge
     lineIcon(shape, shade, muted)
-        .paint(&painter, QRect(width() / 2 - 11, height() / 2 - 20, 22, 22), Qt::AlignCenter,
+        .paint(&painter, QRect(-11, -22, 22, 22), Qt::AlignCenter,
                isEnabled() ? QIcon::Normal : QIcon::Disabled);
+    painter.restore();
     painter.setFont(letters(isChecked()));
     painter.setPen(shade);
     painter.drawText(QRect(0, height() / 2 + 3, width(), 17), Qt::AlignCenter, text());
@@ -473,333 +499,68 @@ void Rail::paintEvent(QPaintEvent *) {
                             1.5);
 }
 
-Timeline::Timeline(QWidget *parent) : QWidget(parent) {
-    growth.step = [this] {
-        scale = std::exp(double(growth));
-        updateBar();
-        bar->setValue(qRound(pixels(fixed)) - (still - left));
+Wordmark::Wordmark() {
+    letters.setLetterSpacing(QFont::AbsoluteSpacing, -.8);
+    setAccessibleName("ScoreVideoChan");
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    setProperty("lively", true);
+}
+
+static const QString programName = "ScoreVideoChan";
+
+QSize Wordmark::sizeHint() const {
+    const QFontMetricsF size(letters);
+    return {qCeil(size.horizontalAdvance(programName + ".")) + 2, qCeil(size.height())};
+}
+
+void Wordmark::enterEvent(QEnterEvent *) {
+    if (rise.runs() || wave.runs())
+        return;
+    wave.set(0);
+    wave.to(1);
+}
+
+void Wordmark::paintEvent(QPaintEvent *) {
+    QPainter painter(this);
+    painter.setFont(letters);
+    const QFontMetricsF size(letters);
+    const double line = (height() - size.height()) / 2 + size.ascent();
+    const auto place = [&](qsizetype i) { return size.horizontalAdvance(programName.left(i)); };
+    const auto ink = palette().color(QPalette::WindowText), gold = palette().color(QPalette::Accent);
+    if (rise >= 1 && wave >= 1) {
+        painter.setPen(ink);
+        painter.drawText(QPointF(0, line), programName);
+        painter.setPen(gold);
+        painter.drawText(QPointF(place(programName.size()), line), ".");
+        return;
+    }
+    const auto during = [](double now, double from, double lasts) { // in ms
+        return qBound(0., (now - from) / lasts, 1.);
     };
-    setMouseTracking(true);
-    setFixedHeight(86);
-    setCursor(Qt::PointingHandCursor);
-    bar->setCursor(Qt::ArrowCursor);
-    bar->setFocusPolicy(Qt::NoFocus);
-    bar->hide();
-    connect(bar, &QScrollBar::valueChanged, this, [this] { update(); });
-}
-
-int Timeline::timeAt(double at) const {
-    return qBound(0, qRound((at - left + bar->value()) * plan->duration / (scale * span())),
-                  plan->duration - 1);
-}
-
-void Timeline::updateBar() {
-    if (!plan || plan->duration <= 0)
-        return;
-    scale = qBound(1., scale, maxScale());
-    goal = qBound(1., goal, maxScale());
-    bar->setGeometry(left, height() - 13, span(), 11);
-    bar->setRange(0, qRound(scale * span()) - span());
-    bar->setPageStep(span());
-    bar->setSingleStep(qMax(1, span() / 12));
-    bar->setVisible(scale > 1);
-    update();
-}
-
-void Timeline::fit() {
-    growth.stop();
-    scale = goal = 1;
-    updateBar();
-    if (zoomed)
-        zoomed();
-}
-
-void Timeline::zoom(double factor, int at) {
-    if (!plan)
-        return;
-    if (at < 0) // the position if it can be seen, otherwise the middle
-        at = x(pos) >= left && x(pos) <= left + span() ? x(pos) : left + span() / 2;
-    fixed = (at - left + bar->value()) * plan->duration / (scale * span());
-    still = at;
-    goal = qBound(1., (growth.runs() ? goal : scale) * factor, maxScale());
-    const double end = std::log(goal);
-    growth.set(std::log(scale));
-    growth.to(end);
-    if (zoomed)
-        zoomed();
-}
-
-void Timeline::setPos(int ms) {
-    auto seen = [&](int at) { return at >= left && at <= left + span(); };
-    const bool before = plan && seen(x(pos)), jump = qAbs(ms - pos) > 500;
-    pos = ms;
-    updateBar();
-    if (!plan || scale <= 1 || grabbed != Handle::None || seen(x(pos)))
-        return;
-    if (scrubbing) // only as far as the pointer went beyond the edge
-        bar->setValue(bar->value() + x(pos) - (x(pos) < left ? left : left + span()));
-    else if (before || jump) // stays put when another part is being looked at
-        bar->setValue(bar->value() + x(pos) - left - span() / 10);
-}
-
-Timeline::Handle Timeline::handleAt(QPoint point, int &scene) const {
-    if (!plan || !inRow(point.y()))
-        return Handle::None;
-    // Leave the middle of narrow blocks free for selecting them.
-    auto near = [&](int from, int at, int to) {
-        const int narrow = qMin(x(at) - x(from), x(to) - x(at));
-        return qAbs(x(at) - point.x()) <= qBound(1, narrow / 4, 6);
-    };
-    if (plan->scenes.empty())
-        return Handle::None;
-    if (plan->intro && near(0, plan->intro, plan->sceneEnd(0)))
-        return Handle::Intro;
-    for (int i = 1; i < plan->scenes.size() && !plan->edit.flow.on; ++i)
-        if (near(plan->sceneStart(i - 1), plan->sceneStart(i), plan->sceneEnd(i))) {
-            scene = i;
-            return Handle::Scene;
-        }
-    return Handle::None;
-}
-
-void Timeline::pick(QPointF point) {
-    int ms = timeAt(point.x());
-    if (point.y() >= row + rowHeight)
-        for (auto it = plan->edit.keys.begin(); it != plan->edit.keys.end(); ++it)
-            if (qAbs(x(it.key() + plan->intro) - point.x()) < 7)
-                ms = it.key() + plan->intro;
-    seek(ms);
-}
-
-// Moving a boundary by accident is easy and hard to notice, so it needs a key.
-void Timeline::setMovable(bool on) {
-    if (on == movable || grabbed != Handle::None || scrubbing)
-        return;
-    movable = on;
-    point();
-}
-
-void Timeline::letGo() {
-    grabbed = pointed = Handle::None;
-    ghost = item = -1;
-    update();
-}
-
-// Shows what a press at the place of the pointer would do.
-void Timeline::point() {
-    pointed = plan && underMouse() ? handleAt(pointer, item) : Handle::None;
-    setCursor(movable && pointed != Handle::None ? Qt::SizeHorCursor : Qt::PointingHandCursor);
-    QString tip;
-    if (pointed != Handle::None) {
-        tip =
-            say("境界は、Ctrlを押しながらドラッグすると動かせます。\nAltも押すと、小節の始まりに吸着しま"
-                "せん。",
-                "Hold Ctrl and drag to move this boundary.\nWith Alt as well, it does not stick to the "
-                "measures.");
-    } else if (plan && inRow(pointer.y())) {
-        const int i = plan->index(timeAt(pointer.x()));
-        tip = i == Change::Title     ? say("タイトル", "Title")
-              : i == Change::Closing ? say("エンドカード", "End card")
-                                     : describe(plan->scenes[i]);
-        if (i >= 0 && edited(i))
-            tip += say("\n分け方、時刻、大きさのどれかを手で変えています。",
-                       "\nIts division, time or size was changed by hand.");
-    }
-    setToolTip(tip);
-    update();
-}
-
-bool Timeline::edited(int scene) const {
-    const auto &e = plan->edit;
-    const int first = plan->scenes[scene].first;
-    return !e.flow.on &&
-           (e.groups.contains(first) || e.offsets.contains(first) || e.poses.contains(first));
-}
-
-void Timeline::mousePressEvent(QMouseEvent *e) {
-    if (!plan || e->button() != Qt::LeftButton)
-        return;
-    pointer = e->pos();
-    setMovable(e->modifiers().testFlag(Qt::ControlModifier));
-    if (movable)
-        grabbed = handleAt(e->pos(), item);
-    anchor = e->pos().x();
-    if (grabbed != Handle::None)
-        return;
-    scrubbing = true;
-    scrub(true);
-    pick(e->position());
-}
-
-void Timeline::mouseMoveEvent(QMouseEvent *e) {
-    pointer = e->pos();
-    if (scrubbing) {
-        pick(e->position());
-    } else if (grabbed != Handle::None) {
-        ghost = qBound(left, e->pos().x(), width() - right);
-        update();
-    } else if (!e->buttons()) {
-        movable = e->modifiers().testFlag(Qt::ControlModifier);
-        point();
+    const double rises = rise * rise.duration(), waves = wave * wave.duration();
+    for (qsizetype i = 0; i <= programName.size(); ++i) {
+        const bool dot = i == programName.size();
+        const double late = 26. * double(i);
+        const double here =
+            dot ? Pace::spring(during(rises, 560, 460)) : Pace::arrive(during(rises, late, 420));
+        const double hop = std::sin(std::numbers::pi * during(waves, late, 380));
+        painter.setOpacity(qBound(0., dot ? during(rises, 560, 90) : here * 1.4, 1.));
+        painter.setPen(dot ? gold : ink);
+        painter.drawText(QPointF(place(i), line + (dot ? -17 : 15) * (1 - here) - 4 * hop),
+                         dot ? QString(".") : programName.mid(i, 1));
     }
 }
 
-void Timeline::leaveEvent(QEvent *) {
-    pointed = Handle::None;
-    update();
-}
-
-void Timeline::mouseReleaseEvent(QMouseEvent *e) {
-    if (e->button() != Qt::LeftButton)
-        return;
-    const auto kind = std::exchange(grabbed, Handle::None);
-    ghost = -1;
-    if (std::exchange(scrubbing, false)) {
-        scrub(false);
-    } else if (kind != Handle::None && plan) {
-        const int moved = e->pos().x() - anchor;
-        if (qAbs(moved) < 3)
-            pick(e->position());
-        else
-            commit(kind, item, qRound(moved / pixels(1)), e->modifiers().testFlag(Qt::AltModifier));
-    }
-    pointer = e->pos();
-    movable = e->modifiers().testFlag(Qt::ControlModifier);
-    point();
-}
-
-// The wheel moves along the piece. With Ctrl it zooms at the pointer.
-void Timeline::wheelEvent(QWheelEvent *e) {
-    const auto delta = e->angleDelta();
-    const int turn = delta.y() ? delta.y() : delta.x();
-    if (e->modifiers().testFlag(Qt::ControlModifier))
-        zoom(std::pow(1.5, turn / 120.), qBound(left, int(e->position().x()), left + span()));
-    else
-        bar->setValue(bar->value() - turn * span() / 1200);
-    e->accept();
-}
-
-void Timeline::resizeEvent(QResizeEvent *) {
-    updateBar();
-    if (zoomed)
-        zoomed();
-}
-
-void Timeline::paintTimes(QPainter &p) const {
-    int step = 3600;
-    for (int seconds : {1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800})
-        if (pixels(seconds * 1000) >= 70) {
-            step = seconds;
-            break;
-        }
-    p.setPen(palette().color(QPalette::WindowText));
-    for (int ms = timeAt(left) / (step * 1000) * step * 1000;
-         ms < plan->duration && x(ms) + 40 <= width(); ms += step * 1000)
-        if (x(ms) >= left)
-            p.drawText(x(ms), 16, timeText(ms, false));
-}
-
-// The label is written smaller in a narrow block and left out if it still does
-// not fit. The tooltip tells it anyway.
-void Timeline::paintBlock(QPainter &p, int from, int to, const QColor &fill, const QColor &ink,
-                          const QString &label) const {
-    const QRect box(from, row, qMax(1, to - from - 1), rowHeight);
-    if (box.right() < left || box.left() > left + span())
-        return;
-    p.fillRect(box, fill);
-    auto font = p.font();
-    const auto normal = font;
-    for (int size = 14; size > 8; --size) {
-        font.setPixelSize(size);
-        if (QFontMetrics(font).horizontalAdvance(label) > box.width() - 1)
-            continue;
-        p.setFont(font);
-        p.setPen(ink);
-        p.drawText(box, Qt::AlignCenter, label);
-        p.setFont(normal);
-        return;
-    }
-}
-
-// What can be dragged, and where it would go.
-void Timeline::paintHandles(QPainter &p) const {
-    const auto ink = palette().color(QPalette::WindowText);
-    if (movable && ghost < 0) {
-        auto faint = ink;
-        faint.setAlpha(120);
-        const auto handle = [&](int ms, bool strong) {
-            p.fillRect(x(ms) - (strong ? 2 : 1), row - (strong ? 4 : 0), strong ? 3 : 1,
-                       rowHeight + (strong ? 8 : 0), strong ? ink : faint);
-        };
-        if (plan->intro && !plan->scenes.empty())
-            handle(plan->intro, pointed == Handle::Intro);
-        for (int i = 1; i < plan->scenes.size() && !plan->edit.flow.on; ++i)
-            handle(plan->sceneStart(i), pointed == Handle::Scene && item == i);
-    }
-    if (ghost < 0)
-        return;
-    p.fillRect(ghost - 1, row - 4, 3, rowHeight + 8, ink);
-    const auto text = timeText(qMax(0, boundary(grabbed, item) + qRound((ghost - anchor) / pixels(1))));
-    const int width = p.fontMetrics().horizontalAdvance(text) + 14;
-    const QRect box(qBound(left, ghost - width / 2, left + span() - width), 0, width, 20);
-    p.setPen(Qt::NoPen);
-    p.setBrush(ink);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.drawRoundedRect(box, 4, 4);
-    p.setPen(palette().color(QPalette::Window));
-    p.drawText(box, Qt::AlignCenter, text);
-}
-
-void Timeline::paintEvent(QPaintEvent *) {
-    if (!plan)
-        return;
-    QPainter p(this);
-    // On the timeline a gold block tells where the music is now.
-    const auto text = palette().color(QPalette::WindowText), gold = palette().color(QPalette::Accent);
-    paintTimes(p);
-    p.setClipRect(left - 5, 0, span() + 10, height());
-    const int current = plan->index(pos);
-    auto block = [&](int i, int from, int to, const QColor &fill, const QString &label) {
-        paintBlock(p, x(from), x(to), i == current ? gold : fill, i == current ? QColor("#19140e") : text,
-                   label);
-    };
-    const bool dark = palette().color(QPalette::Window).lightness() < 128;
-    const QColor silent(dark ? "#3b4470" : "#c5cfee"); // where there is no music
-    if (plan->intro)
-        block(Change::Title, 0, plan->intro, silent, say("タイトル", "Title"));
-    if (plan->outro)
-        block(Change::Closing, plan->musicEnd(), plan->duration, silent, say("エンドカード", "End card"));
-    // Every screen shows the number of its first measure.
-    for (int i = 0; i < plan->scenes.size(); ++i) {
-        const int measure = plan->scenes[i].measure;
-        block(i, plan->sceneStart(i), plan->sceneEnd(i), QColor(150, 150, 160, 65),
-              measure ? QString::number(measure) : QString());
-    }
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(Qt::NoPen);
-    for (int i = 0; i < plan->scenes.size(); ++i) // the same dot as beside a setting
-        if (const int from = x(plan->sceneStart(i)), to = x(plan->sceneEnd(i));
-            edited(i) && to - from > 9) {
-            p.setBrush(i == current ? QColor("#19140e") : palette().color(QPalette::Link));
-            p.drawEllipse(QPointF(from + 5, row + 5), 2.3, 2.3);
-        }
-    for (auto it = plan->edit.keys.begin(); it != plan->edit.keys.end(); ++it) {
-        const int at = x(it.key() + plan->intro), top = row + rowHeight + 3;
-        const bool here = it.key() + plan->intro == pos;
-        p.setPen(here ? QPen(text, 1) : QPen(Qt::NoPen));
-        p.setBrush(here ? gold : palette().color(QPalette::PlaceholderText));
-        p.drawPolygon(QPolygon({{at, top}, {at + 5, top + 8}, {at - 5, top + 8}}));
-    }
-    p.setRenderHint(QPainter::Antialiasing, false);
-    auto veil = palette().color(QPalette::Window);
-    veil.setAlpha(190);
-    for (const auto &[from, to] : {std::pair{0, part.low}, {part.high, plan->duration}})
-        if (from < to) { // is not exported
-            p.fillRect(QRect(QPoint(x(from), row - 1), QPoint(x(to), row + rowHeight)), veil);
-            p.fillRect(x(from ? from : to) - 1, row - 1, 2, rowHeight + 2, gold);
-        }
-    p.fillRect(x(pos), row - 4, 2, rowHeight + 8, text);
-    paintHandles(p);
+// Two neighbours of the colour that a picture has in the middle, a little away from it.
+static std::array<QColor, 2> sheetsOf(const QImage &image, const QPalette &colours) {
+    const auto mean = image.scaled(16, 9, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                          .scaled(1, 1, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    auto tint = tintOf(mean.pixelColor(0, 0));
+    if (tint.chroma < .008) // paper has no colour of its own
+        tint.hue = tintOf(colours.color(QPalette::Highlight)).hue;
+    const double away = tint.light > .55 ? -.09 : .11, chroma = qBound(.035, tint.chroma * 1.5, .1);
+    return {colourOf({tint.light + away, chroma, tint.hue - 15}),
+            colourOf({tint.light + away / 2, chroma * .8, tint.hue + 25})};
 }
 
 void Canvas::show(const QImage &image) {
@@ -808,8 +569,11 @@ void Canvas::show(const QImage &image) {
     if (const auto change = std::exchange(next, Change::None); change != Change::None && animated()) {
         now = change;
         before = frame;
+        sheets = change == Change::Dress ? sheetsOf(image, palette())
+                                         : std::array{palette().color(QPalette::Highlight),
+                                                      palette().color(QPalette::Accent)};
         passed.set(0);
-        passed.to(1, change == Change::Blend ? 320 : Beat::grand);
+        passed.to(1, change == Change::Blend ? 320 : change == Change::Dress ? 720 : Beat::grand);
     } else if (!passed.runs()) {
         before = {};
     }
@@ -823,6 +587,19 @@ void Canvas::blend() {
 }
 
 void Canvas::present() { next = Change::Present; }
+
+void Canvas::dress() {
+    if (!frame.isNull())
+        next = Change::Dress;
+}
+
+void Canvas::invite(bool on) {
+    called.to(on);
+    if (on && empty()) {
+        wave.set(0);
+        wave.to(1);
+    }
+}
 
 int Canvas::pixelWidth() const { return qBound(640, qRound(area().width() * devicePixelRatioF()), 1920); }
 
@@ -839,21 +616,35 @@ void Canvas::paintEmpty(QPainter &painter) const {
     const QPointF middle = QRectF(target()).center() - QPointF(0, 48);
     constexpr double wide = 300, space = 11;
     auto line = palette().color(QPalette::PlaceholderText);
-    line.setAlpha(150);
+    line.setAlpha(150 + qRound(105 * called));
     painter.setRenderHint(QPainter::Antialiasing);
+    // A file over the window makes the strings swing.
+    const double strength = wave < 1 ? 9 * (1 - wave) * (1 - wave) * qMin(1., wave * 8) : 0;
+    const auto swing = [&](double along) {
+        return strength * std::sin(std::numbers::pi * along) *
+               std::sin(2 * std::numbers::pi * (1.5 * along - 3 * wave));
+    };
     for (int i = 0; i < 5; ++i) {
         const double end = Pace::rush(between(.06 * i, .5 + .06 * i));
         const auto from = middle + QPointF(-wide / 2, (i - 2) * space);
         painter.setPen(QPen(line, 1.2));
-        if (end > 0)
+        if (end > 0 && strength > 0) {
+            QPolygonF bent;
+            for (int step = 0; step <= 40; ++step)
+                bent.append(from + QPointF(wide * end * step / 40, swing(end * step / 40)));
+            painter.drawPolyline(bent);
+        } else if (end > 0) {
             painter.drawLine(from, from + QPointF(wide * end, 0));
+        }
     }
     const double fall = between(.55, .95);
     if (fall > 0) {
         const auto ink = palette().color(QPalette::Accent);
         painter.save();
         painter.setOpacity(qMin(1., fall * 3));
-        painter.translate(middle + QPointF(0, space / 2 - 46 * (1 - Pace::spring(fall))));
+        const double hop = wave < 1 ? 16 * qMax(0., Pace::swing(wave)) : 0;
+        painter.translate(middle +
+                          QPointF(0, space / 2 - 46 * (1 - Pace::spring(fall)) + swing(.5) - hop));
         painter.setPen(QPen(ink, 1.8, Qt::SolidLine, Qt::FlatCap));
         painter.drawLine(QPointF(6.2, -1.5), QPointF(6.2, -36));
         painter.setPen(Qt::NoPen);
@@ -863,11 +654,14 @@ void Canvas::paintEmpty(QPainter &painter) const {
         painter.restore();
     }
     painter.setPen(palette().color(QPalette::WindowText));
-    painter.drawText(target().adjusted(0, 44, 0, 44), Qt::AlignCenter,
-                     say("楽譜をここにドロップするか、クリックして選ぶ\n\n.msczchan     .mscz     "
-                         ".mscx     .svchan",
-                         "Drop a score here or click to choose one\n\n.msczchan     .mscz     .mscx  "
-                         "   .svchan"));
+    painter.drawText(
+        target().adjusted(0, 44, 0, 44), Qt::AlignCenter,
+        called.goal() > 0
+            ? say("離すと開きます", "Release it to open it")
+            : say("楽譜をここにドロップするか、クリックして選ぶ\n\n.msczchan     .mscz     "
+                  ".mscx     .svchan",
+                  "Drop a score here or click to choose one\n\n.msczchan     .mscz     .mscx  "
+                  "   .svchan"));
 }
 
 // The surfaces lean a little. Behind the second one the new picture appears, and it moves
@@ -884,8 +678,8 @@ void Canvas::paintCrossing(QPainter &painter) const {
     };
     painter.setClipRect(place);
     painter.setRenderHint(QPainter::Antialiasing);
-    painter.fillPath(behind(0), palette().color(QPalette::Highlight));
-    painter.fillPath(behind(.18), palette().color(QPalette::Accent));
+    painter.fillPath(behind(0), sheets[0]);
+    painter.fillPath(behind(.18), sheets[1]);
     const double late = 1 - Pace::arrive(qBound(0., (passed - .25) / .75, 1.));
     painter.setClipPath(behind(.25), Qt::IntersectClip);
     painter.drawImage(place.translated(-place.width() * .05 * late, 0), frame);
@@ -905,7 +699,7 @@ void Canvas::paintEvent(QPaintEvent *) {
     }
     if (!before.isNull())
         painter.drawImage(target(), before);
-    if (now == Change::Present)
+    if (now != Change::Blend)
         return paintCrossing(painter);
     painter.setOpacity(Pace::calm(passed));
     painter.drawImage(target(), frame);
@@ -1130,7 +924,7 @@ void Slider::mousePressEvent(QMouseEvent *e) {
 
 // Draws a number box with arrows that have the colour of the text. An arrow is
 // pale at the end of the range and stronger below the pointer.
-static void paintSteps(QAbstractSpinBox *box, const QStyleOptionSpinBox &option) {
+static void paintSteps(QAbstractSpinBox *box, const QStyleOptionSpinBox &option, const Hop &hop) {
     QStylePainter painter(box);
     painter.drawComplexControl(QStyle::CC_SpinBox, option);
     painter.setRenderHint(QPainter::Antialiasing);
@@ -1144,7 +938,7 @@ static void paintSteps(QAbstractSpinBox *box, const QStyleOptionSpinBox &option)
         auto ink = box->palette().color(usable ? QPalette::WindowText : QPalette::PlaceholderText);
         ink.setAlpha(!usable ? 110 : box->underMouse() && area.contains(pointer) ? 255 : 170);
         painter.setPen(QPen(ink, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        const QPointF middle = QRectF(area).center() + QPointF(0, up ? 1.5 : -1.5);
+        const QPointF middle = QRectF(area).center() + QPointF(0, (up ? 1.5 : -1.5) + hop.at(up));
         const double rise = up ? -1.75 : 1.75;
         painter.drawPolyline(QPolygonF(
             {middle + QPointF(-3.5, -rise), middle + QPointF(0, rise), middle + QPointF(3.5, -rise)}));
@@ -1160,7 +954,13 @@ SpinBox::SpinBox(Range range, int step, const QString &unit) {
 
 void SpinBox::setTenths() { tenths = true; }
 
+void SecondsBox::stepBy(int steps) {
+    hop.to(steps);
+    QDoubleSpinBox::stepBy(steps);
+}
+
 void SpinBox::stepBy(int steps) {
+    hop.to(steps);
     if (value() == minimum() && !specialValueText().isEmpty() && origin && steps)
         setValue(qBound(minimum() + 1, origin() + steps * singleStep(), maximum()));
     else
@@ -1236,13 +1036,13 @@ void SpinBox::place() {
 void SpinBox::paintEvent(QPaintEvent *) {
     QStyleOptionSpinBox option;
     initStyleOption(&option);
-    paintSteps(this, option);
+    paintSteps(this, option, hop);
 }
 
 void SecondsBox::paintEvent(QPaintEvent *) {
     QStyleOptionSpinBox option;
     initStyleOption(&option);
-    paintSteps(this, option);
+    paintSteps(this, option, hop);
 }
 
 void SpinBox::resizeEvent(QResizeEvent *e) {
@@ -1280,11 +1080,13 @@ void CheckBox::paintEvent(QPaintEvent *) {
     painter.setBrush(Qt::NoBrush);
     painter.drawRoundedRect(box, 4, 4);
     if (drawn > 0) {
-        const double fill = qMin(1., drawn * 2), tick = qMax(0., drawn * 2 - 1);
+        // The colour grows out of the middle and a little too far, and then the tick is drawn.
+        const double fill = isChecked() ? Pace::spring(qMin(1., drawn / .7)) : qMin(1., drawn * 2),
+                     tick = Pace::calm(qMax(0., (drawn - .35) / .65));
         painter.setPen(Qt::NoPen);
         painter.setBrush(ink);
         const double inset = 8 * (1 - fill);
-        painter.drawRoundedRect(box.adjusted(inset, inset, -inset, -inset), 4 * fill, 4 * fill);
+        painter.drawRoundedRect(box.adjusted(inset, inset, -inset, -inset), 4, 4);
         painter.setPen(
             QPen(palette().color(QPalette::Window), 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         painter.translate(box.center());
@@ -1360,7 +1162,7 @@ void MenuButton::paintEvent(QPaintEvent *) {
     painter.drawControl(QStyle::CE_PushButton, option);
     auto ink = palette().color(isEnabled() ? QPalette::WindowText : QPalette::PlaceholderText);
     if (isEnabled() && objectName() == "goal") // on gold
-        ink = QColor("#19140e");
+        ink = Hues::of(false).onGold;
     painter.setPen(ink);
     const auto room = rect().adjusted(11, 0, -28, 0);
     painter.drawText(room, Qt::AlignLeft | Qt::AlignVCenter,
@@ -1375,7 +1177,8 @@ void paintArrow(QPainter &painter, const QWidget *box, QColor ink) {
     if (!ink.isValid())
         ink = box->palette().color(box->isEnabled() ? QPalette::WindowText : QPalette::PlaceholderText);
     painter.setPen(QPen(ink, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    painter.drawPolyline(QPolygonF({{-4, -2}, {0, 2}, {4, -2}}));
+    const double tip = 2 - 4 * openness(box);
+    painter.drawPolyline(QPolygonF({{-4, -tip}, {0, tip}, {4, -tip}}));
     painter.restore();
 }
 

@@ -9,6 +9,8 @@ Tint tintOf(const QColor &);
 QColor colourOf(Tint); // with less chroma if a screen cannot show it
 // The colour at a place in Oklab, nothing if a screen cannot show it and "always" is off.
 std::optional<QColor> shownAs(double light, double a, double b, bool always = false);
+// The same colour as a pixel, for whoever needs very many of them.
+std::optional<QRgb> pixelOf(double light, double a, double b);
 
 // What is painted over the colours of a background.
 enum class Motif {
@@ -178,9 +180,13 @@ class Thumbnail {
 
   private:
     void prepare(const Cover &);
+    void blurNotes(int blur);
     const Assets &data;
     Renderer renderer;
     QImage notes, background, figure;
+    QImage sharpNotes, softNotes; // blurred a little and a lot, in the colour of the ink
+    QRgb notesInk = 0;
+    int notesBlur = -1;
     QString figurePath, backgroundPath;
     int notesFirst = -1, notesTilt = 0, meshIndex = 0;
     Tone tone{};

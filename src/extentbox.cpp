@@ -30,7 +30,7 @@ QValidator::State TimeBox::validate(QString &text, int &) const {
 
 // Shows which part of the whole it is. The handles at both ends can be dragged, and a
 // click brings the nearer one there. They stop at measures, but a stretch of time only
-// sticks to one that is close.
+// sticks to one that is close. The rehearsal marks are above the bar, the cards below it.
 class ExtentBox::Strip : public QWidget {
   public:
     Strip(const Plan &p, const Music &m) : whole(p), music(m) {
@@ -41,7 +41,7 @@ class ExtentBox::Strip : public QWidget {
             stops.append(p.duration);
         if (stops.first() > 0)
             stops.prepend(0);
-        setFixedHeight(46);
+        fit();
         setMouseTracking(true);
         setFocusPolicy(Qt::StrongFocus);
         setAccessibleName(say("範囲のバー", "Bar for the range"));
@@ -54,10 +54,12 @@ class ExtentBox::Strip : public QWidget {
     std::function<void(bool last, int ms)> moved;
     std::function<void()> released;
     bool held = false; // by the mouse
-    void show(int a, int b, bool loose) {
+    void show(int a, int b, bool loose, bool follows) {
         from = a;
         to = b;
         times = loose;
+        tail = follows;
+        fit();
         update();
     }
 
@@ -70,12 +72,13 @@ class ExtentBox::Strip : public QWidget {
         auto small = font();
         small.setPixelSize(11);
         painter.setFont(small);
+        const double end = xOf(whole.duration);
         double room = 0; // where the next name has room
         for (const auto &mark : music.marks) {
             const double x = xOf(whole.intro + mark.ms),
                          wide = painter.fontMetrics().horizontalAdvance(mark.text);
             painter.setPen(soft);
-            if (x >= room && x + wide <= width()) {
+            if (x >= room && x + wide <= end + edge) {
                 painter.drawText(QPointF(x - 1, 11), mark.text);
                 room = x + wide + 6;
             }
@@ -83,15 +86,45 @@ class ExtentBox::Strip : public QWidget {
         }
         auto line = soft;
         line.setAlpha(70);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(line);
-        painter.drawRoundedRect(QRectF(edge, middle - 4, width() - 2 * edge, 8), 4, 4);
-        painter.setBrush(ink);
-        painter.drawRect(QRectF(QPointF(xOf(from), middle - 4), QPointF(xOf(to), middle + 4)));
+        painter.save();
+        QPainterPath round;
+        round.addRoundedRect(QRectF(edge, middle - 4, end - edge, 8), 4, 4);
+        painter.setClipPath(round);
+        const auto silence = Hues::of(palette().color(QPalette::Window).lightness() < 128).silence;
+        const int begins = whole.intro, ends = whole.musicEnd();
+        for (const auto &[a, b] : {std::pair{0, begins}, {begins, ends}, {ends, whole.duration}}) {
+            if (a >= b)
+                continue;
+            // A gap is between the cards and the music.
+            const double left = xOf(a) + (a > 0), right = xOf(b) - (b < whole.duration);
+            const auto fill = [&](double x, double y, const QColor &colour) {
+                if (x < y)
+                    painter.fillRect(QRectF(x, middle - 4, y - x, 8), colour);
+            };
+            fill(left, right, a == begins ? line : silence);
+            fill(qMax(left, xOf(from)), qMin(right, xOf(to)), ink);
+        }
+        painter.restore();
+        const auto card = [&](double at, const QString &name, bool taken) {
+            const double wide = painter.fontMetrics().horizontalAdvance(name);
+            painter.setPen(taken ? ink : soft);
+            painter.drawText(QPointF(qBound(0., at - wide / 2, width() - wide), middle + 25), name);
+        };
+        if (begins > 0)
+            card((xOf(0) + xOf(begins)) / 2, say("タイトル", "Title"), from < begins);
+        if (whole.outro > 0)
+            card((xOf(ends) + end) / 2, say("エンドカード", "End card"), to > ends);
+        if (tail) {
+            const double a = end + 2 * edge, b = width();
+            card((a + b) / 2, say("エンドカード", "End card"), true);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(ink);
+            painter.drawRoundedRect(QRectF(a, middle - 4, b - a, 8), 4, 4);
+        }
         for (bool second : {false, true}) {
             const QPointF at(xOf(second ? to : from), middle);
-            const bool lit = second == end && (held || over || hasFocus());
-            if (second == end && hasFocus()) {
+            const bool lit = second == last && (held || inside || hasFocus());
+            if (second == last && hasFocus()) {
                 auto ring = ink;
                 ring.setAlpha(60);
                 painter.setPen(Qt::NoPen);
@@ -106,8 +139,8 @@ class ExtentBox::Strip : public QWidget {
     void mousePressEvent(QMouseEvent *e) override {
         if (e->button() != Qt::LeftButton)
             return;
-        end = nearer(e->position().x());
-        const double at = xOf(end ? to : from);
+        last = nearer(e->position().x());
+        const double at = xOf(last ? to : from);
         // Taking a handle does not move it, a click beside it does.
         grip = qAbs(e->position().x() - at) <= 10 ? e->position().x() - at : 0;
         held = true;
@@ -121,10 +154,10 @@ class ExtentBox::Strip : public QWidget {
             move(e->position().x() - grip);
             return;
         }
-        end = nearer(e->position().x());
-        over = true;
-        setCursor(qAbs(e->position().x() - xOf(end ? to : from)) <= 10 ? Qt::SizeHorCursor
-                                                                       : Qt::PointingHandCursor);
+        last = nearer(e->position().x());
+        inside = true;
+        setCursor(qAbs(e->position().x() - xOf(last ? to : from)) <= 10 ? Qt::SizeHorCursor
+                                                                        : Qt::PointingHandCursor);
         update();
     }
     void mouseReleaseEvent(QMouseEvent *e) override {
@@ -135,20 +168,20 @@ class ExtentBox::Strip : public QWidget {
         update();
     }
     void leaveEvent(QEvent *) override {
-        over = false;
+        inside = false;
         update();
     }
     void keyPressEvent(QKeyEvent *e) override {
-        const int at = end ? to : from;
+        const int at = last ? to : from;
         if (e->key() == Qt::Key_Home || e->key() == Qt::Key_End) {
-            end = e->key() == Qt::Key_End;
+            last = e->key() == Qt::Key_End;
             update();
         } else if (e->key() == Qt::Key_Right) {
             const auto next = std::ranges::upper_bound(stops, at);
-            moved(end, next == stops.end() ? stops.last() : *next);
+            moved(last, next == stops.end() ? stops.last() : *next);
         } else if (e->key() == Qt::Key_Left) {
             const auto next = std::ranges::lower_bound(stops, at);
-            moved(end, next == stops.begin() ? stops.first() : *(next - 1));
+            moved(last, next == stops.begin() ? stops.first() : *(next - 1));
         } else {
             QWidget::keyPressEvent(e);
         }
@@ -156,18 +189,21 @@ class ExtentBox::Strip : public QWidget {
 
   private:
     static constexpr double edge = 13, middle = 32; // room for the handles
-    double xOf(int ms) const { return edge + (width() - 2 * edge) * ms / qMax(1, whole.duration); }
+    static constexpr double tailRoom = 80;
+    void fit() { setFixedHeight(whole.intro > 0 || whole.outro > 0 || tail ? 62 : 46); }
+    double length() const { return qMax(1., width() - 2 * edge - (tail ? tailRoom : 0)); }
+    double xOf(int ms) const { return edge + length() * ms / qMax(1, whole.duration); }
     bool nearer(double x) const {
         const double a = xOf(from), b = xOf(to);
         return a == b ? x > a : qAbs(x - b) < qAbs(x - a);
     }
     void move(double x) {
-        const double wide = qMax(1., width() - 2 * edge);
+        const double wide = length();
         int ms = qRound(qBound(0., (x - edge) / wide, 1.) * whole.duration);
         const auto stop = std::ranges::min(stops, {}, [&](int each) { return qAbs(each - ms); });
         if (!free || qAbs(stop - ms) * wide / qMax(1, whole.duration) <= 4)
             ms = stop;
-        moved(end, ms);
+        moved(last, ms);
     }
 
     const Plan &whole;
@@ -175,13 +211,14 @@ class ExtentBox::Strip : public QWidget {
     QList<int> stops;
     int from = 0, to = 0;
     double grip = 0; // from the middle of the handle to the mouse
-    bool times = false, free = false, end = false, over = false;
+    bool times = false, free = false, inside = false, tail = false;
+    bool last = false; // whether the handle at the right is the one that moves
 };
 
 bool ExtentBox::dragging() const { return strip->held; }
 bool ExtentBox::takesArrows() const { return strip->hasFocus(); }
 
-ExtentBox::ExtentBox(Data d, const Plan &plan)
+ExtentBox::ExtentBox(Data d, const Plan &plan, bool cards)
     : data(d), whole(plan), from(new TimeBox(plan.duration)), to(new TimeBox(plan.duration)) {
     const auto &music = data->music;
     const Range numbers{qMin(music.lowest(), music.highest()), music.highest()};
@@ -199,16 +236,27 @@ ExtentBox::ExtentBox(Data d, const Plan &plan)
     section->letShrink();
     layout->addWidget(kind);
     const auto &marks = music.marks;
+    const auto offer = [this](const QString &name, int from, int to) {
+        if (to - from < Extent::shortest)
+            return;
+        section->addItem(name);
+        sections.append({from, to});
+    };
+    section->addItem(say("区間を選ぶ", "Choose a section"));
+    if (cards)
+        offer(say("タイトル", "Title"), 0, plan.intro);
     for (int i = 0; i < marks.size(); ++i)
-        sections.append({plan.intro + marks[i].ms,
-                         i + 1 < marks.size() ? plan.intro + marks[i + 1].ms : plan.musicEnd()});
-    section->addItem(say("リハーサルマークから選ぶ", "Choose a rehearsal mark"));
-    for (const auto &mark : marks)
-        section->addItem(say("%1の区間", "Section %1").arg(mark.text));
+        offer(say("%1の区間", "Section %1").arg(marks[i].text), plan.intro + marks[i].ms,
+              i + 1 < marks.size() ? plan.intro + marks[i + 1].ms : plan.musicEnd());
+    if (cards)
+        offer(say("エンドカード", "End card"), plan.musicEnd(), plan.duration);
     section->setAccessibleName(section->itemText(0));
     section->setToolTip(say("リハーサルマークから次のリハーサルマークまでを選びます。",
-                            "Takes everything from one rehearsal mark to the next."));
-    section->setVisible(!marks.isEmpty());
+                            "Takes everything from one rehearsal mark to the next.") +
+                        (cards ? say("\nタイトルとエンドカードも、それだけを選べます。",
+                                     "\nThe title and the end card can be chosen by themselves, too.")
+                               : QString()));
+    section->setVisible(!sections.isEmpty());
     layout->addWidget(section);
     first->setAccessibleName(say("最初の小節", "First measure"));
     last->setAccessibleName(say("最後の小節", "Last measure"));
@@ -295,6 +343,11 @@ void ExtentBox::set(const Extent &extent) {
     refresh();
 }
 
+void ExtentBox::setTail(int ms) {
+    if (std::exchange(tail, ms) != ms)
+        refresh();
+}
+
 void ExtentBox::choose(const Extent &extent) {
     set(extent);
     if (changed)
@@ -361,9 +414,12 @@ void ExtentBox::refresh() {
     to->setValue(now.to);
     bars->setVisible(now.kind == Extent::Bars);
     times->setVisible(now.kind == Extent::Times);
-    strip->show(shown.from, shown.to, now.kind == Extent::Times);
+    strip->show(shown.from, shown.to, now.kind == Extent::Times, tail > 0);
+    const int length = shown.to - shown.from;
     words->setText(
         say("%1から%2まで、長さは%3", "%1 to %2, %3 long")
-            .arg(from->words(shown.from), from->words(shown.to), from->words(shown.to - shown.from)));
+            .arg(from->words(shown.from), from->words(shown.to), from->words(length)) +
+        (tail ? say("\nエンドカードを足すと%1", "\n%1 with the end card").arg(from->words(length + tail))
+              : QString()));
     updating = false;
 }

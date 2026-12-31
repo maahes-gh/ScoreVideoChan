@@ -2,6 +2,7 @@
 // a picture that is 1920 wide, times are in seconds.
 #include "stage.h"
 #include <cmath>
+#include <emmintrin.h>
 #include <numbers>
 
 namespace {
@@ -18,24 +19,31 @@ double chance(int a, int b, int c) {
     return double(n ^ n >> 15) / 4294967296.;
 }
 
+// A place between two of the hills, along one direction. Rows and columns of a picture
+// share theirs, so it is worth keeping.
+struct Slope {
+    Slope(double at = 0) : first(int(std::floor(at))) {
+        const double t = at - std::floor(at);
+        part = t * t * (3 - 2 * t);
+    }
+    int first;
+    double part;
+};
+
 // Hills and valleys from 0 to 1 whose tops are about one apart.
-double hills(double x, double y) {
+double hills(const Slope &x, const Slope &y) {
     static const auto heights = [] {
-        QVector<float> table(65536);
-        for (int i = 0; i < table.size(); ++i)
-            table[i] = float(chance(i, 1, 2));
+        std::vector<float> table(65536);
+        for (int i = 0; i < int(table.size()); ++i)
+            table[size_t(i)] = float(chance(i, 1, 2));
         return table;
     }();
-    const double left = std::floor(x), up = std::floor(y);
-    const int column = int(left), row = int(up);
-    const auto at = [&](int i, int k) {
-        return double(heights[((column + i) & 255) | ((row + k) & 255) << 8]);
+    const auto at = [&, all = heights.data()](int i, int k) {
+        return double(all[((x.first + i) & 255) | ((y.first + k) & 255) << 8]);
     };
-    const auto eased = [](double t) { return t * t * (3 - 2 * t); };
-    const double u = eased(x - left), v = eased(y - up);
-    const double above = at(0, 0) + (at(1, 0) - at(0, 0)) * u;
-    const double below = at(0, 1) + (at(1, 1) - at(0, 1)) * u;
-    return above + (below - above) * v;
+    const double above = at(0, 0) + (at(1, 0) - at(0, 0)) * x.part;
+    const double below = at(0, 1) + (at(1, 1) - at(0, 1)) * x.part;
+    return above + (below - above) * y.part;
 }
 
 // How loud a note is, 1 for one of the usual loudness (mf).
@@ -74,8 +82,9 @@ Keyboard::Keyboard(const Piano &p, const QList<Note> &n, Ground &ground)
     top = qRound((1080 - p.rows()) * unit);
     from = qMax(0, top - qRound(reach * unit));
     to = p.solid ? image.height() : qMin(image.height(), top + qRound(spill * unit));
-    light.resize(qsizetype(width) * (to - from) * 3);
-    haze.resize(qsizetype(width / 2 + 1) * ((to - from) / 2 + 1) * 3);
+    // One more, because pixels are read four numbers at a time
+    light.resize(qsizetype(width) * (to - from) * 3 + 1);
+    haze.resize(qsizetype(width / 2 + 1) * ((to - from) / 2 + 1) * 3 + 1);
     for (const auto &note : notes)
         longest = qMax(longest, note.end - note.ms);
     mixColours(0);
@@ -89,7 +98,7 @@ Keyboard::Keyboard(const Piano &p, const QList<Note> &n, Ground &ground)
     makePuffs();
 }
 
-// The hands are neighbours on the colour wheel.
+// The hands are neighbours on the colour wheel, or the two hues of glows that go together.
 void Keyboard::mixColours(double turn) {
     keyTurn = turn;
     paints.clear();
@@ -97,13 +106,12 @@ void Keyboard::mixColours(double turn) {
     int hands = 1;
     for (const auto &note : notes)
         hands = qMax(hands, note.hand + 1);
-    auto tint = tintOf(accent);
-    if (const auto &glow = glows[size_t(qBound(0, piano.colour, Piano::colours - 1))]; piano.colour)
-        tint = {.82, glow.chroma, glow.hue};
-    if (piano.keys && tint.chroma < .012) // white light
-        tint = {.82, .05, hueOfGrey};
+    const bool white = piano.keys && glowOf(piano.colour, accent).chroma < .012;
     for (int hand = 0; hand < hands; ++hand) {
-        const double hue = std::fmod(tint.hue + turn + 720 - 32 * (hand % 3), 360);
+        auto tint = glowOf(piano.colour, accent, hand);
+        if (white)
+            tint = {.82, .05, hueOfGrey - 32. * (hand % 3)};
+        const double hue = std::fmod(tint.hue + turn + 720, 360);
         paints.append(colourOf(Tint{.7, qMin(tint.chroma * .95, .13), hue}));
         lights.append(lightOf(colourOf(Tint{.86, tint.chroma * .85, hue})));
     }
@@ -178,14 +186,22 @@ void Keyboard::spot(double x, double y, double radius, const Colour &colour, dou
         return;
     const int left = qMax(0, int(x - radius * 2.4)), right = qMin(width - 1, int(x + radius * 2.4) + 1);
     const int up = qMax(0, int(y - radius * 2.4)), low = qMin(to - from - 1, int(y + radius * 2.4) + 1);
+    if (left > right)
+        return;
+    // A round hill is the product of a hill across and one downwards.
+    const auto hill = [radius](double away) { return std::exp(-away * away / (radius * radius)); };
+    QVarLengthArray<double, 256> across(right - left + 1);
+    for (int column = left; column <= right; ++column)
+        across[column - left] = hill(column + .5 - x);
+    const auto lit = light.data();
     for (int row = up; row <= low; ++row) {
-        auto out = light.data() + (qsizetype(row) * width + left) * 3;
-        const double dy = (row + .5 - y) / radius;
-        for (int column = left; column <= right; ++column, out += 3) {
-            const double dx = (column + .5 - x) / radius;
-            const auto value = float(power * std::exp(-(dx * dx + dy * dy)));
+        auto out = lit + (qsizetype(row) * width + left) * 3;
+        const double most = power * hill(row + .5 - y);
+        for (const double part : across) {
+            const auto value = float(most * part);
             for (int k = 0; k < 3; ++k)
                 out[k] += value * colour.part[k];
+            out += 3;
         }
     }
 }
@@ -218,11 +234,16 @@ void Keyboard::shine(const QList<Sounding> &sounding, double time) {
         const double half = key.width * .46;
         const int left = qMax(0, int((key.middle - half * 3.2) * unit));
         const int right = qMin(width, int((key.middle + half * 3.2) * unit) + 1);
-        QVector<double> inner(qMax(0, right - left)), outer(inner.size());
+        struct Across { // the beam at a column
+            double inner, outer;
+            Slope flicker;
+        };
+        std::vector<Across> beams;
+        beams.reserve(size_t(qMax(0, right - left)));
         for (int x = left; x < right; ++x) {
             const double away = std::abs((x + .5) / unit - key.middle) / half;
-            inner[x - left] = std::exp(-away * away * away);
-            outer[x - left] = .22 * std::exp(-away * away * .45);
+            beams.push_back({std::exp(-away * away * away), .22 * std::exp(-away * away * .45),
+                             (x + .5) / unit / 9 + index * 3});
         }
         // Light travels upwards when the key is struck.
         const double high = (95 + 95 * qMin(1., since / .16)) * height(note);
@@ -230,15 +251,17 @@ void Keyboard::shine(const QList<Sounding> &sounding, double time) {
             const double up = edge - (y + .5) / unit;
             const double fades =
                 (std::exp(-up / high * 1.5) + .9 * std::exp(-up / 17)) * qMin(1., (reach - up) / 90);
+            const double most = power * beam * fades;
+            const Slope flicker = up / 46 - time * 3.2;
             auto out = lit + (qsizetype(y - from) * width + left) * 3;
-            for (int x = left; x < right; ++x, out += 3) {
-                double bright = outer[x - left];
-                if (const double middle = inner[x - left]; middle > .02)
-                    bright += middle *
-                              (.72 + .56 * hills((x + .5) / unit / 9 + index * 3, up / 46 - time * 3.2));
-                const auto value = float(power * beam * fades * bright);
+            for (const auto &at : beams) {
+                double bright = at.outer;
+                if (at.inner > .02)
+                    bright += at.inner * (.72 + .56 * hills(at.flicker, flicker));
+                const auto value = float(most * bright);
                 for (int k = 0; k < 3; ++k)
                     out[k] += value * (.45f + .55f * colour.part[k]);
+                out += 3;
             }
         };
         inParts(from, top, [&](int first, int last) {
@@ -261,14 +284,14 @@ void Keyboard::shine(const QList<Sounding> &sounding, double time) {
         for (int k = 0; k < 3; ++k)
             glow[x * 3 + k] = float(bar * glow[x * 3 + k] + calm * own.part[k]);
     }
-    const auto rows = [&](int first, int last) {
+    const auto rows = [&, shining = glow.constData()](int first, int last) {
         for (int y = first; y < last; ++y) {
             const double up = edge - (y + .5) / unit, far = std::abs(up);
             const auto wide = float((up > 0 ? .5 : .75) * std::exp(-far / (up > 0 ? 9 : 7)) +
                                     (up > 0 ? .3 : .22) * std::exp(-far / (up > 0 ? 44 : 20)));
             auto out = lit + qsizetype(y - from) * width * 3;
             for (int x = 0; x < width * 3; ++x)
-                out[x] += wide * glow[x];
+                out[x] += wide * shining[x];
             if (up < -7 || up > 60)
                 continue;
             for (int x = 0; x < width; ++x) {
@@ -285,9 +308,11 @@ void Keyboard::shine(const QList<Sounding> &sounding, double time) {
 }
 
 // Every note sends up puffs that grow, drift and fall to pieces.
-void Keyboard::smoke(const QList<Sounding> &sounding) {
+void Keyboard::smoke(const QList<Sounding> &sounding, int first, int last) {
     const double much = piano.smoke / usual, edge = top / unit, half = unit / 2;
-    const int columns = width / 2 + 1, rows = (to - from) / 2 + 1;
+    const int columns = width / 2 + 1;
+    const auto hazy = haze.data();
+    std::vector<int> places; // in the picture of the smoke, by the columns
     for (const auto &[index, since, over] : sounding) {
         const auto &note = notes[index];
         const auto &key = keys[size_t(note.key - Note::lowest)];
@@ -310,20 +335,28 @@ void Keyboard::smoke(const QList<Sounding> &sounding) {
             const double across = (17 + 46 * part + 10 * any(4)) * half;
             const double high = across * (2.3 - .8 * part), worn = part * .3 + .08;
             const int left = qMax(0, int(x - across)), right = qMin(columns - 1, int(x + across));
-            const int up = qMax(0, int(y - high)), low = qMin(rows - 1, int(y + high));
+            const int up = qMax(first, int(y - high)), low = qMin(last - 1, int(y + high));
+            if (up > low)
+                continue;
             const float *puff = puffs.constData() + int(any(5) * puffKinds) * puffSize * puffSize;
             const double turned = any(6) < .5 ? -1 : 1;
+            float shares[3];
+            for (int k = 0; k < 3; ++k)
+                shares[k] = .55f + .45f * colour.part[k];
+            places.clear();
+            for (int column = left; column <= right; ++column) {
+                const double u = turned * (column - x) / across;
+                places.push_back(qBound(0, int((u + 1) * puffSize / 2), puffSize - 1));
+            }
             for (int row = up; row <= low; ++row) {
                 const int v = qBound(0, int(((row - y) / high + 1) * puffSize / 2), puffSize - 1);
-                auto out = haze.data() + (qsizetype(row) * columns + left) * 3;
-                for (int column = left; column <= right; ++column, out += 3) {
-                    const double u = turned * (column - x) / across;
-                    const int at = qBound(0, int((u + 1) * puffSize / 2), puffSize - 1);
-                    const double value = puff[v * puffSize + at] - worn;
-                    if (value <= 0)
-                        continue;
-                    for (int k = 0; k < 3; ++k)
-                        out[k] += float(value * power * 1.75) * (.55f + .45f * colour.part[k]);
+                auto out = hazy + (qsizetype(row) * columns + left) * 3;
+                const auto line = puff + v * puffSize;
+                for (const int at : places) {
+                    if (const double value = line[at] - worn; value > 0)
+                        for (int k = 0; k < 3; ++k)
+                            out[k] += float(value * power * 1.75) * shares[k];
+                    out += 3;
                 }
             }
         }
@@ -385,18 +418,32 @@ void Keyboard::paint(QImage &image, const Ground &ground, const Sheet &score, in
     if (turn != keyTurn)
         mixColours(turn);
     const auto sounding = around(scoreMs - piano.shift);
-    press(image, sounding);
-    light.fill(0);
-    haze.fill(0);
-    shine(sounding, ms / 1000.);
-    if (piano.solid)
-        illuminate(sounding);
-    if (piano.smoke)
-        smoke(sounding);
-    if (piano.sparks) {
-        sparks(sounding);
-        motes(ms / 1000.);
-    }
+    const auto held = heldBy(sounding);
+    // The keys, the smoke and the light have a picture each and do not need to wait for
+    // the others.
+    each(3, 3, [&](int part) {
+        if (part == 2)
+            press(image, held);
+        if (part == 1 && piano.smoke) {
+            haze.fill(0);
+            inParts(0, (to - from) / 2 + 1, [&](int first, int last) { smoke(sounding, first, last); });
+        }
+        if (part)
+            return;
+        inParts(from, to, [&, lit = light.data()](int first, int last) {
+            std::fill(lit + qsizetype(first - from) * width * 3, lit + qsizetype(last - from) * width * 3,
+                      0.f);
+        });
+        shine(sounding, ms / 1000.);
+        if (piano.solid) {
+            sink(held);
+            illuminate(sounding);
+        }
+        if (piano.sparks) {
+            sparks(sounding);
+            motes(ms / 1000.);
+        }
+    });
     // Much light turns every colour to white, as in a photograph.
     constexpr int steps = 512, bright = 6 * steps;
     static const auto dims = [] {
@@ -409,34 +456,48 @@ void Keyboard::paint(QImage &image, const Ground &ground, const Sheet &score, in
     const int columns = width / 2 + 1;
     const auto pixels = image.bits(); // makes a copy if needed, before there are helpers
     const auto rows = [&](int first, int last) {
-        QVector<float> veil(columns * 3);
+        std::vector<float> veil(size_t(columns) * 4);
         for (int y = first; y < last; ++y) {
             auto out = reinterpret_cast<QRgb *>(pixels + y * image.bytesPerLine());
             if (y < top) // the score is printed again on top of the light
                 std::memcpy(out, ground.image.constScanLine(y), size_t(width) * sizeof(QRgb));
-            const double at = qMax(0., (y - from) / 2. - .25);
-            const int upper = int(at), lower = qMin(upper + 1, (to - from) / 2);
-            const auto share = float(at - upper);
-            const float *above = haze.constData() + qsizetype(upper) * columns * 3;
-            const float *below = haze.constData() + qsizetype(lower) * columns * 3;
-            for (int i = 0; i < columns * 3; ++i)
-                veil[i] = above[i] + (below[i] - above[i]) * share;
+            if (piano.smoke) {
+                const double at = qMax(0., (y - from) / 2. - .25);
+                const int upper = int(at), lower = qMin(upper + 1, (to - from) / 2);
+                const auto share = _mm_set1_ps(float(at - upper));
+                const float *above = haze.constData() + qsizetype(upper) * columns * 3;
+                const float *below = haze.constData() + qsizetype(lower) * columns * 3;
+                for (int i = 0; i < columns; ++i) {
+                    const auto a = _mm_loadu_ps(above + i * 3), b = _mm_loadu_ps(below + i * 3);
+                    _mm_storeu_ps(&veil[size_t(i) * 4],
+                                  _mm_add_ps(a, _mm_mul_ps(_mm_sub_ps(b, a), share)));
+                }
+            }
             const float *in = light.constData() + qsizetype(y - from) * width * 3;
             for (int x = 0; x < width; ++x, in += 3) {
-                const int left = x / 2, right = qMin(left + 1, columns - 1);
-                int dim[3];
-                for (int k = 0; k < 3; ++k) {
-                    const float a = veil[left * 3 + k], b = veil[right * 3 + k];
-                    const float sum = in[k] + (x & 1 ? (a + b) / 2 : a);
-                    dim[k] = dims[size_t(qMin(int(sum * steps + .5f), bright))];
+                auto sum = _mm_loadu_ps(in); // red, green, blue and something else
+                if (piano.smoke) {
+                    const int left = x / 2, right = qMin(left + 1, columns - 1);
+                    auto smoky = _mm_loadu_ps(&veil[size_t(left) * 4]);
+                    if (x & 1)
+                        smoky = _mm_mul_ps(_mm_add_ps(smoky, _mm_loadu_ps(&veil[size_t(right) * 4])),
+                                           _mm_set1_ps(.5f));
+                    sum = _mm_add_ps(sum, smoky);
                 }
-                if ((dim[0] & dim[1] & dim[2]) == 65536)
-                    continue;
+                sum = _mm_add_ps(_mm_mul_ps(sum, _mm_set1_ps(steps)), _mm_set1_ps(.5f));
+                const auto step = _mm_cvttps_epi32(_mm_min_ps(sum, _mm_set1_ps(bright)));
+                if ((_mm_movemask_ps(_mm_castsi128_ps(_mm_cmpeq_epi32(step, _mm_setzero_si128()))) & 7) ==
+                    7)
+                    continue; // no light
+                alignas(16) int at[4];
+                _mm_store_si128(reinterpret_cast<__m128i *>(at), step);
                 const auto lit = [](int part, int left) {
                     return 255 - (((255 - part) * left + 32768) >> 16);
                 };
-                out[x] = qRgb(lit(qRed(out[x]), dim[0]), lit(qGreen(out[x]), dim[1]),
-                              lit(qBlue(out[x]), dim[2]));
+                const QRgb dark = out[x];
+                out[x] =
+                    qRgb(lit(qRed(dark), dims[size_t(at[0])]), lit(qGreen(dark), dims[size_t(at[1])]),
+                         lit(qBlue(dark), dims[size_t(at[2])]));
             }
         }
     };

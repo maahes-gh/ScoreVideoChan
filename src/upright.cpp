@@ -3,6 +3,7 @@
 #include "designs.h"
 #include "lettering.h"
 #include "pace.h"
+#include "passage.h"
 
 namespace {
 constexpr int wide = Shorts::size.width(), high = Shorts::size.height();
@@ -104,9 +105,9 @@ Upright::~Upright() = default;
 Colours Upright::Light::colours(int chosen) const { return {tone(), accent, chosen ? chosen : colour}; }
 
 // The colours of the video in the last picture, or others for letters of the other kind.
-Upright::Light Upright::lightOf(const Plan &plan, const Shorts &shorts) const {
+Upright::Light Upright::lightOf(const Plan &plan, int act, const Shorts &shorts) const {
     static const auto white = groundOf(Backdrop{}, {16, 9});
-    const auto &around = plan.edit.plain() ? white : *renderer.behind();
+    const auto &around = plan.edit.plain() ? white : *renderer.behind(act);
     bool dark = around.tone.dark;
     auto paper = around.tone.paper;
     if (shorts.ink != Backdrop::Automatic && dark != (shorts.ink == Backdrop::White)) {
@@ -118,33 +119,33 @@ Upright::Light Upright::lightOf(const Plan &plan, const Shorts &shorts) const {
 }
 
 void Upright::prepareTexts(const Shorts &shorts, const Light &light) {
-    if (!texts.isNull() && sameWords(shorts, written) && light == writtenIn)
+    if (!on->texts.isNull() && sameWords(shorts, on->written) && light == on->writtenIn)
         return;
     const auto placed = placeTexts(shorts, placeOf(shorts));
     for (size_t i = 0; i < placed.size(); ++i)
-        found[i] = placed[i].spot;
-    lines.clear();
+        on->spots[i] = placed[i].spot;
+    on->lines.clear();
     if (const auto &title = placed[0]; !title.lines.empty()) {
         const auto &area = title.spot.area;
         double y = area.top() - title.lines.front().ink.top();
         for (const auto &line : title.lines) {
             const double x = area.left() + (area.width() - line.ink.width()) * title.spot.align / 2;
-            lines.append(QRectF(x, y + line.ink.top(), line.ink.width(), line.ink.height()));
+            on->lines.append(QRectF(x, y + line.ink.top(), line.ink.width(), line.ink.height()));
             y += title.height;
         }
     }
-    texts = emptyLayer(Shorts::size);
-    QPainter painter(&texts);
+    on->texts = emptyLayer(Shorts::size);
+    QPainter painter(&on->texts);
     paintText(painter, textLayer(placed, light.ink, Shorts::size), light.paper, .8);
-    written = shorts;
-    writtenIn = light;
+    on->written = shorts;
+    on->writtenIn = light;
 }
 
 void Upright::prepareGround(const QImage &video, const Backdrop &drop, const Shorts &shorts,
                             const QColor &paper) {
     const bool again = shorts.behind == Shorts::Enlarged;
-    const bool same = again ? video.cacheKey() == source : drop == usedBehind;
-    if (!ground.isNull() && same && sameGround(shorts, used) && paper == usedPaper)
+    const bool same = again ? video.cacheKey() == on->source : drop == on->usedBehind;
+    if (!on->ground.isNull() && same && sameGround(shorts, on->used) && paper == on->usedPaper)
         return;
     // The part of the video that fills the picture from its middle
     const double scale = double(high) / video.height() * shorts.zoom / 100;
@@ -160,20 +161,21 @@ void Upright::prepareGround(const QImage &video, const Backdrop &drop, const Sho
             part * (1 - shorts.strength / 100.) * (1 - std::abs(light)) + (light > 0 ? 255 * light : 0);
         return shows < 1 ? qBound(0, qRound(value / (1 - shows)), 255) : 0;
     };
-    ground = softened(middle, Shorts::size, again ? shorts.blur / 100. * .03 * high : 0,
-                      QColor(mixed(paper.red()), mixed(paper.green()), mixed(paper.blue())), 1 - shows);
-    source = video.cacheKey();
-    used = shorts;
-    usedBehind = drop;
-    usedPaper = paper;
+    on->ground =
+        softened(middle, Shorts::size, again ? shorts.blur / 100. * .03 * high : 0,
+                 QColor(mixed(paper.red()), mixed(paper.green()), mixed(paper.blue())), 1 - shows);
+    on->source = video.cacheKey();
+    on->used = shorts;
+    on->usedBehind = drop;
+    on->usedPaper = paper;
 }
 
 // Everything that lies still between the ground and the video.
 void Upright::prepareUnder(const Shorts &shorts, const Light &light) {
-    if (!under.isNull() && sameShapes(shorts, decorated) && light == decoratedIn)
+    if (!on->under.isNull() && sameShapes(shorts, on->decorated) && light == on->decoratedIn)
         return;
-    under = emptyLayer(Shorts::size);
-    QPainter painter(&under);
+    on->under = emptyLayer(Shorts::size);
+    QPainter painter(&on->under);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.save();
     painter.scale(pixels, pixels);
@@ -181,8 +183,8 @@ void Upright::prepareUnder(const Shorts &shorts, const Light &light) {
     painter.restore();
     paintShadow(painter, shorts, placeOf(shorts));
     paintRim(painter, shorts, light);
-    decorated = shorts;
-    decoratedIn = light;
+    on->decorated = shorts;
+    on->decoratedIn = light;
 }
 
 void Upright::decorate(QPainter &painter, const Shorts &shorts, const Light &light) {
@@ -190,10 +192,10 @@ void Upright::decorate(QPainter &painter, const Shorts &shorts, const Light &lig
     const auto upper = [](const QRectF &box) {
         return QRectF(box.topLeft() / pixels, box.size() / pixels);
     };
-    const auto video = upper(placeOf(shorts)), title = upper(found[Thumbnail::Title].area);
+    const auto video = upper(placeOf(shorts)), title = upper(on->spots[Thumbnail::Title].area);
     auto words = title;
     if (shorts.place != Shorts::Around)
-        words |= upper(found[Thumbnail::Subtitle].area);
+        words |= upper(on->spots[Thumbnail::Subtitle].area);
     const Opening none{.motion = Opening::still};
     const auto colours = light.colours(shorts.colour);
     store->tidy();
@@ -207,7 +209,7 @@ void Upright::decorate(QPainter &painter, const Shorts &shorts, const Light &lig
                              colours.accent);
         break;
     case Decors::Marker:
-        for (const auto &line : lines) {
+        for (const auto &line : on->lines) {
             const auto box = upper(line);
             painter.fillRect(QRectF(box.left() - 26, box.bottom() - box.height() * .38, box.width() + 52,
                                     box.height() * .5),
@@ -317,24 +319,22 @@ void Upright::paintRim(QPainter &painter, const Shorts &shorts, const Light &lig
     }
 }
 
-QImage Upright::frame(const Plan &plan, const Shorts &shorts, int ms) {
-    if (plan.outro > 0 && ms >= plan.musicEnd())
-        return finale(plan, shorts, ms);
+QImage Upright::compose(const QImage &video, const Plan &plan, int act, const Shorts &shorts) {
+    if (on->act != act)
+        on = &arounds[on == &arounds[0]];
+    on->act = act;
     const auto place = placeOf(shorts);
-    const auto video = renderer.frame(plan, ms, int(place.width()));
-    // Without a piano, most pictures are the same as the one before.
-    if (!last.isNull() && video.cacheKey() == shown && shorts == shownWith)
-        return last;
-    const auto light = lightOf(plan, shorts);
+    const auto light = lightOf(plan, act, shorts);
     prepareGround(video, plan.edit.backdrop, shorts, light.paper);
     prepareTexts(shorts, light);
-    found[Thumbnail::Figure] = {place, shorts.video.zoom};
-    QImage image = ground;
+    on->spots[Thumbnail::Figure] = {place, shorts.video.zoom};
+    found = on->spots;
+    QImage image = on->ground;
     QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing);
     if (shorts.frame || shorts.decor) {
         prepareUnder(shorts, light);
-        painter.drawImage(0, 0, under);
+        painter.drawImage(0, 0, on->under);
     } else {
         paintShadow(painter, shorts, place);
     }
@@ -348,11 +348,33 @@ QImage Upright::frame(const Plan &plan, const Shorts &shorts, int ms) {
     } else {
         painter.drawImage(place.topLeft(), video);
     }
-    painter.drawImage(0, 0, texts);
-    painter.end();
+    painter.drawImage(0, 0, on->texts);
+    return image;
+}
+
+QImage Upright::frame(const Plan &plan, const Shorts &shorts, int ms) {
+    if (plan.outro > 0 && ms >= plan.musicEnd())
+        return finale(plan, shorts, ms);
+    const auto video = renderer.frame(plan, ms, int(placeOf(shorts).width()));
+    // Without a piano, most pictures are the same as the one before.
+    if (!last.isNull() && video.cacheKey() == shown && shorts == shownWith)
+        return last;
+    const auto change = plan.change(ms);
+    const auto with = [&](int index) {
+        const int act = plan.actOf(index);
+        return compose(video, plan.part(act), act, shorts);
+    };
+    if (change && plan.crosses(change)) { // what lies around the video fades
+        const auto before = with(change.from);
+        last = with(change.to);
+        const Crossing fade;
+        Passage(fade, {}, double(ms - change.start) / change.length, high).draw(last, before);
+    } else {
+        last = with(plan.index(ms));
+    }
     shown = video.cacheKey();
     shownWith = shorts;
-    return last = image;
+    return last;
 }
 
 // A thumbnail with an image that is gone would stop an export at its very end.
@@ -378,19 +400,20 @@ QImage Upright::finale(const Plan &plan, const Shorts &shorts, int ms) {
     const int end = qMax(plan.from, plan.musicEnd() - 1);
     if (leaving.ms != end || !(leaving.shorts == shorts) || !(leaving.edit == plan.edit))
         leaving = {frame(plan, shorts, end), plan.edit, shorts, end};
-    if (const auto &drop = plan.edit.backdrop; !behind.ground || !(behind.drop == drop))
+    if (const auto &drop = plan.edit.look(plan.act(end)).backdrop;
+        !behind.ground || !(behind.drop == drop))
         behind = {drop, std::make_unique<Ground>(groundOf(drop, Shorts::size))};
     const auto thumb = shorts.finale.picture ? poster(plan) : QImage();
     auto design = shorts.finale;
     if (!design.colour)
         design.colour = plan.edit.opening.colour;
     QImage card = behind.ground->image;
-    QPainter on(&card);
-    on.scale(pixels, pixels);
+    QPainter drawing(&card);
+    drawing.scale(pixels, pixels);
     store->tidy();
-    paintFinale(on, *store, design, shorts, qMax(0., seconds - comes * .45),
+    paintFinale(drawing, *store, design, shorts, qMax(0., seconds - comes * .45),
                 plan.outro / 1000. - comes * .45, behind.ground->tone, behind.ground->accent, thumb);
-    on.end();
+    drawing.end();
     found = {};
     if (part >= 1)
         return card;

@@ -93,8 +93,7 @@ void ShortsDialog::setFull(bool on) {
     if (on == bool(full))
         return;
     if (!on) {
-        std::exchange(full, nullptr)->deleteLater();
-        activateWindow();
+        std::exchange(full, nullptr)->leaveTo(canvas);
         return;
     }
     full = new FullScreen(this);
@@ -102,12 +101,9 @@ void ShortsDialog::setFull(bool on) {
     full->toggle = [this] { player.toggle(); };
     full->leave = [this] { setFull(false); };
     full->seek = [this](int ms) { player.seek(shown.from + ms); };
-    full->canvas->show(canvas->image());
     full->setPlaying(player.playing());
     follow();
-    full->setScreen(screen());
-    full->showFullScreen();
-    full->setFocus();
+    full->open(canvas);
 }
 
 // Whether the space bar or an arrow key belongs to what has the focus.
@@ -163,7 +159,7 @@ void ShortsDialog::buildSettings(QVBoxLayout *layout) {
     };
     templates->chosen = [this](const Edit &edit, const Templates::Look &) {
         settings = edit.shorts;
-        canvas->blend();
+        canvas->dress();
         showSettings();
     };
     templates->kept = [this](const QString &key) {
@@ -330,11 +326,8 @@ void ShortsDialog::addFinale(QVBoxLayout *layout) {
     auto look = needed(new QPushButton(say("試す", "Try it")));
     look->setAutoDefault(false);
     look->setToolTip(say("範囲の終わりから再生します。", "Plays from the end of the part."));
-    connect(look, &QPushButton::clicked, this, [this] {
-        player.pause();
-        player.seek(qMax(shown.from, shown.musicEnd() - 1000));
-        player.toggle();
-    });
+    connect(look, &QPushButton::clicked, this,
+            [this] { player.playFrom(qMax(shown.from, shown.musicEnd() - 1000)); });
     form->addRow(look);
     form->addRow(hintOf(say(
         "矢印は、Shortsの画面で「関連動画」のリンクが出る左下を指します。投稿したあと、YouTube "
@@ -462,6 +455,7 @@ void ShortsDialog::refresh() {
     shown.edit.fps = fps(); // for going on by one frame
     player.pos = qBound(shown.from, player.pos, shown.to - 1);
     follow();
+    part->setTail(shown.outro);
     auto first = usual();
     first.origin = settings.origin;
     templates->refresh(settings == first);

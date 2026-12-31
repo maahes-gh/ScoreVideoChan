@@ -75,7 +75,7 @@ void ThumbnailDialog::buildSettings(QVBoxLayout *layout) {
         settings = edit.cover;
         if (!settings.figure.isEmpty() && settings.figure != recorded.figure)
             figureFolder = QFileInfo(settings.figure).absolutePath();
-        canvas->blend();
+        canvas->dress();
         showSettings();
     };
     templates->kept = [this](const QString &key) {

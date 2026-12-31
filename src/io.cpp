@@ -19,6 +19,15 @@ static QByteArray digest(QString file) {
     return h.result().toHex();
 }
 
+// What this program and its own Qt agree on must not reach others that are made with Qt.
+static void start(QProcess &proc, const QString &exe, const QStringList &args) {
+    auto env = QProcessEnvironment::systemEnvironment();
+    for (const auto name : {"QT_QPA_PLATFORM", "QT_PLUGIN_PATH", "QT_MEDIA_BACKEND"})
+        env.remove(name);
+    proc.setProcessEnvironment(env);
+    proc.start(exe, args);
+}
+
 static void finish(QProcess &proc, Progress &prog, int timeout) {
     QElapsedTimer timer;
     timer.start();
@@ -39,7 +48,7 @@ static void finish(QProcess &proc, Progress &prog, int timeout) {
 void runTool(const QString &exe, const QStringList &args, Progress &prog, int timeout) {
     prog.check();
     QProcess proc;
-    proc.start(exe, args);
+    start(proc, exe, args);
     if (!proc.waitForStarted())
         throw say("%1を起動できません。「設定」で指定した場所を確認してください。",
                   "%1 could not be started. Check its location in Settings.")
@@ -114,6 +123,27 @@ static QJsonValue stripEffects(const QJsonValue &value, int &removed) {
     return result;
 }
 
+// One file of a score, with another size than it should have if it cannot be read
+static QByteArray unpack(QZipReader &from, const QZipReader::FileInfo &info) {
+    const auto data = from.fileData(info.filePath);
+    // Qt looks names up in the local code page even when they are UTF-8.
+    return data.size() == info.size ? data
+                                    : from.fileData(QString::fromLocal8Bit(info.filePath.toUtf8()));
+}
+
+// The notation itself, or nothing
+static QByteArray notationOf(const QString &score) {
+    if (score.endsWith(".mscx", Qt::CaseInsensitive)) {
+        QFile file(score);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    }
+    QZipReader from(score);
+    for (const auto &info : from.fileInfoList()) // single parts are in folders
+        if (info.isFile && info.filePath.endsWith(".mscx") && !info.filePath.contains('/'))
+            return unpack(from, info);
+    return {};
+}
+
 QString withoutEffects(const QString &score, const QString &copy) {
     const QString settings = "audiosettings.json";
     QZipReader from(score);
@@ -127,10 +157,7 @@ QString withoutEffects(const QString &score, const QString &copy) {
     for (const auto &info : from.fileInfoList()) {
         if (!info.isFile)
             continue;
-        auto data = from.fileData(info.filePath);
-        // Qt looks names up in the local code page even when they are UTF-8.
-        if (data.size() != info.size)
-            data = from.fileData(QString::fromLocal8Bit(info.filePath.toUtf8()));
+        const auto data = unpack(from, info);
         if (data.size() != info.size)
             throw say("音声を作る準備に失敗しました。", "Preparing the audio failed.");
         to.addFile(info.filePath, info.filePath == settings ? QJsonDocument(clean).toJson() : data);
@@ -174,11 +201,7 @@ void Import::run(const QStringList &args) const {
     prog.check();
     QProcess proc;
     proc.setWorkingDirectory(dir.path());
-    auto env = QProcessEnvironment::systemEnvironment();
-    env.remove("QT_QPA_PLATFORM");
-    env.remove("QT_PLUGIN_PATH");
-    proc.setProcessEnvironment(env);
-    proc.start(tools.engine, args);
+    start(proc, tools.engine, args);
     if (!proc.waitForStarted())
         throw say("楽譜作成ソフトを起動できません。「設定」で指定した場所を確認してください。",
                   "The notation program could not be started. Check its location in Settings.");
@@ -251,7 +274,11 @@ void Import::readNotation() {
     a.credits = readCredits(file("musicxml"));
     const auto numbers = readNumbers(file("musicxml"));
     readPages(a, pages.values(), file("mpos"), numbers);
-    readMusic(a.music, file("musicxml"), int(numbers.size()));
+    readMusic(a.music, file("musicxml"), int(numbers.size()), notationOf(a.source));
+    // One that is hidden is not on the page, but its system still begins a section.
+    for (const auto &mark : a.music.marks)
+        if (const int at = a.music.bars[a.music.barAt(mark.ms)].index; at < a.measures.size())
+            a.systems[a.measures[at].system].rehearsal = true;
     readSteps(a, file("spos"));
     try {
         a.notes = readMidi(file("mid"));
@@ -491,7 +518,8 @@ QString exportVideo(const Film &film, Progress &prog) {
     auto tmp = dir.filePath("video.mp4");
     const int fps = edit.fps, count = int((qint64(plan.to - plan.from) * fps + 999) / 1000);
     QProcess proc;
-    proc.start(exe, encoderArguments(plan, shorts ? Shorts::size : QSize(1920, 1080), sound, count, tmp));
+    start(proc, exe,
+          encoderArguments(plan, shorts ? Shorts::size : QSize(1920, 1080), sound, count, tmp));
     if (!proc.waitForStarted())
         throw say("FFmpegを起動できません。「設定」で指定した場所を確認してください。",
                   "FFmpeg could not be started. Check its location in Settings.");
@@ -603,55 +631,50 @@ static QString absoluteFrom(const QDir &dir, const QString &name) {
     return name.isEmpty() ? QString() : QDir::cleanPath(dir.absoluteFilePath(name));
 }
 
-QJsonObject encodeEdit(const Edit &e, const QDir &dir) {
-    auto map = [](const auto &values) {
-        QJsonObject obj;
-        for (auto it = values.begin(); it != values.end(); ++it) {
-            auto key = QString::number(it.key());
-            if constexpr (std::is_same_v<std::decay_t<decltype(it.value())>, Pose>)
-                obj[key] = encodePose(it.value());
-            else
-                obj[key] = it.value();
-        }
-        return obj;
-    };
-    auto image = [&](const QString &file) {
-        const auto name = Gallery::toProject(file);
-        return name.isEmpty() ? relativeTo(dir, file) : name;
-    };
-    QJsonObject obj{{"schemaVersion", 2},
-                    {"introMs", e.intro},
-                    {"cutPercent", e.boundary},
-                    {"margin", e.margin},
-                    {"systems", e.count},
-                    {"rehearsalFirst", e.markFirst},
-                    {"fadeMs", e.fade},
-                    {"fps", e.fps},
-                    {"base", encodePose(e.base)},
-                    {"groups", map(e.groups)},
-                    {"offsets", map(e.offsets)},
-                    {"poses", map(e.poses)},
-                    {"keys", map(e.keys)},
-                    {"motionMs", e.motion},
-                    {"titleZoom", e.titleZoom},
-                    {"audio", relativeTo(dir, e.audioPath)},
-                    {"audioStartMs", e.audioStart},
-                    {"audioEndMs", e.audioEnd},
-                    {"mask", image(e.maskPath)},
-                    {"reverse", e.reverse},
-                    {"travel", e.travel},
-                    {"pace", e.pace},
-                    {"sheets", e.sheets},
-                    {"fadeIn", e.fadeIn},
-                    {"fadeOut", e.fadeOut}};
+// The path of an image, or its name if it is one of the program or of the user's own list.
+static QString imageName(const QDir &dir, const QString &file) {
+    const auto name = Gallery::toProject(file);
+    return name.isEmpty() ? relativeTo(dir, file) : name;
+}
+
+template <class T> static QJsonObject encodeMap(const QMap<int, T> &values) {
+    QJsonObject obj;
+    for (auto it = values.begin(); it != values.end(); ++it)
+        if constexpr (std::is_same_v<T, Pose>)
+            obj[QString::number(it.key())] = encodePose(it.value());
+        else
+            obj[QString::number(it.key())] = it.value();
+    return obj;
+}
+
+static void encodeCrossing(QJsonObject &obj, const Crossing &c, const QDir &dir) {
+    obj["fadeMs"] = c.fade;
+    obj["mask"] = imageName(dir, c.maskPath);
+    obj["reverse"] = c.reverse;
+    obj["travel"] = c.travel;
+    obj["pace"] = c.pace;
+    obj["sheets"] = c.sheets;
+}
+
+static void encodeLook(QJsonObject &obj, const Appearance &e, const QDir &dir) {
+    encodeCrossing(obj, e, dir);
+    obj["margin"] = e.margin;
+    obj["systems"] = e.count;
+    obj["rehearsalFirst"] = e.markFirst;
+    obj["base"] = encodePose(e.base);
+    obj["groups"] = encodeMap(e.groups);
+    obj["offsets"] = encodeMap(e.offsets);
+    obj["poses"] = encodeMap(e.poses);
+    obj["motionMs"] = e.motion;
     if (const auto &f = e.flow; !(f == Flow{}))
         obj["flow"] =
             QJsonObject{{"on", f.on},     {"ahead", f.ahead}, {"light", f.light}, {"place", f.place},
                         {"tint", f.tint}, {"past", f.past},   {"lines", f.lines}, {"edges", f.edges}};
     if (const auto &b = e.backdrop; !(b == Backdrop{}))
-        obj["backdrop"] = QJsonObject{
-            {"mesh", b.mesh}, {"picture", image(b.picture)}, {"blur", b.blur}, {"strength", b.strength},
-            {"ink", b.ink},   {"dynamics", b.dynamics},      {"keys", b.keys}, {"sway", b.sway}};
+        obj["backdrop"] = QJsonObject{{"mesh", b.mesh}, {"picture", imageName(dir, b.picture)},
+                                      {"blur", b.blur}, {"strength", b.strength},
+                                      {"ink", b.ink},   {"dynamics", b.dynamics},
+                                      {"keys", b.keys}, {"sway", b.sway}};
     if (const auto &p = e.piano; !(p == Piano{}))
         obj["piano"] = QJsonObject{{"shown", p.on},          {"midi", relativeTo(dir, p.midi)},
                                    {"shiftMs", p.shift},     {"height", p.height},
@@ -660,18 +683,53 @@ QJsonObject encodeEdit(const Edit &e, const QDir &dir) {
                                    {"smoke", p.smoke},       {"taller", p.taller},
                                    {"brighter", p.brighter}, {"keys", p.keys},
                                    {"solid", p.solid}};
-    if (const auto &o = e.opening; !(o == Opening{}))
-        obj["opening"] =
-            QJsonObject{{"design", o.design}, {"motion", o.motion},     {"colour", o.colour},
-                        {"font", o.japanese}, {"latinFont", o.latin},   {"named", o.named},
-                        {"title", o.title},   {"subtitle", o.subtitle}, {"credit", o.credit},
-                        {"maker", o.maker},   {"icon", image(o.icon)},  {"iconShape", o.shape}};
-    if (!(e.ending == Ending{}))
-        obj["endCard"] = encodeEnding(e.ending);
     if (!e.origin.isEmpty())
         obj["template"] = e.origin;
+}
+
+QJsonObject encodeEdit(const Edit &e, const QDir &dir) {
+    QJsonObject obj{{"schemaVersion", 2},
+                    {"introMs", e.intro},
+                    {"cutPercent", e.boundary},
+                    {"fps", e.fps},
+                    {"keys", encodeMap(e.keys)},
+                    {"titleZoom", e.titleZoom},
+                    {"audio", relativeTo(dir, e.audioPath)},
+                    {"audioStartMs", e.audioStart},
+                    {"audioEndMs", e.audioEnd},
+                    {"fadeIn", e.fadeIn},
+                    {"fadeOut", e.fadeOut}};
+    encodeLook(obj, e, dir);
+    QJsonArray acts;
+    for (const auto &act : e.acts) {
+        QJsonObject each{{"ms", act.ms}};
+        encodeLook(each, act, dir);
+        if (act.own) {
+            QJsonObject way;
+            encodeCrossing(way, act.entrance, dir);
+            each["entrance"] = way;
+        }
+        acts.append(each);
+    }
+    if (!acts.isEmpty())
+        obj["acts"] = acts;
+    if (const auto &o = e.opening; !(o == Opening{}))
+        obj["opening"] = QJsonObject{{"design", o.design},
+                                     {"motion", o.motion},
+                                     {"colour", o.colour},
+                                     {"font", o.japanese},
+                                     {"latinFont", o.latin},
+                                     {"named", o.named},
+                                     {"title", o.title},
+                                     {"subtitle", o.subtitle},
+                                     {"credit", o.credit},
+                                     {"maker", o.maker},
+                                     {"icon", imageName(dir, o.icon)},
+                                     {"iconShape", o.shape}};
+    if (!(e.ending == Ending{}))
+        obj["endCard"] = encodeEnding(e.ending);
     if (const auto &c = e.cover; !(c == Cover{}))
-        obj["thumbnail"] = encodeCover(c, relativeTo(dir, c.figure), image(c.picture));
+        obj["thumbnail"] = encodeCover(c, relativeTo(dir, c.figure), imageName(dir, c.picture));
     if (!(e.extent == Extent{}))
         obj["extent"] = encodeExtent(e.extent);
     if (!(e.shorts == Shorts{}))
@@ -696,6 +754,7 @@ void saveProject(const Assets &a, const Edit &e, const QString &path) {
                   "The project could not be saved. Check the folder.");
 }
 
+constexpr int day = 86400000; // ms
 static QString badProject() {
     return say("プロジェクトの形式に対応していないか、設定の値が正しくありません。",
                "The project has an unknown format or invalid settings.");
@@ -870,7 +929,7 @@ Finale decodeFinale(const QJsonObject &obj) {
 }
 
 static Extent decodeExtent(const QJsonObject &obj) {
-    constexpr int day = 86400000, most = 100000;
+    constexpr int most = 100000;
     const auto measures = obj["measures"], ms = obj["ms"];
     return {num(obj["kind"], Extent::All, Extent::Times), num(measures[0], 0, most),
             num(measures[1], 0, most), num(ms[0], 0, day), num(ms[1], 0, day)};
@@ -924,43 +983,45 @@ static Caption decodeCaption(const QJsonObject &obj) {
     return c;
 }
 
-Edit decodeEdit(const QJsonObject &obj, const QDir &dir) {
-    Edit e;
-    // Version 1 is the .svc.json format without audio, title size and 3-4 systems.
-    const int version = obj.value("schemaVersion").toInt();
-    if (version != 1 && version != 2)
-        throw badProject();
-    auto resolve = [&](const QString &name) { return absoluteFrom(dir, name); };
-    auto image = [&](Gallery::Kind kind, const QString &name) {
-        const auto ours = Gallery::fromProject(kind, name);
-        return ours.isEmpty() ? resolve(name) : ours;
-    };
-    e.intro = num(obj["introMs"], 0, 10000);
-    e.boundary = num(obj["cutPercent"], -1, 99);
+static QString imageFrom(const QDir &dir, Gallery::Kind kind, const QString &name) {
+    const auto ours = Gallery::fromProject(kind, name);
+    return ours.isEmpty() ? absoluteFrom(dir, name) : ours;
+}
+
+template <class T, class F> static QMap<int, T> decodeMap(const QJsonValue &obj, F decode) {
+    QMap<int, T> result;
+    const auto values = obj.toObject();
+    for (auto it = values.begin(); it != values.end(); ++it) {
+        bool ok = false;
+        const int index = it.key().toInt(&ok);
+        if (!ok || index < 0 || index >= day)
+            throw badProject();
+        result[index] = decode(it.value());
+    }
+    return result;
+}
+
+static void decodeCrossing(const QJsonObject &obj, Crossing &c, const QDir &dir) {
+    c.fade = num(obj["fadeMs"], 0, 5000);
+    c.maskPath = imageFrom(dir, Gallery::Transitions, obj["mask"].toString());
+    c.reverse = obj["reverse"].toBool();
+    c.travel = num(obj["travel"].toInt(0), 0, int(travels().size()) - 1);
+    c.sheets = num(obj["sheets"].toInt(0), 0, 2);
+    // Projects from before these settings keep looking the way they did.
+    c.pace = num(obj["pace"].toInt(Edit::Steady), Edit::Lively, Edit::Steady);
+}
+
+static void decodeLook(const QJsonObject &obj, Appearance &e, const QDir &dir) {
+    decodeCrossing(obj, e, dir);
     e.count = num(obj["systems"], 0, 4);
-    e.fade = num(obj["fadeMs"], 0, 5000);
     e.motion = num(obj["motionMs"], 0, 2000);
     e.margin = num(obj["margin"], 0, 240);
-    e.fps = num(obj["fps"], 30, 60);
-    if (e.fps != 30 && e.fps != 60)
-        throw badProject();
     e.base = decodePose(obj["base"]);
-    e.maskPath = image(Gallery::Transitions, obj.value("mask").toString());
-    e.reverse = obj.value("reverse").toBool();
-    e.travel = num(obj["travel"].toInt(0), 0, int(travels().size()) - 1);
-    e.sheets = num(obj["sheets"].toInt(0), 0, 2);
-    // Projects from before these settings keep looking the way they did.
-    e.pace = num(obj["pace"].toInt(Edit::Steady), Edit::Lively, Edit::Steady);
-    e.markFirst = obj.value("rehearsalFirst").toBool(false);
-    e.fadeIn = obj.value("fadeIn").toBool(false);
-    e.fadeOut = obj.value("fadeOut").toBool(false);
-    if (version > 1) {
-        const int day = 86400000;
-        e.titleZoom = num(obj["titleZoom"], 30, 300);
-        e.audioPath = resolve(obj["audio"].toString());
-        e.audioStart = num(obj["audioStartMs"], -day, day);
-        e.audioEnd = num(obj["audioEndMs"], 0, day);
-    }
+    e.markFirst = obj["rehearsalFirst"].toBool(false);
+    e.groups = decodeMap<int>(obj["groups"], [](const auto &value) { return num(value, 1, 4); });
+    e.offsets =
+        decodeMap<int>(obj["offsets"], [](const auto &value) { return num(value, -10000, 10000); });
+    e.poses = decodeMap<Pose>(obj["poses"], [](const auto &value) { return decodePose(value); });
     if (const auto flow = obj["flow"].toObject(); !flow.isEmpty()) {
         // Those from 0.6.0 have only the first four and keep their look.
         const auto part = [&](const char *name, int before, int most) {
@@ -973,23 +1034,59 @@ Edit decodeEdit(const QJsonObject &obj, const QDir &dir) {
     }
     if (const auto backdrop = obj["backdrop"].toObject(); !backdrop.isEmpty()) {
         e.backdrop = decodeBackdrop(backdrop);
-        e.backdrop.picture = image(Gallery::Backgrounds, e.backdrop.picture);
+        e.backdrop.picture = imageFrom(dir, Gallery::Backgrounds, e.backdrop.picture);
     }
     if (const auto piano = obj["piano"].toObject(); !piano.isEmpty()) {
         e.piano = decodePiano(piano);
-        e.piano.midi = resolve(e.piano.midi);
+        e.piano.midi = absoluteFrom(dir, e.piano.midi);
+    }
+    e.origin = obj["template"].toString();
+}
+
+Edit decodeEdit(const QJsonObject &obj, const QDir &dir) {
+    Edit e;
+    // Version 1 is the .svc.json format without audio, title size and 3-4 systems.
+    const int version = obj.value("schemaVersion").toInt();
+    if (version != 1 && version != 2)
+        throw badProject();
+    decodeLook(obj, e, dir);
+    e.intro = num(obj["introMs"], 0, 10000);
+    e.boundary = num(obj["cutPercent"], -1, 99);
+    e.fps = num(obj["fps"], 30, 60);
+    if (e.fps != 30 && e.fps != 60)
+        throw badProject();
+    e.keys = decodeMap<Pose>(obj["keys"], [](const auto &value) { return decodePose(value); });
+    e.fadeIn = obj.value("fadeIn").toBool(false);
+    e.fadeOut = obj.value("fadeOut").toBool(false);
+    if (version > 1) {
+        e.titleZoom = num(obj["titleZoom"], 30, 300);
+        e.audioPath = absoluteFrom(dir, obj["audio"].toString());
+        e.audioStart = num(obj["audioStartMs"], -day, day);
+        e.audioEnd = num(obj["audioEndMs"], 0, day);
+    }
+    for (const auto acts = obj["acts"].toArray(); const auto &value : acts) {
+        const auto each = value.toObject();
+        Act act;
+        decodeLook(each, act, dir);
+        act.ms = num(each["ms"], 0, day);
+        if (const auto way = each["entrance"].toObject(); !way.isEmpty()) {
+            act.own = true;
+            decodeCrossing(way, act.entrance, dir);
+        }
+        if (e.acts.size() >= Act::most)
+            throw badProject();
+        e.acts.append(act);
     }
     if (const auto opening = obj["opening"].toObject(); !opening.isEmpty()) {
         e.opening = decodeOpening(opening);
-        e.opening.icon = image(Gallery::Icons, e.opening.icon);
+        e.opening.icon = imageFrom(dir, Gallery::Icons, e.opening.icon);
     }
     if (const auto ending = obj["endCard"].toObject(); !ending.isEmpty())
         e.ending = decodeEnding(ending);
-    e.origin = obj["template"].toString();
     if (const auto cover = obj["thumbnail"].toObject(); !cover.isEmpty()) {
         e.cover = decodeCover(cover);
-        e.cover.figure = resolve(e.cover.figure);
-        e.cover.picture = image(Gallery::Backgrounds, e.cover.picture);
+        e.cover.figure = absoluteFrom(dir, e.cover.figure);
+        e.cover.picture = imageFrom(dir, Gallery::Backgrounds, e.cover.picture);
     }
     if (const auto extent = obj["extent"].toObject(); !extent.isEmpty())
         e.extent = decodeExtent(extent);
@@ -997,23 +1094,6 @@ Edit decodeEdit(const QJsonObject &obj, const QDir &dir) {
         e.shorts = decodeShorts(shorts);
     if (const auto caption = obj["description"].toObject(); !caption.isEmpty())
         e.caption = decodeCaption(caption);
-    for (QString key : {"groups", "offsets", "poses", "keys"}) {
-        auto values = obj.value(key).toObject();
-        for (auto it = values.begin(); it != values.end(); ++it) {
-            bool ok = false;
-            int index = it.key().toInt(&ok);
-            if (!ok || index < 0 || index >= 86400000)
-                throw badProject();
-            if (key == "groups")
-                e.groups[index] = num(it.value(), 1, 4);
-            else if (key == "offsets")
-                e.offsets[index] = num(it.value(), -10000, 10000);
-            else if (key == "poses")
-                e.poses[index] = decodePose(it.value());
-            else
-                e.keys[index] = decodePose(it.value());
-        }
-    }
     return e;
 }
 

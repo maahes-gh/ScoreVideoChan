@@ -10,6 +10,7 @@ double rush(double part);                        // holds back, rushes across an
 double calm(double part);                        // the same without any haste
 inline double even(double part) { return part; } // for parts with curves of their own
 double spring(double part);                      // goes a little too far first
+double swing(double part); // to one side, to the other and back to 0, weaker each time
 // A soft body that lands: how wide and how high it is, 1 at the end.
 struct Size {
     double wide, high;

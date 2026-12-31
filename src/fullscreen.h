@@ -10,9 +10,13 @@ class FullScreen : public QWidget {
     std::function<void(int ms)> seek;
     void setPlaying(bool);
     void setPos(int ms, int duration);
+    // The picture grows out of the one in the window, and goes back to it.
+    void open(const Canvas *from);
+    void leaveTo(const Canvas *to);
 
   protected:
     void paintEvent(QPaintEvent *) override;
+    void showEvent(QShowEvent *) override;
     void resizeEvent(QResizeEvent *) override;
     void mouseMoveEvent(QMouseEvent *) override;
     void mousePressEvent(QMouseEvent *) override;
@@ -28,4 +32,7 @@ class FullScreen : public QWidget {
     QLabel *stamp = new QLabel;
     QTimer timer;
     bool playing = false;
+    Glide grown{this, 360, Pace::rush, 1}; // how far the picture is on its way
+    QRect small, place;
+    QPixmap window; // what was there before
 };

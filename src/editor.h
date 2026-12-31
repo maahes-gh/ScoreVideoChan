@@ -6,6 +6,7 @@
 #include "player.h"
 #include "savebox.h"
 #include "templatebar.h"
+#include "timeline.h"
 #include "updates.h"
 #include <QFontDatabase>
 #include <QSystemTrayIcon>
@@ -38,7 +39,9 @@ class Editor : public QWidget {
 
   protected:
     void closeEvent(QCloseEvent *) override;
+    void showEvent(QShowEvent *) override;
     void dragEnterEvent(QDragEnterEvent *) override;
+    void dragLeaveEvent(QDragLeaveEvent *) override { canvas->invite(false); }
     void dropEvent(QDropEvent *) override;
     void paintEvent(QPaintEvent *) override;
     bool eventFilter(QObject *, QEvent *) override;
@@ -78,9 +81,20 @@ class Editor : public QWidget {
     SpinBox *addSpin(const QString &, Range, int step, const QString &unit, std::function<void(int)>,
                      const Offer & = {});
     template <class T> using Place = std::function<T &(Edit &)>; // where a setting is kept
-    SpinBox *addField(const QString &, Range, int step, const QString &unit, const Place<int> &);
-    QComboBox *addChoice(const QString &, const QStringList &, const Place<int> &);
-    void addSwitch(QCheckBox *, const Place<bool> &);
+    // Those of the last kind set the way into a part of the piece instead of the part.
+    SpinBox *addField(const QString &, Range, int step, const QString &unit, const Place<int> &,
+                      bool into = false);
+    QComboBox *addChoice(const QString &, const QStringList &, const Place<int> &, bool into = false);
+    void addSwitch(QCheckBox *, const Place<bool> &, bool into = false);
+    // The controls for the way from one screen, or from one part, to the next
+    struct Ways {
+        Picker *picker;
+        QCheckBox *reverse;
+        SpinBox *fade;
+        QComboBox *pace, *sheets;
+        void show(const Crossing &);
+    };
+    Ways addWays(bool into);
     void addWords(const QString &, QLineEdit *, const std::function<QString()> &written,
                   const QString &back, const std::function<void(const QString &, const void *where)> &);
     void showWords(const QList<QPair<QLineEdit *, QString>> &);
@@ -142,11 +156,29 @@ class Editor : public QWidget {
 
     // Editing
     void apply(const Edit &, bool record = true);
-    template <class F> void change(F alter) {
-        auto next = edit;
+    // The panel shows the part of the piece at the current time, and so does what it changes.
+    template <class F> void change(F alter) { changeIn(act(), alter); }
+    template <class F> void changeIn(int at, F alter) {
+        auto next = partOf(edit, at);
         alter(next);
-        apply(next);
+        apply(withPart(edit, at, next));
     }
+    int act() const;                    // the number of that part
+    const Appearance &look() const;     // of it
+    Edit worn(int act) const;           // a part as if the whole piece looked like it
+    Edit whole(const Edit &next) const; // after the part at the current time became this
+    void seekAct(int act);
+    bool divide(int ms);
+    void divideAtMarks(int act);
+    void divideRange();
+    void unite(int act, bool likeLater); // with the one before it
+    void offerActs(QPoint, int ms, int key = -1);
+    Edit lent() const;
+    void changeEntrance(const std::function<void(Edit &)> &);
+    Usual automaticEntrance();
+    void tryEntrance();
+    int snapped(int ms, bool free) const; // of the music, to frames and measures
+    void addKey();
     void remember();
     void history(bool back);
     void changePose(Pose, bool record = true);
@@ -154,7 +186,7 @@ class Editor : public QWidget {
     Pose usualPose() const; // for what is chosen in the list "適用先"
     void splitScene();
     void joinScenes();
-    void chooseTransition(const QString &key);
+    static void chooseTransition(Edit &, const QString &key);
     void chooseBackdrop(const QString &key);
     void changeOpening(const std::function<void(Opening &)> &, const void *typed = nullptr);
     void changeEnding(const std::function<void(Ending &)> &, const void *typed = nullptr);
@@ -177,12 +209,15 @@ class Editor : public QWidget {
     bool usual() const;    // it is like that now
     void reset();
     void tryTransition();
-    void moveBoundary(Timeline::Handle, int scene, int delta, bool free);
+    int landing(Timeline::Handle, int item, int delta, bool free) const;
+    void moveBoundary(Timeline::Handle, int item, int delta, bool free);
+    int carryKey(int key, int to, bool free, bool begins);
     int sceneFirst() const;
 
     // Display
     void refresh();
     void refreshSound();
+    void refreshActs();
     void refreshScore();
     void refreshTitle();
     void refreshEnding();
@@ -207,7 +242,7 @@ class Editor : public QWidget {
     QSystemTrayIcon *tray = nullptr;
     Plan plan;
     Player player{plan};
-    bool updating = false, busy = false, dark = true;
+    bool updating = false, busy = false, dark = true, begun = false;
     bool relinked = false; // a moved file was chosen again and is not saved yet
     bool painting = false, again = false;
     bool replaced = false; // another window took over
@@ -230,18 +265,28 @@ class Editor : public QWidget {
     QFormLayout *form = nullptr;          // of the section that is being built
     QList<FieldLabel *> labels;
     Section *here = nullptr;
-    QLabel *wordmark = new QLabel, *name = new QLabel, *stamp = new QLabel;
+    Wordmark *wordmark = new Wordmark;
+    QLabel *name = new QLabel, *stamp = new QLabel;
     QLabel *lockNote = new QLabel, *audioName = new QLabel, *soundNote = new QLabel,
            *audioNote = new QLabel;
-    Picker *transitions, *backdrops;
-    QComboBox *pace, *sheets;
+    Picker *backdrops;
+    Ways ways, wayIn;             // between screens, and into a part
+    Section *entrance = nullptr;  // has the second ones
+    QLabel *actNote = new QLabel; // which part the panel shows
+    int shownAct = 0;
+    struct Named {
+        Edit look;
+        Timeline::Part part;
+        bool found; // among the templates
+    };
+    QList<Named> named; // the parts on the timeline
     TemplateBar *templates;
     QPushButton *openButton, *saveButton, *setupButton, *exportButton, *updateButton, *undoButton,
         *redoButton, *zoomIn, *zoomOut;
     PlayBar *playBar = new PlayBar(player);
     QPushButton *splitButton, *joinButton, *autoButton, *audioAlign, *audioReset, *removeKey;
     QHash<QPushButton *, QString> shapes; // of the buttons with an icon
-    SpinBox *intro, *boundary, *titleZoom, *margin, *offset, *zoom, *dx, *dy, *motion, *fade;
+    SpinBox *intro, *boundary, *titleZoom, *margin, *offset, *zoom, *dx, *dy, *motion;
     SecondsBox *audioStart = new SecondsBox;
     QFormLayout *scoreForm = nullptr;
     QComboBox *view = new ComboBox, *count, *mode, *noteColour, *lightColour;
@@ -297,7 +342,6 @@ class Editor : public QWidget {
     SpinBox *shift, *tall, *barLight, *beam, *sparks, *smoke;
     QCheckBox *markBox =
         new CheckBox(recommended(say("リハーサルマークを1段目に置く", "Rehearsal marks start a screen")));
-    QCheckBox *reverseBox = new CheckBox(say("反転", "Invert"));
     QCheckBox *fadeInBox = new CheckBox(recommended(say("動画の最初にも使う", "Also at the very start"))),
               *fadeOutBox = new CheckBox(recommended(say("動画の最後にも使う", "Also at the very end")));
 };

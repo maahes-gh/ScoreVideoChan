@@ -13,6 +13,40 @@ static constexpr int cardWidth = 340, corner = 16;
 static constexpr int beat = 200;      // ms
 static constexpr int glimpse = 8'000; // ms that good news stay
 
+// A tick on a disc that jumps up when a video is ready.
+class Exports::Done : public QWidget {
+  public:
+    Done() { setFixedSize(20, 20); }
+    void start() { drawn.to(1); }
+
+  protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.translate(10, 10);
+        const double size = Pace::spring(qMin(1., drawn / .6)),
+                     tick = Pace::calm(qMax(0., drawn - .4) / .6);
+        painter.save();
+        painter.scale(size, size);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(palette().color(QPalette::Accent));
+        painter.drawEllipse(QPointF(), 8.6, 8.6);
+        painter.restore();
+        QPainterPath way(QPointF(-3.9, .2));
+        way.lineTo(-1.2, 2.9);
+        way.lineTo(4, -2.8);
+        QPen pen(Hues::of(false).onGold, 1.9, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        const double length = way.length() / pen.widthF();
+        pen.setDashPattern({qMax(.01, length * tick), length * 2});
+        painter.setPen(pen);
+        if (tick > 0)
+            painter.drawPath(way);
+    }
+
+  private:
+    Glide drawn{this, 520, Pace::even};
+};
+
 Exports::Exports(QWidget *window) : QWidget(window) {
     auto layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -118,7 +152,7 @@ int Exports::hiddenPercent() const {
     int least = -1;
     for (auto job : jobs)
         if (job && job->running && job->hidden)
-            least = least < 0 ? job->bar->value() : qMin(least, job->bar->value());
+            least = least < 0 ? job->percent : qMin(least, job->percent);
     return least;
 }
 
@@ -142,6 +176,7 @@ bool Exports::writes(const QString &file) const {
 
 Exports::Job *Exports::newCard(const Order &order) {
     auto job = new Job;
+    job->done = new Done;
     job->order = order;
     job->setObjectName("job");
     job->setAttribute(Qt::WA_StyledBackground);
@@ -150,12 +185,15 @@ Exports::Job *Exports::newCard(const Order &order) {
     card->setSpacing(6);
     auto top = new QHBoxLayout, bottom = new QHBoxLayout;
     job->words->setWordWrap(true);
+    job->done->hide();
+    top->addWidget(job->done, 0, Qt::AlignVCenter);
     top->addWidget(job->words, 1);
     job->close = iconButton("close", say("隠す (出力は続きます)", "Hide (the export goes on)"));
     top->addWidget(job->close, 0, Qt::AlignTop);
     card->addLayout(top);
     job->bar->setObjectName("thin");
-    job->bar->setRange(0, 100);
+    job->bar->setRange(0, 1000);
+    job->filled.step = [job] { job->bar->setValue(qRound(job->filled * 10)); };
     job->bar->setTextVisible(false);
     job->bar->setFixedHeight(4);
     auto line = new QHBoxLayout;
@@ -224,10 +262,11 @@ void Exports::tell(Job &job) {
     job.words->setText(job.progress->cancel
                            ? say("%1を中止しています", "Cancelling the %1").arg(nameOf(job.order.kind))
                            : say("%1を出力しています", "Exporting the %1").arg(nameOf(job.order.kind)));
-    job.bar->setValue(qMin(99, percent));
+    job.percent = qMin(99, percent);
+    job.filled.to(job.percent);
     // The first frames take longer than the others.
     const auto passed = job.clock.elapsed();
-    const auto done = QString("%1%").arg(job.bar->value());
+    const auto done = QString("%1%").arg(job.percent);
     if (percent < 3 || passed < 3000) {
         job.rest->setText(done);
         return;
@@ -277,5 +316,12 @@ void Exports::end(Job &job) {
     QAccessibleAnnouncementEvent spoken(&job, job.words->text());
     QAccessible::updateAccessibility(&spoken);
     setHidden(job, false);
+    if (good) {
+        job.done->show();
+        QTimer::singleShot(0, &job, [this, &job] { // now it has its place
+            job.done->start();
+            celebrate(window(), job.done->mapTo(window(), job.done->rect().center()));
+        });
+    }
     changed();
 }

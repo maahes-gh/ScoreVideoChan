@@ -32,12 +32,7 @@ void Editor::buildTitle() {
                             [](Edit &e) -> int & { return e.opening.motion; });
     auto row = addRow();
     addButton(
-        row, say("試す", "Try it"),
-        [this] {
-            player.pause();
-            player.seek(0);
-            player.toggle();
-        },
+        row, say("試す", "Try it"), [this] { player.playFrom(0); },
         say("動画の最初から再生します。", "Plays from the beginning of the video."));
     titleNote->setObjectName("hint");
     titleNote->setWordWrap(true);
@@ -107,7 +102,7 @@ void Editor::buildWords() {
     connect(iconChoice, &QPushButton::clicked, this, [this] {
         const auto file = QFileDialog::getOpenFileName(
             this, say("アイコンにする画像を選ぶ", "Choose an image for the icon"),
-            settings.value("iconFolder").toString(), imageFilter());
+            lastFolder("iconFolder", QStandardPaths::PicturesLocation), imageFilter());
         if (!file.isEmpty())
             chooseIcon(file);
     });
@@ -218,12 +213,7 @@ void Editor::buildEnding() {
     endingMotion = part(addChoice(say("動き", "Motion"), namesOf(motions()),
                                   [](Edit &e) -> int & { return e.ending.motion; }));
     part(addButton(
-        addRow(), say("試す", "Try it"),
-        [this] {
-            player.pause();
-            player.seek(qMax(0, plan.musicEnd() - 1000));
-            player.toggle();
-        },
+        addRow(), say("試す", "Try it"), [this] { player.playFrom(qMax(0, plan.musicEnd() - 1000)); },
         say("曲の終わりから再生します。", "Plays from the end of the music.")));
     endingNote->setObjectName("hint");
     endingNote->setWordWrap(true);

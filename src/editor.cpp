@@ -44,6 +44,8 @@ Editor::Editor() {
     scroll->setWidget(panel);
     glideWheel(scroll);
     glideHovers();
+    watchDoors();
+    canvas->setProperty("lively", true); // it draws a staff
     auto right = new QVBoxLayout;
     main->addLayout(right);
     lockNote->setText(say("出力が終わると編集できます", "You can edit again after the export"));
@@ -191,8 +193,19 @@ void Editor::connectTimeline() {
         zoomIn->setEnabled(data && timeline->canZoom(true));
         zoomOut->setEnabled(data && timeline->canZoom(false));
     };
-    timeline->commit = [this](Timeline::Handle kind, int scene, int delta, bool free) {
-        moveBoundary(kind, scene, delta, free);
+    timeline->commit = [this](Timeline::Handle kind, int item, int delta, bool free) {
+        moveBoundary(kind, item, delta, free);
+    };
+    timeline->landing = [this](Timeline::Handle kind, int item, int delta, bool free) {
+        return landing(kind, item, delta, free);
+    };
+    timeline->carry = [this](int key, int to, bool free, bool begins) {
+        return carryKey(key, to, free, begins);
+    };
+    timeline->asked = [this](QPoint place, int ms, int key) { offerActs(place, ms, key); };
+    timeline->opened = [this] {
+        if (!locked())
+            templates->open();
     };
 }
 
@@ -231,13 +244,16 @@ void Editor::setShape(QPushButton *button, const QString &shape) {
 // Every colour has one meaning. Gold marks what to look at first and nothing else:
 // filled for the button that finishes the work and for the screen that is playing,
 // as text for the headings that lead through the settings, and as a small dot for
-// what was changed. Slate is for confirming and for what is chosen. Text, lines
-// and everything else have the ink, weaker the less they matter.
+// what was changed. Sky blue is for confirming and for what is chosen, wisteria for
+// where there is no music. Text, lines and everything else have the ink, weaker the
+// less they matter. Nothing is told by a hue alone. See hues.h.
 void Editor::applyTheme() {
-    const QColor base(dark ? "#0c0c10" : "#ffffff"), surface(dark ? "#1b1b21" : "#ffffff");
-    const QColor ink(dark ? "#f4f2ee" : "#171717"), second(dark ? "#b7b6bb" : "#53535b");
-    const QColor muted(dark ? "#8d8d96" : "#74747b"), chosen(dark ? "#34384a" : "#dde1ec");
-    const QColor gold(dark ? "#d4b483" : "#dfb766"), sign(dark ? "#d9bd90" : "#85622a");
+    const auto &hues = Hues::of(dark);
+    const auto &[base, surface, ink, second, muted, gold, sign, chosen] = std::tie(
+        hues.base, hues.surface, hues.ink, hues.second, hues.muted, hues.gold, hues.sign, hues.chosen);
+    const auto veil = [&](int alpha) { // of gold
+        return QString("rgba(%1,%2,%3,%4)").arg(gold.red()).arg(gold.green()).arg(gold.blue()).arg(alpha);
+    };
     QPalette colors;
     for (auto role :
          {QPalette::WindowText, QPalette::Text, QPalette::ButtonText, QPalette::ToolTipText}) {
@@ -281,7 +297,7 @@ void Editor::applyTheme() {
         QPushButton#primary, QPushButton#goal { font-weight: bold; padding: 6px 14px; }
         QPushButton#primary:enabled { background: @chosen; border-color: @chosen; }
         QPushButton#primary:enabled:focus { border-color: @ink; }
-        QPushButton#goal:enabled { background: @gold; color: #19140e; border-color: @gold; }
+        QPushButton#goal:enabled { background: @gold; color: @onGold; border-color: @gold; }
         QPushButton#goal:enabled:focus { border: 2px solid @ink; padding: 5px 13px; }
         QPushButton#quiet { background: transparent; border-color: transparent; color: @second; }
         QPushButton#quiet:focus { border-color: @ink; }
@@ -353,17 +369,13 @@ void Editor::applyTheme() {
           {"@second", second.name()},
           {"@muted", muted.name()},
           {"@chosen", chosen.name()},
+          {"@onGold", hues.onGold.name()},
           {"@gold", gold.name()},
           {"@sign", sign.name()},
-          {"@tint", dark ? "rgba(212,180,131,24)" : "rgba(223,183,102,46)"}})
+          {"@tint", veil(dark ? 24 : 46)}})
         style.replace(token, value);
     qApp->setStyleSheet(style);
     FieldLabel::align(this);
-    QFont mark("Segoe UI", 18, QFont::Bold);
-    mark.setLetterSpacing(QFont::AbsoluteSpacing, -.8);
-    wordmark->ensurePolished(); // the style sheet would take the font away afterwards
-    wordmark->setFont(mark);
-    wordmark->setText(QString("ScoreVideoChan<span style='color:%1'>.</span>").arg(gold.name()));
     for (auto button : shapes.keys())
         setShape(button, shapes[button]);
     playBar->refresh();
@@ -381,10 +393,11 @@ void Editor::paintEvent(QPaintEvent *) {
         gradient.setColorAt(1, color);
         p.fillRect(QRectF(0, 0, 1, 1), gradient);
     };
-    glow(.08, .04, .62, dark ? "#1a2035" : "#e2e7f6");
-    glow(.94, .18, .48, dark ? "#151725" : "#edf0f7");
-    glow(.19, .98, .38, dark ? "#101423" : "#edf0f7");
-    glow(.81, .96, .48, dark ? "#2a2115" : "#fbecd0");
+    const auto &hues = Hues::of(dark);
+    glow(.08, .04, .62, hues.upperLeft);
+    glow(.94, .18, .48, hues.upperRight);
+    glow(.19, .98, .38, hues.lowerLeft);
+    glow(.81, .96, .48, hues.lowerRight);
 }
 
 void Editor::closeEvent(QCloseEvent *e) {
@@ -403,12 +416,23 @@ void Editor::closeEvent(QCloseEvent *e) {
     exports->cancel();
 }
 
+// The window opens once: its name, and then its parts from the top down.
+void Editor::showEvent(QShowEvent *e) {
+    if (e->spontaneous() || std::exchange(begun, true))
+        return;
+    wordmark->arrive();
+    enterParts(this, {0, 16}, 60);
+}
+
 void Editor::dragEnterEvent(QDragEnterEvent *e) {
-    if (e->mimeData()->hasUrls() && !locked())
-        e->acceptProposedAction();
+    if (!e->mimeData()->hasUrls() || locked())
+        return;
+    e->acceptProposedAction();
+    canvas->invite(true);
 }
 
 void Editor::dropEvent(QDropEvent *e) {
+    canvas->invite(false);
     const auto file = e->mimeData()->urls().value(0).toLocalFile();
     // Return to the program the file came from before showing any dialog.
     QTimer::singleShot(0, this, [this, file] {
@@ -516,6 +540,14 @@ bool Editor::eventFilter(QObject *target, QEvent *event) {
 
 // ---------------------------------------------------------------- Editing
 
+// The plan leaves out parts that would be too short.
+static Edit tidied(const Edit &edit, const Plan &plan) {
+    auto result = edit;
+    static_cast<Appearance &>(result) = plan.edit;
+    result.acts = plan.edit.acts;
+    return result;
+}
+
 // Whether nothing differs but what an export does not use any more.
 static bool sameVideo(Edit a, const Edit &b) {
     a.fps = b.fps;
@@ -538,8 +570,8 @@ void Editor::apply(const Edit &next, bool record) {
     if (record)
         remember();
     const int before = plan.intro;
-    edit = next;
-    plan = arrange(*data, edit);
+    plan = arrange(*data, next);
+    edit = tidied(next, plan);
     timeline->letGo();
     if (player.pos >= before)
         player.pos += plan.intro - before;
@@ -567,23 +599,32 @@ void Editor::history(bool back) {
 void Editor::changePose(Pose pose, bool record) {
     if (updating || !data)
         return;
-    auto next = edit;
-    if (mode->currentIndex() == 0)
-        next.base = pose;
-    else if (!plan.inMusic(player.pos))
+    const int target = mode->currentIndex(), at = act();
+    if (target && !plan.inMusic(player.pos))
         return;
-    else if (mode->currentIndex() == 1 && pose == edit.base) // follows the whole piece again
+    auto next = partOf(edit, at);
+    if (target == 0)
+        next.base = pose;
+    else if (target == 1 && pose == next.base) // follows the whole piece again
         next.poses.remove(sceneFirst());
-    else if (mode->currentIndex() == 1)
+    else if (target == 1)
         next.poses[sceneFirst()] = pose;
     else
         next.keys[player.pos - plan.intro] = pose;
-    apply(next, record);
+    apply(withPart(edit, at, next), record);
+}
+
+void Editor::addKey() {
+    if (!plan.inMusic(player.pos))
+        return;
+    mode->setCurrentIndex(2);
+    changePose(poseAt(plan, player.pos));
 }
 
 Pose Editor::usualPose() const {
     const int target = mode->currentIndex();
-    return target == 0 ? Pose{} : target == 1 ? edit.base : edit.poses.value(sceneFirst(), edit.base);
+    const auto &now = look();
+    return target == 0 ? Pose{} : target == 1 ? now.base : now.poses.value(sceneFirst(), now.base);
 }
 
 int Editor::sceneFirst() const {
@@ -605,6 +646,11 @@ void Editor::joinScenes() {
     const int i = plan.index(player.pos);
     if (i < 0 || i + 1 >= plan.scenes.size())
         return;
+    if (plan.scenes[i].act != plan.scenes[i + 1].act) {
+        warn(say("次の画面からテンプレートが変わるため、結合できません。",
+                 "The next screen has another template, so they cannot be joined."));
+        return;
+    }
     const int first = plan.scenes[i].first, next = plan.scenes[i + 1].first;
     const int total = plan.scenes[i].count + plan.scenes[i + 1].count;
     if (total > 4) {
@@ -623,28 +669,80 @@ void Editor::joinScenes() {
     });
 }
 
-void Editor::moveBoundary(Timeline::Handle handle, int scene, int delta, bool free) {
-    if (handle == Timeline::Handle::Intro) {
-        change([=](Edit &e) { e.intro = qBound(0, e.intro + delta, 10000); });
-        return;
+// Whole frames, and the start of a measure when one is close by. Rehearsal marks reach further.
+int Editor::snapped(int ms, bool free) const {
+    const int last = data->duration - 1;
+    ms = qBound(0, ms, last);
+    int best = qMin(qRound(qRound(ms * double(edit.fps) / 1000.) * 1000. / edit.fps), last);
+    if (free)
+        return best;
+    double least = 0;
+    const auto pull = [&](int stop, double reach) { // in pixels
+        const double away = timeline->pixels(qAbs(stop - ms)) - reach;
+        if (stop <= last && away < least) {
+            least = away;
+            best = stop;
+        }
+    };
+    for (int beat : data->beats)
+        pull(beat, 8);
+    for (const auto &mark : data->music.marks)
+        pull(mark.ms, 14);
+    return best;
+}
+
+// Where a boundary comes to lie, in ms of the video
+int Editor::landing(Timeline::Handle handle, int item, int delta, bool free) const {
+    if (handle == Timeline::Handle::Intro)
+        return qBound(0, edit.intro + delta, 10000);
+    if (handle == Timeline::Handle::Act) {
+        const auto &acts = edit.acts;
+        const int low = (item > 1 ? acts[item - 2].ms : 0) + Act::shortest,
+                  high = (item < acts.size() ? acts[item].ms : data->duration) - Act::shortest;
+        return plan.intro + qBound(low, snapped(acts[item - 1].ms + delta, free), qMax(low, high));
     }
-    // Whole frames, and the start of a measure when one is close by.
-    int ms = qBound(0, plan.scenes[scene].ms + delta, data->duration - 1);
-    ms = qMin(qRound(qRound(ms * double(edit.fps) / 1000.) * 1000. / edit.fps), data->duration - 1);
-    if (!free)
-        for (int beat : data->beats)
-            if (timeline->pixels(qAbs(beat - ms)) < 6) {
-                ms = beat;
-                break;
-            }
     const auto &runs = data->runs;
-    const int first = plan.scenes[scene].first;
+    const int first = plan.scenes[item].first, usual = runs[first].ms;
     const int low = runs[first - 1].ms + 1;
     const int high = first + 1 < runs.size() ? runs[first + 1].ms - 1 : data->duration - 1;
-    change([&](Edit &e) {
-        e.offsets[first] = qBound(-10000, qBound(low, ms, high) - runs[first].ms, 10000);
-    });
-    player.seek(plan.sceneStart(scene));
+    const int ms = qBound(low, snapped(plan.scenes[item].ms + delta, free), high);
+    return plan.intro + usual + qBound(-10000, ms - usual, 10000);
+}
+
+void Editor::moveBoundary(Timeline::Handle handle, int item, int delta, bool free) {
+    const int at = landing(handle, item, delta, free), ms = at - plan.intro;
+    if (handle == Timeline::Handle::Intro) {
+        changeIn(0, [=](Edit &e) { e.intro = at; });
+    } else if (handle == Timeline::Handle::Act) {
+        auto next = edit;
+        next.acts[item - 1].ms = ms;
+        apply(next);
+        seekAct(item);
+    } else {
+        const int first = plan.scenes[item].first;
+        changeIn(plan.scenes[item].act, [&](Edit &e) { e.offsets[first] = ms - data->runs[first].ms; });
+        player.seek(plan.sceneStart(item));
+    }
+}
+
+// All of one drag is one step to undo, and none if the keyframe comes back to its place.
+int Editor::carryKey(int key, int to, bool free, bool begins) {
+    auto next = edit;
+    const auto pose = next.keys.take(key);
+    int ms = snapped(to, free);
+    while (next.keys.contains(ms)) // that one stays, and the place before it is free
+        ms += ms < key ? 1 : -1;
+    if (ms == key)
+        return key;
+    next.keys[ms] = pose;
+    apply(next, begins);
+    if (!edit.keys.contains(ms)) // changes are not possible now
+        return key;
+    if (!begins && !undo.isEmpty() && undo.last() == edit) {
+        undo.removeLast();
+        refresh();
+    }
+    return ms;
 }
 
 // An image may have been deleted. No step back may lead to it.
@@ -653,6 +751,10 @@ void Editor::forgetImages() {
         for (auto file : {&e.maskPath, &e.backdrop.picture, &e.cover.picture, &e.opening.icon})
             if (!QFileInfo::exists(*file))
                 file->clear();
+        for (auto &act : e.acts)
+            for (auto file : {&act.maskPath, &act.backdrop.picture, &act.entrance.maskPath})
+                if (!QFileInfo::exists(*file))
+                    file->clear();
     };
     std::ranges::for_each(undo, forget);
     std::ranges::for_each(redo, forget);
@@ -676,14 +778,32 @@ Edit Editor::unedited() const {
     return result;
 }
 
+// The template that every score has at first
+static Edit standardLook() {
+    Edit look;
+    look.origin = Templates::standard;
+    return look;
+}
+
 bool Editor::usual() const {
+    if (const int at = act()) {
+        const auto now = worn(at);
+        auto first = restyled(now, standardLook());
+        first.origin = now.origin;
+        return Appearance(first) == Appearance(now);
+    }
     auto all = unedited();
     all.origin = edit.origin;
     return all == edit;
 }
 
 void Editor::reset() {
-    const auto all = unedited(), look = restyled(edit, {.origin = Templates::standard});
+    if (const int at = act()) { // the title and all else belong to the whole piece
+        canvas->blend();
+        apply(whole(restyled(worn(at), standardLook())));
+        return;
+    }
+    const auto all = unedited(), look = restyled(edit, standardLook());
     if (look == all) { // nothing but settings, and they can be brought back
         apply(all);
         return;
@@ -692,13 +812,14 @@ void Editor::reset() {
         QMessageBox::Question, say("すべて初期値に戻す", "All defaults"),
         say("どこまで初期値に戻しますか?\n\n"
             "「設定だけ」は、分割と結合、「開始をずらす」、画面ごとの大きさと位置、キーフレーム、"
-            "タイトルの文字と切り出し位置、差し替えた音声、選んだMIDIを残します。\n「すべて」は、これらも"
-            "元に戻します。"
+            "タイトルの文字と切り出し位置、差し替えた音声、選んだMIDIを残します。\n「すべて」は、これらと"
+            "、"
+            "テンプレートの区切りも元に戻します。"
             "\n\nどちらも、サムネイルの設定と、エンドカードの文字、枠、表示時間は変わりません。",
             "How much should go back to the first values?\n\nSettings only keeps the splits, joins, "
             "start offsets, sizes and positions of single screens, keyframes, the texts and the crop of "
             "the title, replaced audio and a chosen MIDI file.\nEverything takes these back as "
-            "well.\n\nThe "
+            "well, and the parts with templates of their own.\n\nThe "
             "thumbnail and the texts, places and duration of the end card stay in both cases."),
         QMessageBox::NoButton, this);
     auto some = box.addButton(say("設定だけ", "Settings only"), QMessageBox::ActionRole);
@@ -714,11 +835,13 @@ void Editor::reset() {
 void Editor::tryTransition() {
     // The ways into each screen and the end card, then the way out of the last one.
     QList<int> starts;
-    for (int i = plan.intro > 0 ? 0 : 1; i < (edit.flow.on ? 1 : plan.scenes.size()); ++i)
-        starts.append(plan.sceneStart(i));
+    for (int i = plan.intro > 0 ? 0 : 1; i < plan.scenes.size(); ++i) // a score that runs has none
+        if (const int at = plan.scenes[i].act;
+            !i || at != plan.scenes[i - 1].act || !edit.look(at).flow.on)
+            starts.append(plan.sceneStart(i));
     if (plan.outro)
         starts.append(plan.musicEnd());
-    if (edit.fadeOut && edit.fade)
+    if (edit.fadeOut && edit.look(plan.acts() - 1).fade)
         starts.append(plan.change(plan.duration - 1).start);
     if (starts.isEmpty()) {
         warn(say("画面が1つしかないため、試せるトランジションがありません。",
@@ -726,9 +849,7 @@ void Editor::tryTransition() {
         return;
     }
     const auto next = std::ranges::upper_bound(starts, player.pos);
-    player.pause();
-    player.seek((next == starts.end() ? starts.last() : *next) - 600);
-    player.toggle();
+    player.playFrom((next == starts.end() ? starts.last() : *next) - 600);
 }
 
 // ---------------------------------------------------------------- Display
@@ -759,6 +880,7 @@ void Editor::refresh() {
         refreshTransition();
         refreshBackdrop();
         refreshPiano();
+        actNote->hide();
         zoom->setValue(edit.base.zoom);
         motion->setValue(edit.motion);
         updating = false;
@@ -780,6 +902,7 @@ void Editor::refresh() {
                                                 .arg(plan.scenes.size())
                                                 .arg(describe(plan.scenes[i])));
     refreshSound();
+    refreshActs();
     refreshScore();
     refreshTransition();
     refreshBackdrop();
@@ -788,17 +911,17 @@ void Editor::refresh() {
     refreshEnding();
     refreshVideo();
     templates->refresh(usual());
-    fade->setValue(edit.fade);
-    motion->setValue(edit.motion);
-    offset->setValue(edit.offsets.value(first));
-    offset->setEnabled(i > 0);
-    const bool screens = !exporting && i >= 0 && !edit.flow.on;
+    const auto &now = look();
+    motion->setValue(now.motion);
+    offset->setValue(now.offsets.value(first));
+    offset->setEnabled(i > 0 && plan.scenes[i].act == plan.scenes[i - 1].act);
+    const bool screens = !exporting && i >= 0 && !now.flow.on;
     splitButton->setEnabled(screens && plan.scenes[i].count > 1);
     joinButton->setEnabled(screens && i + 1 < plan.scenes.size());
     autoButton->setEnabled(screens && !(automaticAround(*data, plan, i) == edit));
     const int target = mode->currentIndex();
-    const auto pose = target == 0   ? edit.base
-                      : target == 1 ? edit.poses.value(first, edit.base)
+    const auto pose = target == 0   ? now.base
+                      : target == 1 ? now.poses.value(first, now.base)
                                     : edit.keys.value(player.pos - plan.intro, poseAt(plan, player.pos));
     const auto usual = usualPose();
     for (auto [box, value] : {std::pair{zoom, usual.zoom}, {dx, usual.x}, {dy, usual.y}})
@@ -817,6 +940,10 @@ void Editor::refresh() {
 }
 
 void Editor::timeUpdate() {
+    if (data && act() != shownAct) { // the music has reached another template
+        refresh();
+        return;
+    }
     timeline->setPos(player.pos);
     stamp->setText(timeText(player.pos) + "  /  " + timeText(plan.duration));
     if (full)
@@ -828,8 +955,7 @@ void Editor::setFull(bool on) {
     if (on == bool(full) || (on && !data))
         return;
     if (!on) {
-        std::exchange(full, nullptr)->deleteLater();
-        activateWindow();
+        std::exchange(full, nullptr)->leaveTo(canvas);
         draw();
         return;
     }
@@ -838,12 +964,10 @@ void Editor::setFull(bool on) {
     full->leave = [this] { setFull(false); };
     full->seek = [this](int ms) { player.seek(ms); };
     full->canvas->resized = [this] { draw(); };
-    full->canvas->show(canvas->image());
     full->setPlaying(player.playing());
     full->setPos(player.pos, plan.duration);
-    full->setScreen(screen());
-    full->showFullScreen();
-    full->setFocus();
+    full->open(canvas);
+    draw(); // as large as the screen
 }
 
 // Draws one frame at a time in the background. Requests made meanwhile are
@@ -880,7 +1004,7 @@ void Editor::draw() {
     const int at = player.playing() ? player.pos : stillAt(shown, player.pos);
     // A keyframe is where a move begins. While editing one, show where it ends.
     if (!player.playing() && edit.keys.contains(player.pos - plan.intro))
-        shown.edit.motion = 0;
+        shown.edit.look(act()).motion = 0;
     const auto work = [d = data, p = shown, t = at,
                        width = (full ? full->canvas : canvas)->pixelWidth()]() -> Result {
         try {

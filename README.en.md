@@ -16,6 +16,7 @@ The app is available in English and Japanese. The [Japanese README](README.md) i
 - Splits the score into screens and times the changes for you. Rehearsal marks start a new screen, so the screens follow the sections of the piece.
 - Shows the score in two ways: one screen after another, or as a single line that scrolls with the music and reveals each note as it sounds.
 - Has 152 templates to choose from by their previews. In 62 of them, white notes stand on a dark background.
+- Changes to another template on the way. Divide the piece by measures, by time or at rehearsal marks, and a transition leads from one look to the next.
 - Shows an 88-key keyboard below the score and lights up the sounding keys. The keys can be flat or solid, and louder notes can give taller and brighter light.
 - Opens the video with an animated title. The words come from the score, and you can add your name and icon.
 - Closes it with an end card: words of thanks and frames for other videos, ready for the "End screen" of YouTube.
@@ -79,11 +80,29 @@ The six templates in "Simple" show only the score. The other 146 add a keyboard 
 
 The "…" menu next to the template holds the rest:
 
-- "Save current" adds your own settings to the list. Splits, keyframes, replaced audio, the export range, the words of the title and the end card, the length and frames of the end card, and your name and icon are not saved in a template.
+- "Save current" adds your own settings to the list. Splits, the places where the template changes, keyframes, replaced audio, the export range, the words of the title and the end card, the length and frames of the end card, and your name and icon are not saved in a template.
 - "Export current" writes a .svtemplate file for another person or PC. The images it uses are included, so check that you may share them. "Import template" reads such a file.
 - "All defaults" takes the settings back to their defaults.
 
 A small dot next to a setting means that it differs from the default. Right-click the setting to take back its default or the value of the template. "Undo" (Ctrl+Z) reverses any of these.
+
+### More than one template in a piece
+
+![A video of the score and the keyboard whose background and light change from pale blue to apricot and lavender as the music goes on](assets/template-change.webp)
+
+When the mood of the music changes, divide the piece and give every part a template of its own. The upper row of the timeline shows the names of the templates. Right-click it, or press the button with two squares next to the template at the top right.
+
+| To do this | Choose |
+|---|---|
+| Change everything from a measure on | "Another template from measure 51 on…" |
+| Only divide, at a measure or at the current time | "Divide at measure 51", "Divide at the current time" |
+| Divide at every rehearsal mark | "Divide at every rehearsal mark" |
+| Change a range of measures, of time or of a rehearsal mark | "Choose a range…" |
+| Remove a division | "Merge with … before it", "Merge with … behind it", "Merge all" |
+
+The tabs "Score", "Background", "Piano" and "Transition" belong to the part at the current time, and a line below the template tells which one that is. The title, the end card, the audio, the export settings and a chosen MIDI file belong to the whole piece.
+
+Hold Ctrl and drag a border to move it. A part has to last 0.5 seconds or more. "Into this template" in the "Transition" tab sets how a part comes in. Until you change it, the transition of that part is used for at least 0.9 seconds.
 
 ### Screens and timeline
 
@@ -109,20 +128,20 @@ The eight templates in "Scrolling" are made for this view. Their backgrounds hav
 
 ### Zoom and position
 
-![The score enlarged to 140% on a pink background, with a triangle for the keyframe below the timeline](assets/keyframe.webp)
+![The score enlarged to 140% on a pink background, with a diamond for the keyframe in the lower row of the timeline](assets/keyframe.webp)
 
-Choose the whole piece or the current screen in "Apply to" and change "Zoom". Drag the score to move it. To zoom in during the piece, press "Add keyframe" where the move should start, then change the size or position. It lasts until the next screen.
+Choose the whole piece or the current screen in "Apply to" and change "Zoom". Drag the score to move it. To zoom in during the piece, press "Add keyframe" where the move should start, then change the size or position. It lasts until the next screen. The keyframes are the diamonds in the lower row of the timeline: click one to change it, drag it to move it, right-click it to delete it. The preview follows while you drag. Keyframes stick to the start of a measure and to rehearsal marks; hold Alt to place them freely.
 
 ### Background
 
 ![The same score on 12 backgrounds, eight pale ones and four dark ones](assets/backgrounds.webp)
 
-The default is white paper. You can choose one of 190 gradients (113 light, 77 dark) or [your own image](#adding-your-own-images). The notes turn black or white to suit the background. If they are hard to read, lower "Strength" or raise "Blur".
+The default is white paper. You can choose one of 196 gradients (118 light, 78 dark) or [your own image](#adding-your-own-images). The notes turn black or white to suit the background. If they are hard to read, lower "Strength" or raise "Blur".
 
 <details>
-<summary>Show all 190 backgrounds</summary>
+<summary>Show all 196 backgrounds</summary>
 
-![Previews of the 190 backgrounds, sorted into light and dark](assets/backgrounds-all.webp)
+![Previews of the 196 backgrounds, sorted into light and dark](assets/backgrounds-all.webp)
 
 </details>
 
@@ -142,13 +161,13 @@ All of these are off in the "Standard" template. Other templates may turn on the
 
 ### Piano
 
-![A score on a lavender background above a keyboard that lights up in blue and violet, with beams, sparks and smoke](assets/piano.webp)
+![A score on a lavender background above a keyboard that lights up in blue and gold, with beams, sparks and smoke](assets/piano.webp)
 
 "Show a keyboard" puts 88 keys below the score. The two hands have different colours.
 
 ![Two close-ups of the keyboard. The flat one on the left, and the solid one on the right with front edges, shadows of the black keys and blue light on the neighbouring keys](assets/keyboards.webp)
 
-"Solid keys" gives the keys height and shadows, and the lit keys shine on their neighbours. "Bar", "Beams", "Sparks" and "Smoke" each disappear at 0%.
+"Solid keys" gives the keys height and shadows, and the lit keys shine on their neighbours. "Light" starts as "Automatic", which stays close to the background. Templates use "Split complement (to the background)": the hands get the two colours across from the background, and gold leads on blue and violet. There are 17 fixed colours too. "Bar", "Beams", "Sparks" and "Smoke" each disappear at 0%.
 
 The keys follow the MIDI made from the score. To use a MIDI file from your DAW instead, press "Choose MIDI" or drop the file on the window. Its start is aligned for you, and "Delay" corrects it. The audio does not change.
 
@@ -199,7 +218,7 @@ In the "Audio" tab, press "Replace" and choose a WAV, FLAC, MP3 or similar file.
 
 ![The Video tab with the frame rate, range and folder. Measures 43 to 60 are chosen, and the rest of the timeline is dimmed](assets/export.webp)
 
-Videos are MP4 files of 1920×1080 at 30 or 60 fps. The "Video" tab holds the settings, so you can see the preview while you choose the range. Drag the round handles of the bar, or enter measures or times. If the score has rehearsal marks, you can also choose a section by its mark. The end card is included with the whole piece, or with a range of times that reaches it, but not with a range of measures.
+Videos are MP4 files of 1920×1080 at 30 or 60 fps. The "Video" tab holds the settings, so you can see the preview while you choose the range. Drag the round handles of the bar, or enter measures or times. "Choose a section" lists the title, the end card and the sections between rehearsal marks, even marks that are hidden in the score. The title and the end card are named below the bar, in a stronger colour when the range includes them. A range of measures includes neither.
 
 Press "Export video" to start. The progress appears at the bottom right. You can work on the thumbnail and the description in the meantime, and export a video and a Shorts video at once.
 
@@ -224,7 +243,7 @@ Shorts videos are 1080×1920. The usual video sits in the middle, with the title
 
 Under "Background", "Kind" chooses what lies behind the video: an enlarged and blurred copy of it, or only its background without the notes and the keys.
 
-[YouTube treats square or vertical videos of up to three minutes as Shorts](https://support.google.com/youtube/answer/15424877?hl=en). Choose a section of a longer piece in "Part to export".
+[YouTube treats square or vertical videos of up to three minutes as Shorts](https://support.google.com/youtube/answer/15424877?hl=en). Choose a section of a longer piece in "Part to export". An end card for the Short appears at the right of the bar, because it always follows the part you chose.
 
 ### End card for Shorts
 
@@ -238,7 +257,7 @@ The arrow points at the lower left, where YouTube shows the link. The link is no
 
 ![The thumbnail window with a stained glass background, slanted notes, a character and the title at the bottom left](assets/thumbnail.webp)
 
-Thumbnails are 1280×720. The four systems with the most notes and accidentals are laid out at a slant behind the title. There are 152 templates with the same names as those for videos, 202 backgrounds and 15 included fonts for Japanese and Latin text.
+Thumbnails are 1280×720. The four systems with the most notes and accidentals are laid out at a slant behind the title. There are 152 templates with the same names as those for videos, 209 backgrounds and 15 included fonts for Japanese and Latin text.
 
 ![Previews of 12 thumbnail templates](assets/thumbnail-templates.webp)
 
@@ -254,7 +273,7 @@ This makes text for the description on YouTube and elsewhere. The title, authors
 
 ## Animations in the app
 
-Tabs, lists and other parts of the window move briefly when you use them. To stop this, turn off "Animation effects" in the Windows settings under "Accessibility" > "Visual effects". Your videos are not affected.
+Tabs, buttons, lists and the preview move briefly when you use them. To stop this, turn off "Animation effects" in the Windows settings under "Accessibility" > "Visual effects". Your videos are not affected.
 
 ## Keyboard shortcuts
 
@@ -282,7 +301,7 @@ To continue a project on another PC, add images of the same names there before y
 
 **A score does not open and the message ends with "(measure coordinates)".** Update ScoreVideoChan with the [latest installer](../../releases/latest). Up to 0.4.0 it could not open scores with MuseScore Studio 4.6 or earlier.
 
-**The app says that it used standard sounds.** The audio could not be made with the sounds set in the score, so the app made it with MuseScore Basic and without VST effects. The sound may differ from MuseScore Studio. After you have fixed the score, choose "Only the sounds of the score" under "Sounds for the score" in "Settings" and open the score again.
+**The sound differs from MuseScore Studio.** The app makes the audio with the standard sounds of MuseScore Studio (MuseScore Basic) and without VST effects at first. To use the sounds set in the score, choose "Sounds of the score (standard sounds if they fail)" under "Sounds for the score" in "Settings" and open the score again. A score that failed once opens with the standard sounds from then on. After you have fixed its sounds, choose "Only the sounds of the score" to try them again. With this choice, a score does not open if its sounds fail.
 
 **The video has another name.** If another program has the old video open, the new one gets a name like "Title (2).mp4". A failed or cancelled export leaves the old video as it was.
 
@@ -290,7 +309,7 @@ To continue a project on another PC, add images of the same names there before y
 
 **In the scrolling view, notes do not appear one by one.** If the places of the notes cannot be read from the score, it moves evenly through each measure. The "Score" tab tells you when this happens.
 
-**There are no chapters in the description.** Add rehearsal marks in MuseScore Studio, save the score and open it again.
+**There are no chapters in the description.** Add rehearsal marks in MuseScore Studio, save the score and open it again. They can be hidden if you do not want to print them.
 
 ## Building
 

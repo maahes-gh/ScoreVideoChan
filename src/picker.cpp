@@ -131,16 +131,12 @@ void Picker::offer(const Usual &usual) {
 
 void Picker::add() {
     QSettings settings;
-    const auto start =
-        settings
-            .value("pictureFolder", QStandardPaths::writableLocation(QStandardPaths::PicturesLocation))
-            .toString();
     const auto chosen = QFileDialog::getOpenFileNames(
         window(),
         kind == Gallery::Transitions
             ? say("トランジションに使う白黒画像を選ぶ", "Choose black and white images for transitions")
             : say("背景に使う画像を選ぶ", "Choose images for the background"),
-        start, imageFilter());
+        lastFolder("pictureFolder", QStandardPaths::PicturesLocation), imageFilter());
     if (chosen.isEmpty())
         return;
     settings.setValue("pictureFolder", QFileInfo(chosen.first()).absolutePath());

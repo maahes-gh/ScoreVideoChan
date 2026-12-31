@@ -45,8 +45,9 @@ struct Progress {
 };
 struct Tools {
     QString engine, ffmpeg;
-    enum Sound { Automatic, Original, Basic } sound = Automatic;
-    QStringList basicScores;
+    // Automatic tries the sounds of the score and takes the standard ones if they fail.
+    enum Sound { Basic, Automatic, Original } sound = Basic;
+    QStringList basicScores; // hashes of those that failed, which Automatic does not try again
 };
 // One element of a page, which can be drawn by itself.
 struct Drawn {
@@ -216,7 +217,7 @@ struct Backdrop {
 struct Piano {
     static constexpr Range tall{12, 35};
     static constexpr int farthest = 600000;
-    static constexpr int colours = 18; // see glows
+    static constexpr int colours = 19; // see glows
     bool on = false;
     QString midi;  // used instead of the notes of the score, may be empty
     int shift = 0; // ms by which it plays later
@@ -319,39 +320,76 @@ struct Caption {
     QSet<int> without; // marks that are no chapters
     bool operator==(const Caption &) const = default;
 };
-struct Edit {
-    int intro = 2000, boundary = -1, margin = 64, count = 0, fade = 300, fps = 30;
-    Pose base;
-    QMap<int, int> groups, offsets;
-    QMap<int, Pose> poses, keys;
-    int motion = 300, titleZoom = 100;
-    bool markFirst = true; // systems with a rehearsal mark start a new screen
-    // Position in the audio file that is heard when the score starts. A negative
-    // value starts the audio later. audioEnd is a position in the same file.
-    QString audioPath;
-    int audioStart = 0, audioEnd = 0;
+// How one screen gives way to the next, see passage.h.
+struct Crossing {
+    int fade = 300; // ms, 0 is a cut
     QString maskPath;
     bool reverse = false;
     int travel = 0; // see travels(), of which one leaves no use for the image
     enum Pace { Lively, Gentle, Steady };
     int pace = Lively;
-    int sheets = 0;      // plain ones that run ahead of the new screen, up to 2
-    bool fadeIn = true;  // also at the very start of the video, from blank
-    bool fadeOut = true; // also from the last screen to blank
+    int sheets = 0; // plain ones that run ahead of the new screen, up to 2
+    bool operator==(const Crossing &) const = default;
+};
+// How the piece looks, or a part of it. The keys of the maps are runs.
+struct Appearance : Crossing {
+    int margin = 64, count = 0;
+    Pose base;
+    QMap<int, int> groups, offsets;
+    QMap<int, Pose> poses;
+    int motion = 300;      // ms from one keyframe to the size and place of the next
+    bool markFirst = true; // systems with a rehearsal mark start a new screen
     Flow flow;
     Backdrop backdrop;
     Piano piano;
+    QString origin; // the key of the template that it comes from, may be empty
+    // Black on white
+    bool plain() const { return backdrop.blank() && !backdrop.moving() && !piano.on; }
+    int stage() const { return 1080 - (piano.on ? piano.rows() : 0); } // the height above the piano
+    bool operator==(const Appearance &) const = default;
+};
+// From some time on, the piece looks different. The keys of the piano follow the same notes
+// all the time.
+struct Act : Appearance {
+    static constexpr int shortest = Extent::shortest, most = 200;
+    int ms = 0; // of the music
+    bool own = false;
+    Crossing entrance; // the way into it if it has one of its own
+    // Otherwise it is that of its screens, with the time that a change of everything needs.
+    Crossing enters() const;
+    bool operator==(const Act &) const = default;
+};
+// The whole video. It begins with its own appearance, and the acts follow in the order of time.
+struct Edit : Appearance {
+    int intro = 2000, boundary = -1, fps = 30, titleZoom = 100;
+    QMap<int, Pose> keys; // by the time of the music
+    // Position in the audio file that is heard when the score starts. A negative
+    // value starts the audio later. audioEnd is a position in the same file.
+    QString audioPath;
+    int audioStart = 0, audioEnd = 0;
+    bool fadeIn = true;  // also at the very start of the video, from blank
+    bool fadeOut = true; // also from the last screen to blank
     Opening opening;
     Ending ending;
-    QString origin; // the key of the template that the look comes from, may be empty
     Cover cover;
     Extent extent;
     Shorts shorts;
     Caption caption;
-    // Black on white
-    bool plain() const { return backdrop.blank() && !backdrop.moving() && !piano.on; }
+    QList<Act> acts;
+    // By the number of the act, 0 is the beginning
+    const Appearance &look(int act) const {
+        return act < 1 || act > acts.size() ? static_cast<const Appearance &>(*this) : acts[act - 1];
+    }
+    Appearance &look(int act) {
+        return act < 1 || act > acts.size() ? static_cast<Appearance &>(*this) : acts[act - 1];
+    }
     bool operator==(const Edit &) const = default;
 };
+// The settings for one act as if the whole piece looked like it, and back again.
+Edit partOf(const Edit &, int act);
+Edit withPart(const Edit &, int act, Edit part);
+// Puts the acts in order and leaves out those that would be shown for too short a time.
+void tidyActs(Edit &, int duration);
 // The settings of look for the piece of edit. What was made for this one piece stays: its
 // screens, keyframes, audio, MIDI file, the words of its title, its thumbnail and all about
 // its export.
@@ -370,6 +408,8 @@ struct Scene {
     int first, count, ms;
     double scale;
     int measure = 0; // number of the first measure on the screen
+    int act = 0;
+    bool operator==(const Scene &) const = default;
 };
 // The transition running at one moment. Screens are scene indexes or one of these.
 struct Change {
@@ -392,8 +432,18 @@ struct Plan {
     int sceneStart(int i) const { return intro + scenes[i].ms; }
     int sceneEnd(int i) const { return i + 1 < scenes.size() ? sceneStart(i + 1) : musicEnd(); }
     // The time on the clock of the end card, which waits until the transition has come some way.
-    int closingLead() const { return qMin(edit.fade, outro / 2) * 3 / 5; }
+    int closingLead() const { return qMin(edit.look(acts() - 1).fade, outro / 2) * 3 / 5; }
     int closingTime(int videoMs) const { return qMax(0, videoMs - musicEnd() - closingLead()); }
+    // Which appearance a screen has. The title goes with the beginning, the end card with the end.
+    int actOf(int index) const;
+    int act(int videoMs) const { return actOf(index(videoMs)); }
+    int acts() const { return scenes.empty() ? 1 : scenes.last().act + 1; }
+    std::pair<int, int> span(int act) const; // its first screen and the one behind its last
+    int actStart(int act) const { return act > 0 ? sceneStart(span(act).first) : intro; }
+    int actEnd(int act) const { return sceneEnd(span(act).second - 1); }
+    Plan part(int act) const;           // the same screens, but edit is what partOf() gives
+    bool crosses(const Change &) const; // from one act into another
+    Crossing way(const Change &) const;
     int adjacent(int videoMs, int direction) const;
     int soundAt(int videoMs) const; // position in the audio file, or -1 for silence
     int videoAt(int soundMs) const;
@@ -419,7 +469,14 @@ Plan cut(Plan, const Extent &, const Music &);
 Plan cut(const Plan &, const Shorts &, const Music &);
 // Takes back the splits, joins and offsets around one screen. Other parts stay.
 Edit automaticAround(const Assets &, const Plan &, int scene);
-Pose poseAt(const Plan &, int);
+Pose poseAt(const Plan &, int videoMs);
+Pose poseOf(const Plan &, int scene, int videoMs); // also of a screen that is on its way out
+// A new act that begins at a time of the music and still looks like the one before.
+Edit divided(const Assets &, Edit, int ms);
+// Without the beginning of an act. Both parts look like the one before it, or like itself.
+Edit united(const Assets &, Edit, int act, bool likeLater);
+// Lets the music between two times look like something else, whatever acts there were.
+Edit dressed(const Assets &, Edit, int from, int to, const Appearance &);
 struct TitleBlock {
     QRectF box;
     int align = 0; // -1 left, 0 centre, 1 right
@@ -452,38 +509,58 @@ class Renderer {
     struct Screen {
         Sheet sheet;
         Edit edit;
+        QList<Scene> scenes; // a change of another act may move them without one of edit
         Pose pose;
         std::array<int, 3> what{}; // width, index and the time of a title or an end card
     };
-    Screen incoming, outgoing;
+    // Everything that is kept for one act.
+    struct Scenery {
+        int act = -1;
+        Screen incoming, outgoing;
+        Sheet sheet; // of the last frame, most frames show the same one
+        Edit sheetEdit;
+        QList<Scene> sheetScenes;
+        std::array<int, 5> sheetMoment{};
+        Pose sheetPose;
+        // What lies behind it, and both together.
+        std::unique_ptr<Ground> bare, ground;
+        std::unique_ptr<Keyboard> keyboard;
+        QList<Note> played;
+        QImage stage, rest; // rest is the ground before the music changes it
+        Mood mood;
+        Edit groundEdit;
+    };
+    std::array<Scenery, 2> sceneries; // that of now and the one before or behind it
+    Scenery *on = &sceneries[0];
     QList<TitleBlock> title; // found for titleCut
     double titleCut = -1;
-    Sheet sheet; // of the last frame, most frames show the same one
-    Edit sheetEdit;
-    std::array<int, 5> sheetMoment{};
-    Pose sheetPose;
-    // What lies behind it, and both together.
-    std::unique_ptr<Ground> bare, ground;
-    std::unique_ptr<Keyboard> keyboard;
+    std::array<QImage, 2> blanks; // of white paper and of nothing
     std::unique_ptr<TitleCard> card;
     std::shared_ptr<Ribbon> ribbon; // of a score that runs
-    QList<Note> played;
-    QImage stage, rest; // rest is the ground before the music changes it
-    Mood mood;
-    Edit groundEdit;
+    // One moment of one act: the time, the screen, the transition within the act, and the time
+    // for the score, which stands still while it is on its way out.
+    struct Moment {
+        int ms, index;
+        Change change;
+        int scoreMs;
+    };
     QSvgRenderer *page(int);
     void region(QPainter &, int page, QRectF source, QRectF target, const QImage &mask, QRectF maskArea);
     void drawTitle(QPainter &, const Plan &);
     void drawScene(QPainter &, const Plan &, int, int);
     QImage part(Layer, QSize, const Plan &, int, int);
     Sheet designed(QSize, const Plan &, int idx, int ms); // the title or the end card
-    Sheet running(QSize, const Plan &, int ms);
+    Sheet running(QSize, const Plan &, int idx, int ms);
     Sheet scene(QSize, const Plan &, int, int);
     const Sheet &keep(Screen &, QSize, const Plan &, int, int);
     void blend(Sheet &next, Sheet previous, const Plan &, const Change &, int ms);
-    bool drawSheet(QSize, const Plan &, int ms); // tells whether it is another one
+    void loadMask(const Crossing &, QSize);
+    bool drawSheet(QSize, const Plan &, const Moment &); // tells whether it is another one
     bool prepareGround(QSize, const Edit &);
     bool follow(const Plan &, int scoreMs); // the music, tells whether the ground is another one
+    void enter(int act);
+    QImage draw(QSize, const Plan &, const Moment &, bool empty = false); // or without the score
+    QImage cross(QSize, const Plan &, const Change &, int ms);
 
   public:
     explicit Renderer(const Assets &);
@@ -491,7 +568,8 @@ class Renderer {
     // A frame that looks like the last one is the same image.
     QImage frame(const Plan &, int ms, int width = 1920);
     QImage slanted(int first, QSize, double angle);
-    const Ground *behind() const { return bare.get(); } // the score, null if it is plain
+    // The score of an act that the last frame shows, null if it is plain.
+    const Ground *behind(int act = 0) const;
 };
 // Returns a copy of the score without VST effects, or the score itself if it
 // has none. Only the sound settings differ; the notation is taken over as it is.

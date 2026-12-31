@@ -28,18 +28,44 @@ Tint tintOf(const QColor &color) {
             hue < 0 ? hue + 360 : hue};
 }
 
-std::optional<QColor> shownAs(double light, double x, double y, bool always) {
+static std::array<double, 3> linearOf(double light, double x, double y) {
     const auto cube = [](double v) { return v * v * v; };
     const double l = cube(light + .3963377774 * x + .2158037573 * y);
     const double m = cube(light - .1055613458 * x - .0638541728 * y);
     const double s = cube(light - .0894841775 * x - 1.2914855480 * y);
-    const std::array parts{4.0767416621 * l - 3.3077115913 * m + .2309699292 * s,
-                           -1.2684380046 * l + 2.6097574011 * m - .3413193965 * s,
-                           -.0041960863 * l - .7034186147 * m + 1.7076147010 * s};
+    return {4.0767416621 * l - 3.3077115913 * m + .2309699292 * s,
+            -1.2684380046 * l + 2.6097574011 * m - .3413193965 * s,
+            -.0041960863 * l - .7034186147 * m + 1.7076147010 * s};
+}
+
+std::optional<QColor> shownAs(double light, double x, double y, bool always) {
+    const auto parts = linearOf(light, x, y);
     if (!always && std::ranges::any_of(parts, [](double p) { return p < -.0005 || p > 1.0005; }))
         return {};
     const auto part = [&](size_t i) { return float(fromLinear(qBound(0., parts[i], 1.))); };
     return QColor::fromRgbF(part(0), part(1), part(2));
+}
+
+std::optional<QRgb> pixelOf(double light, double a, double b) {
+    // The curve rises, so where both ends of a step have the same number, all between them has it.
+    constexpr int steps = 4096;
+    static const auto numbers = [] {
+        std::array<int, steps + 1> all;
+        for (int i = 0; i <= steps; ++i)
+            all[size_t(i)] = QColor::fromRgbF(float(fromLinear(double(i) / steps)), 0, 0).red();
+        return all;
+    }();
+    const auto parts = linearOf(light, a, b);
+    std::array<int, 3> pixel;
+    for (size_t i = 0; i < 3; ++i) {
+        const auto step = size_t(qBound(0., parts[i], 1.) * steps);
+        pixel[i] = numbers[step];
+        if (parts[i] < 0 || parts[i] > 1 || pixel[i] != numbers[qMin(step + 1, size_t(steps))]) {
+            const auto colour = shownAs(light, a, b);
+            return colour ? std::optional(colour->rgb()) : std::nullopt;
+        }
+    }
+    return qRgb(pixel[0], pixel[1], pixel[2]);
 }
 
 QColor colourOf(Tint tint) {
@@ -2228,6 +2254,46 @@ const QList<Mesh> &meshes() {
         Duo{166, "松葉と朝日", "Pine needles and sunrise", 70},
         Duo{142, "雨の街と青", "Rainy town and blue", 250},
     };
+    // Pictures from above in the hues of a split-complementary scheme
+    struct Tuned {
+        int first;
+        const char *japanese, *inEnglish;
+        std::array<QRgb, 5> points;
+        QList<QRgb> paints;
+    };
+    static const QList<Tuned> tuned{
+        {52, "藤と金", "Lilac and gold", {0xf6f6fd, 0xf9f9fe, 0xf1ecd1, 0xf2f2fc, 0xe5e5f9}, {0x9a97ce}},
+        {59,
+         "空色の波打ち際",
+         "Sky blue water's edge",
+         {0xe2f1fa, 0xecf5fc, 0xd7ebf8, 0xf9f0e6, 0xf6ebdf},
+         {0xffffff, 0xb4d5e9}},
+        {62,
+         "三色の淡彩",
+         "Pale wash of three",
+         {0xfafcfd, 0xfcfdfe, 0xf8fbfc, 0xf8fafc, 0xf5f9fb},
+         {0xcbe4f4, 0xdbd7f0, 0xf1e1c6, 0xcae2f1}},
+        {89,
+         "月夜の切り絵",
+         "Cut paper by moonlight",
+         {0xe8f2f8, 0xf2f8fc, 0xdeeef8, 0xf8f3eb, 0xf3e8d7},
+         {0xcee3f1, 0xbad6e7, 0xfee6aa, 0xeacba6}},
+        {116,
+         "泉と金",
+         "Spring water and gold",
+         {0xeef8fc, 0xeff8fc, 0xfce5d2, 0xecf6fa, 0xdff2f9},
+         {0x8bbaca}},
+        {148,
+         "黄金の黄昏",
+         "Golden twilight",
+         {0x2d2f41, 0x303246, 0x6b5335, 0x25273a, 0x3d3d55},
+         {0xf0be72, 0x434664}},
+        {161,
+         "藍と灯り",
+         "Indigo and lanterns",
+         {0x212434, 0x232637, 0x42425d, 0x1a1d2c, 0x313248},
+         {0xefb970, 0xd89c67}},
+    };
     static const QList<Mesh> all = [] {
         auto both = first;
         for (const auto &duo : duos) {
@@ -2236,6 +2302,15 @@ const QList<Mesh> &meshes() {
             mesh.inEnglish = duo.inEnglish;
             mesh.points[2].colour =
                 colourOf(mesh.dark ? Tint{.43, .055, duo.hue} : Tint{.93, .04, duo.hue}).rgb();
+            both.append(mesh);
+        }
+        for (const auto &picture : tuned) {
+            auto mesh = first[picture.first];
+            mesh.japanese = picture.japanese;
+            mesh.inEnglish = picture.inEnglish;
+            for (size_t i = 0; i < picture.points.size(); ++i)
+                mesh.points[qsizetype(i)].colour = picture.points[i];
+            mesh.paints = picture.paints;
             both.append(mesh);
         }
         return both;
@@ -2278,6 +2353,23 @@ QImage Mesh::draw(QSize size) const {
     const auto down = weights(
         size.height(), [&](int y) { return (y + .5) / size.height(); },
         [](const Colour &c) { return c.y; });
+    // The curve back to colour numbers rises. Where both ends of a step lead to the same number,
+    // everything between them does, and only the rest needs the curve itself.
+    constexpr int steps = 4096;
+    const auto curve = [](double light) { return std::pow(light, 1 / 2.2) * 255; };
+    static const auto known = [&curve] {
+        std::array<double, steps + 1> all;
+        for (int i = 0; i <= steps; ++i)
+            all[size_t(i)] = curve(double(i) / steps);
+        return all;
+    }();
+    const auto numberOf = [&](double light, double grain) {
+        const auto step = size_t(qBound(0., light, 1.) * steps);
+        const int number = int(known[step] - 1e-9 + grain);
+        return number == int(known[qMin(step + 1, size_t(steps))] + 1e-9 + grain)
+                   ? number
+                   : int(curve(light) + grain);
+    };
     const Rows lines(image);
     const auto line = [&](int y) {
         const auto row = lines[y];
@@ -2295,7 +2387,7 @@ QImage Mesh::draw(QSize size) const {
             const double grain = grains.at(qsizetype(y) * size.width() + x);
             int out[3];
             for (int k = 0; k < 3; ++k)
-                out[k] = qBound(0, int(std::pow(sum[k] / total, 1 / 2.2) * 255 + grain), 255);
+                out[k] = qBound(0, numberOf(sum[k] / total, grain), 255);
             row[x] = qRgb(out[0], out[1], out[2]);
         }
     };

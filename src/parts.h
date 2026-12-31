@@ -28,11 +28,12 @@ template <class F> void each(int count, int most, F work) {
     done.acquire(started);
 }
 
-// Shares the rows of a picture among up to four processors.
+// Shares the rows of a picture among up to four processors. Some rows are more work than
+// others, so there are more parts than processors.
 template <class F> void inParts(int from, int to, F work) {
-    const int count = helpers(4);
+    const int most = helpers(4), count = qBound(1, to - from, most > 1 ? most * 3 : 1);
     const auto edge = [=](int i) { return from + (to - from) * i / count; };
-    each(count, count, [&](int i) { work(edge(i), edge(i + 1)); });
+    each(count, most, [&](int i) { work(edge(i), edge(i + 1)); });
 }
 
 // The rows of an image for all of them. Asking for them one by one would let everyone make

@@ -528,28 +528,57 @@ int Plan::index(int ms) const {
     return int(it - scenes.begin()) - 1;
 }
 
+int Plan::actOf(int index) const {
+    return index == Change::Closing ? acts() - 1 : index < 0 ? 0 : scenes[index].act;
+}
+
+std::pair<int, int> Plan::span(int act) const {
+    const auto [first, last] = std::ranges::equal_range(scenes, act, {}, &Scene::act);
+    return {int(first - scenes.begin()), int(last - scenes.begin())};
+}
+
+Plan Plan::part(int act) const {
+    auto result = *this;
+    if (edit.acts.isEmpty())
+        return result;
+    result.edit = partOf(edit, act);
+    result.stage = result.edit.stage();
+    return result;
+}
+
+bool Plan::crosses(const Change &change) const {
+    return change.from >= 0 && change.to >= 0 && scenes[change.from].act != scenes[change.to].act;
+}
+
+Crossing Plan::way(const Change &change) const {
+    if (crosses(change))
+        return edit.acts[scenes[change.to].act - 1].enters();
+    return edit.look(actOf(change.to == Change::Blank ? change.from : change.to));
+}
+
 Change Plan::change(int ms) const {
-    if (edit.fade <= 0 || scenes.empty())
+    if (scenes.empty())
         return {};
-    const int i = index(ms);
+    const int i = index(ms), act = actOf(i);
     const bool title = i == Change::Title, closing = i == Change::Closing;
     // A score that runs is a single screen.
-    const bool runs = edit.flow.on && i >= 0;
-    const int start = qMax(from, title ? 0 : closing ? musicEnd() : sceneStart(runs ? 0 : i));
-    const int end = qMin(to, title     ? sceneStart(0)
-                             : closing ? duration
-                             : runs    ? musicEnd()
-                                       : sceneEnd(i));
-    const int before = closing ? index(start - 1) : runs ? int(Change::Title) : i - 1;
+    const auto [first, last] = edit.look(act).flow.on && i >= 0 ? span(act) : std::pair(i, i + 1);
+    const int start = qMax(from, title ? 0 : closing ? musicEnd() : sceneStart(first));
+    const int end = qMin(to, title ? sceneStart(0) : closing ? duration : sceneEnd(last - 1));
+    const int before = closing ? index(start - 1) : first - 1;
     // A title that moves brings itself in.
     const bool enters = title && start == 0 && edit.opening.moves();
-    const bool opens = start > from || (edit.fadeIn && !enters), closes = end == to && edit.fadeOut;
+    const Change in{start, 0, start == from ? int(Change::Blank) : before, i};
+    int opens = start > from || (edit.fadeIn && !enters) ? way(in).fade : 0;
+    int closes = end == to && edit.fadeOut ? edit.look(act).fade : 0;
     // A short last screen shares its time between both transitions.
-    const int length = qMin(edit.fade, (end - start) / (opens && closes ? 2 : 1));
-    if (opens && ms < start + length)
-        return {start, length, start == from ? int(Change::Blank) : before, i};
-    if (closes && ms >= end - length)
-        return {end - length, length, i, Change::Blank};
+    const int most = (end - start) / (opens > 0 && closes > 0 ? 2 : 1);
+    opens = qMin(opens, most);
+    closes = qMin(closes, most);
+    if (ms < start + opens)
+        return {start, opens, in.from, i};
+    if (closes > 0 && ms >= end - closes)
+        return {end - closes, closes, i, Change::Blank};
     return {};
 }
 
@@ -583,29 +612,78 @@ QString titleOf(const Assets &a) {
 // two systems above a piano.
 constexpr double smallest = 8;
 
-Plan arrange(const Assets &a, const Edit &e) {
-    Plan p;
-    p.edit = e;
-    p.cut =
-        e.boundary < 0
-            ? (a.headerEnd > 0 ? a.headerEnd + qMin(65. * a.unit, (a.firstStaff - a.headerEnd) * .3) : 0)
-            : e.boundary * a.firstStaff / 100.;
-    p.intro = p.cut > 0 || !e.opening.printed() ? e.intro : 0;
-    p.scoreDuration = a.duration;
-    p.duration = p.intro + a.duration;
-    if (!e.audioPath.isEmpty())
-        p.duration = p.intro + qMax(a.duration, e.audioEnd - e.audioStart);
-    if (e.ending.on())
-        p.duration += p.outro = e.ending.lasts;
-    if (e.piano.on)
-        p.stage -= e.piano.rows();
-    p.to = p.duration;
-    const double w = 1920 - 2 * e.margin, h = p.stage - 2 * e.margin;
+Crossing Act::enters() const {
+    constexpr int least = 900;
+    if (own)
+        return entrance;
+    Crossing result = *this;
+    if (fade > 0)
+        result.fade = qMax(fade, least);
+    return result;
+}
+
+Edit partOf(const Edit &whole, int act) {
+    auto part = whole;
+    static_cast<Appearance &>(part) = whole.look(act);
+    part.acts.clear();
+    return part;
+}
+
+Edit withPart(const Edit &whole, int act, Edit part) {
+    part.acts = whole.acts;
+    if (act < 1 || act > whole.acts.size())
+        return part;
+    static_cast<Appearance &>(part.acts[act - 1]) = part;
+    static_cast<Appearance &>(part) = whole;
+    // They share the notes of the piano.
+    part.piano.midi = part.acts[act - 1].piano.midi;
+    part.piano.shift = part.acts[act - 1].piano.shift;
+    return part;
+}
+
+void tidyActs(Edit &e, int duration) {
+    auto &acts = e.acts;
+    std::ranges::stable_sort(acts, {}, &Act::ms);
+    acts.removeIf([&](const Act &act) { return act.ms > duration - Act::shortest; });
+    for (int i = 0; i < acts.size();) {
+        const int before = i ? acts[i - 1].ms : 0;
+        if (acts[i].ms - before >= Act::shortest) {
+            ++i;
+        } else if (i) { // what comes later wins
+            acts.removeAt(--i);
+        } else {
+            static_cast<Appearance &>(e) = acts.takeFirst();
+        }
+    }
+    acts.resize(qMin(acts.size(), qsizetype(Act::most)));
+    for (auto &act : acts) {
+        act.piano.midi = e.piano.midi;
+        act.piano.shift = e.piano.shift;
+    }
+}
+
+// The run that is played at a time of the music
+static int runAt(const Assets &a, int ms) {
+    return qMax(0, int(std::ranges::upper_bound(a.runs, ms, {}, &Run::ms) - a.runs.begin()) - 1);
+}
+
+// The first run of an act. One that is about to begin counts, or the one before would be seen
+// for a moment.
+constexpr int soon = 60; // ms
+static int firstRun(const Assets &a, const Edit &e, int act) {
+    return act ? runAt(a, e.acts[act - 1].ms + soon) : 0;
+}
+
+// Fills the runs from first on, up to the end, with the screens of an act.
+static void arrange(Plan &p, const Assets &a, int act, int first, int end, int from, int to) {
+    const auto &e = p.edit.look(act);
+    const double w = 1920 - 2 * e.margin, h = e.stage() - 2 * e.margin;
     if (e.flow.on) { // the screens only tell which system the music is in
         const double scale = Ribbon::usualScale(Ribbon::roomOf(a), h);
-        for (int i = 0; i < a.runs.size(); ++i)
-            p.scenes.append(Scene{i, 1, a.runs[i].ms, scale, a.systems[a.runs[i].system].measure});
-        return p;
+        for (int i = first; i < end; ++i)
+            p.scenes.append(
+                Scene{i, 1, qMax(from, a.runs[i].ms), scale, a.systems[a.runs[i].system].measure, act});
+        return;
     }
     const double whole = 1080 - 2 * e.margin; // without a piano
     QList<double> sizes;
@@ -621,19 +699,19 @@ Plan arrange(const Assets &a, const Edit &e) {
         const int next = a.runs[i + 1].system;
         return next != a.runs[i].system + 1 || a.systems[next].rehearsal;
     };
-    for (int i = 0; i < a.runs.size();) {
-        auto first = a.runs[i].system;
-        auto s = a.systems[first];
+    for (int i = first; i < end;) {
+        auto top = a.runs[i].system;
+        auto s = a.systems[top];
         int count = e.groups.value(i, e.count);
         int used = 1;
         double unit = std::min({base, w * s.space / s.bounds.width(), h * s.space / s.bounds.height()});
         double height = s.bounds.height() / s.space;
         const double wide = std::min(base, w * s.space / s.bounds.width());
         const int limit = count == 0 ? 2 : qBound(1, count, 4);
-        while (used < limit && i + used < a.runs.size()) {
-            if (a.runs[i + used].system != first + used || e.groups.contains(i + used))
+        while (used < limit && i + used < end) {
+            if (a.runs[i + used].system != top + used || e.groups.contains(i + used))
                 break;
-            const auto &next = a.systems[first + used];
+            const auto &next = a.systems[top + used];
             // Screens joined by hand stay joined, and the automatic layout pairs
             // two sections of one system each.
             const bool pair = !count && used == 1 && shortSection(i) && shortSection(i + 1);
@@ -654,18 +732,121 @@ Plan arrange(const Assets &a, const Edit &e) {
             unit = size;
         }
         int start = a.runs[i].ms;
-        if (i)
+        if (act && i == first)
+            start = from;
+        else if (i)
             start = qBound(a.runs[i - 1].ms + 1, start + e.offsets.value(i),
                            i + 1 < a.runs.size() ? a.runs[i + 1].ms - 1 : a.duration - 1);
         if (!p.scenes.empty())
-            start = qMax(start, p.scenes.last().ms + 1);
+            start = qMax(qMin(start, to - 1), p.scenes.last().ms + 1);
         int measure = 0;
         for (int k = 0; k < used && !measure; ++k)
             measure = a.systems[a.runs[i + k].system].measure;
-        p.scenes.append(Scene{i, used, start, unit, measure});
+        p.scenes.append(Scene{i, used, start, unit, measure, act});
         i += used;
     }
+}
+
+Plan arrange(const Assets &a, const Edit &e) {
+    Plan p;
+    p.edit = e;
+    if (!e.acts.isEmpty())
+        tidyActs(p.edit, a.duration);
+    p.cut =
+        e.boundary < 0
+            ? (a.headerEnd > 0 ? a.headerEnd + qMin(65. * a.unit, (a.firstStaff - a.headerEnd) * .3) : 0)
+            : e.boundary * a.firstStaff / 100.;
+    p.intro = p.cut > 0 || !e.opening.printed() ? e.intro : 0;
+    p.scoreDuration = a.duration;
+    p.duration = p.intro + a.duration;
+    if (!e.audioPath.isEmpty())
+        p.duration = p.intro + qMax(a.duration, e.audioEnd - e.audioStart);
+    if (e.ending.on())
+        p.duration += p.outro = e.ending.lasts;
+    p.stage = p.edit.stage();
+    p.to = p.duration;
+    // A system that sounds while the appearance changes is shown by both.
+    const auto &acts = p.edit.acts;
+    for (int act = 0; act <= acts.size(); ++act) {
+        const bool last = act == acts.size();
+        const int from = act ? acts[act - 1].ms : 0, to = last ? a.duration : acts[act].ms;
+        const int first = firstRun(a, p.edit, act);
+        const int end = last ? int(a.runs.size()) : qMax(first, runAt(a, to - soon)) + 1;
+        arrange(p, a, act, first, end, from, to);
+    }
     return p;
+}
+
+// What was done by hand to the screens belongs to runs. Every act gets that of all of them.
+static void share(const Assets &a, Edit &e) {
+    Appearance all;
+    for (int act = 0; act <= e.acts.size(); ++act) {
+        const int first = firstRun(a, e, act);
+        const auto take = [first](auto &to, const auto &from) {
+            to.removeIf([first](auto it) { return it.key() >= first; });
+            for (auto it = from.lowerBound(first); it != from.end(); ++it)
+                to.insert(it.key(), it.value());
+        };
+        const auto &look = e.look(act);
+        take(all.groups, look.groups);
+        take(all.offsets, look.offsets);
+        take(all.poses, look.poses);
+    }
+    for (int act = 0; act <= e.acts.size(); ++act) {
+        auto &look = e.look(act);
+        look.groups = all.groups;
+        look.offsets = all.offsets;
+        look.poses = all.poses;
+    }
+}
+
+// The number of the act at a time of the music
+static int actAt(const Edit &e, int ms) {
+    return int(std::ranges::upper_bound(e.acts, ms, {}, &Act::ms) - e.acts.begin());
+}
+
+Edit divided(const Assets &a, Edit e, int ms) {
+    const int before = actAt(e, ms), start = before ? e.acts[before - 1].ms : 0;
+    const int end = before < e.acts.size() ? e.acts[before].ms : a.duration;
+    if (ms - start < Act::shortest || end - ms < Act::shortest || e.acts.size() >= Act::most)
+        return e;
+    Act fresh;
+    static_cast<Appearance &>(fresh) = e.look(before);
+    fresh.ms = ms;
+    e.acts.insert(before, fresh);
+    return e;
+}
+
+Edit united(const Assets &a, Edit e, int act, bool likeLater) {
+    if (act < 1 || act > e.acts.size())
+        return e;
+    share(a, e);
+    if (likeLater)
+        e.look(act - 1) = e.look(act);
+    e.acts.removeAt(act - 1);
+    return e;
+}
+
+Edit dressed(const Assets &a, Edit e, int from, int to, const Appearance &look) {
+    share(a, e);
+    Act fresh, rest;
+    static_cast<Appearance &>(fresh) = look;
+    fresh.groups = e.groups;
+    fresh.offsets = e.offsets;
+    fresh.poses = e.poses;
+    fresh.ms = from;
+    const int after = actAt(e, to);
+    if (after && e.acts[after - 1].ms == to)
+        rest = e.acts[after - 1];
+    else
+        static_cast<Appearance &>(rest) = e.look(after);
+    rest.ms = to;
+    e.acts.removeIf([&](const Act &act) { return act.ms >= from && act.ms <= to; });
+    e.acts.append(fresh);
+    if (a.duration - to >= Act::shortest)
+        e.acts.append(rest);
+    tidyActs(e, a.duration);
+    return e;
 }
 
 Plan upToMusic(Plan p) {
@@ -709,39 +890,46 @@ Edit automaticAround(const Assets &a, const Plan &p, int scene) {
     Edit result = p.edit;
     if (scene < 0)
         return result;
-    const auto manual = [&](int i) { return p.edit.groups.contains(p.scenes[i].first); };
+    const int act = p.scenes[scene].act;
+    auto &look = result.look(act);
+    const auto manual = [&](int i) {
+        return p.scenes[i].act == act && look.groups.contains(p.scenes[i].first);
+    };
     // Screens split by hand belong together, so look back to where that began.
     int start = scene;
     while (start > 0 && manual(start) && manual(start - 1))
         --start;
     Edit clean = p.edit;
-    clean.groups.removeIf([&](auto it) { return it.key() >= p.scenes[start].first; });
+    clean.look(act).groups.removeIf([&](auto it) { return it.key() >= p.scenes[start].first; });
     // Everything the automatic layout would show together with this screen.
     const int first = p.scenes[scene].first, end = first + p.scenes[scene].count;
     int from = first, to = end;
     for (const auto &s : arrange(a, clean).scenes)
-        if (s.first < end && s.first + s.count > first) {
+        if (s.act == act && s.first < end && s.first + s.count > first) {
             from = qMin(from, s.first);
             to = qMax(to, s.first + s.count);
         }
     const auto inside = [&](auto it) { return it.key() >= from && it.key() < to; };
-    result.groups.removeIf(inside);
-    result.offsets.removeIf(inside);
+    look.groups.removeIf(inside);
+    look.offsets.removeIf(inside);
     return result;
 }
 
-Pose poseAt(const Plan &p, int ms) {
-    int i = p.index(ms);
+Pose poseAt(const Plan &p, int ms) { return poseOf(p, p.index(ms), ms); }
+
+Pose poseOf(const Plan &p, int i, int ms) {
     if (i < 0)
         return {};
-    const auto &e = p.edit;
     auto scene = p.scenes[i];
+    const auto &e = p.edit.look(scene.act);
+    const auto &keys = p.edit.keys;
     Pose pose = e.flow.on ? e.base : e.poses.value(scene.first, e.base);
     int t = ms - p.intro;
-    for (auto it = e.keys.lowerBound(e.flow.on ? 0 : scene.ms); it != e.keys.end() && it.key() <= t;
-         ++it) {
+    if (e.flow.on) // all of it is one screen
+        scene.ms = scene.act ? p.scenes[p.span(scene.act).first].ms : 0;
+    for (auto it = keys.lowerBound(scene.ms); it != keys.end() && it.key() <= t; ++it) {
         auto next = std::next(it);
-        int stop = next == e.keys.end() ? t : qMin(t, next.key());
+        int stop = next == keys.end() ? t : qMin(t, next.key());
         double u = e.motion ? qMin(1., double(stop - it.key()) / e.motion) : 1.;
         u = u * u * (3 - 2 * u);
         auto mix = [u](int x, int y) { return qRound(x + (y - x) * u); };

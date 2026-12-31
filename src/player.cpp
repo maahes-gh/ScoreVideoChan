@@ -1,12 +1,34 @@
 #include "player.h"
+#include <QAudioDevice>
+#include <QMediaDevices>
+#include <QThreadPool>
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <combaseapi.h>
+#include <windows.h>
 
 Player::Player(const Plan &p) : plan(p) {
-    media.setAudioOutput(&audio);
     timer.setInterval(16);
     connect(&timer, &QTimer::timeout, this, &Player::tick);
     connect(&media, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error, QString error) {
         pause();
         failed(say("音声を再生できません。\n", "The audio could not be played.\n") + error);
+    });
+}
+
+void Player::prepare() {
+    // It only has to play WAV files, for which that of Windows is more exact than the FFmpeg of
+    // Qt, and 18 MB smaller.
+    if (!qEnvironmentVariableIsSet("QT_MEDIA_BACKEND"))
+        qputenv("QT_MEDIA_BACKEND", "windows");
+    QThreadPool::globalInstance()->start([] {
+        // What Qt finds is kept and used by the other threads too, so it must not belong
+        // to this one, which ends.
+        CO_MTA_USAGE_COOKIE kept;
+        CoIncrementMTAUsage(&kept);
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        QMediaDevices::defaultAudioOutput();
+        CoUninitialize();
     });
 }
 
@@ -17,6 +39,11 @@ void Player::load(Data d) {
     if (sound == file)
         return;
     file = sound;
+    if (!file.isEmpty() && !audio) {
+        audio = std::make_unique<QAudioOutput>();
+        media.setAudioOutput(audio.get());
+        setVolume(volume);
+    }
     media.setSource(file.isEmpty() ? QUrl() : QUrl::fromLocalFile(file));
 }
 
@@ -35,7 +62,7 @@ void Player::pause() {
 // Continues from pos. Used by play, and after seeking while playing.
 void Player::run() {
     startPos = pos;
-    sounding = false;
+    moved = true;
     clock.restart();
     syncSound();
     timer.start();
@@ -47,10 +74,12 @@ void Player::syncSound() {
         if (sounding)
             media.pause();
         sounding = false;
-    } else if (!sounding && !loading()) {
+    } else if ((moved || !sounding) && !loading()) {
         media.setPosition(want);
         media.play();
         sounding = true;
+        moved = arrived = false;
+        sent.start();
     }
 }
 
@@ -58,15 +87,22 @@ void Player::tick() {
     if (!on)
         return;
     // A position set while the file is still loading is ignored, so wait for it.
-    if (!sounding && plan.soundAt(pos) >= 0 && loading()) {
+    if ((moved || !sounding) && plan.soundAt(pos) >= 0 && loading()) {
         startPos = pos;
         clock.restart();
         return;
     }
     int now = startPos + int(clock.elapsed());
-    if (sounding && media.isPlaying() && media.position() > 0) {
+    // What it tells right after an order can still be anything.
+    if (sounding && media.isPlaying() && media.position() > 0 && sent.elapsed() > 250) {
         const int heard = plan.videoAt(int(media.position()));
-        if (qAbs(heard - now) > 120) {
+        arrived |= heard > startPos - 120 && heard < now + 120; // maybe late, but on its way
+        if (!arrived) {
+            // Windows forgets a new place if it is still busy with another order. What is
+            // heard then is the old one, which the picture must not follow.
+            media.setPosition(qMax(0, plan.soundAt(now)));
+            sent.start();
+        } else if (qAbs(heard - now) > 120) {
             startPos = now = heard;
             clock.restart();
         }
@@ -85,8 +121,9 @@ void Player::tick() {
         return;
     }
     const auto &edit = plan.edit;
-    ran((!edit.keys.empty() && poseAt(plan, pos) != poseAt(plan, before)) || edit.piano.on ||
-        edit.flow.on || edit.backdrop.moving() || plan.change(before) || plan.change(pos) ||
+    const auto &look = edit.look(plan.act(pos));
+    ran((!edit.keys.empty() && poseAt(plan, pos) != poseAt(plan, before)) || look.piano.on ||
+        look.flow.on || look.backdrop.moving() || plan.change(before) || plan.change(pos) ||
         (pos < plan.intro && edit.opening.moves()) || pos >= plan.musicEnd());
 }
 
@@ -107,11 +144,18 @@ void Player::toggle() {
 void Player::seek(int ms) {
     if (!data)
         return;
-    silence();
+    if (!on || scrubbing)
+        silence();
     pos = qBound(plan.from, ms, plan.to - 1);
     jumped();
     if (on && !scrubbing)
         run();
+}
+
+void Player::playFrom(int ms) {
+    seek(ms);
+    if (!on)
+        toggle();
 }
 
 void Player::scrub(bool begin) {
@@ -175,9 +219,18 @@ bool Player::press(const QKeyEvent &e) {
 
 // The volume of this program only. The video always gets the full sound.
 void Player::setVolume(int percent) {
+    volume = percent;
     // Loudness is not proportional to the amplitude.
-    audio.setVolume(QAudio::convertVolume(float(percent / 100.), QAudio::LogarithmicVolumeScale,
-                                          QAudio::LinearVolumeScale));
+    if (audio)
+        audio->setVolume(QAudio::convertVolume(float(percent / 100.), QAudio::LogarithmicVolumeScale,
+                                               QAudio::LinearVolumeScale));
+}
+
+// In percent, the same in every window. It is read only once, since the bars are refreshed
+// after each change of the video.
+static int &commonVolume() {
+    static int percent = QSettings().value("volume", 100).toInt();
+    return percent;
 }
 
 PlayBar::PlayBar(Player &p) : player(p) {
@@ -203,7 +256,7 @@ PlayBar::PlayBar(Player &p) : player(p) {
     volume->setFixedWidth(84);
     volume->setAccessibleName(say("音量", "Volume"));
     connect(volume, &QSlider::valueChanged, this, [this](int percent) {
-        QSettings().setValue("volume", percent);
+        QSettings().setValue("volume", commonVolume() = percent);
         showVolume();
     });
     offerUsual(volume, {[] { return QString("100%"); }, [this] { return volume->value() == 100; },
@@ -217,7 +270,7 @@ void PlayBar::refresh() {
     setShape(back, "back");
     setShape(next, "next");
     play->setPlaying(on);
-    volume->setValue(QSettings().value("volume", 100).toInt());
+    volume->setValue(commonVolume());
     showVolume();
 }
 

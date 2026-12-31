@@ -32,6 +32,7 @@ class Exports : public QWidget {
     bool eventFilter(QObject *, QEvent *) override;
 
   private:
+    class Done;
     struct Job : QWidget {
         Order order;
         std::shared_ptr<Progress> progress = std::make_shared<Progress>();
@@ -40,7 +41,10 @@ class Exports : public QWidget {
         int shownFor = 0; // ms since it ended, while somebody could see it
         QString made, error;
         QLabel *words = new QLabel, *rest = new QLabel;
-        QProgressBar *bar = new QProgressBar;
+        Done *done;
+        int percent = 0;
+        QProgressBar *bar = new QProgressBar; // in tenths of a percent, a little behind
+        Glide filled{bar, 500};
         QPushButton *action = new QPushButton, *close = nullptr;
     };
     Job *newCard(const Order &);

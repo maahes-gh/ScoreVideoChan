@@ -1,7 +1,10 @@
 #include "thumbnail.h"
 #include <QBuffer>
 #include <QCoreApplication>
+#include <QFileInfo>
+#include <QHash>
 #include <QImageReader>
+#include <QMutex>
 #include <QStandardPaths>
 
 // Images to choose from in the program. Some transitions come with it and lie
@@ -63,14 +66,32 @@ QDir theirs(Kind kind) {
                                            : "/characters");
 }
 
+// Where the folders really are, or the same paths if there are no such folders. The answers
+// are kept, because the disk is slow and the windows ask after every change.
+QMutex mutex;
+QHash<QString, QString> places;
+
+QString placeOf(const QString &path) {
+    const QMutexLocker lock(&mutex);
+    if (const auto known = places.constFind(path); known != places.cend())
+        return *known;
+    const auto place = QFileInfo(path).canonicalFilePath();
+    return places[path] = place.isEmpty() ? path : place;
+}
+
+void forgetPlaces() {
+    const QMutexLocker lock(&mutex);
+    places.clear();
+}
+
 bool within(const QString &file, const QDir &dir) {
     if (file.isEmpty())
         return false;
-    // Qt takes any two folders that do not exist for the same one.
-    const QFileInfo parent(QFileInfo(file).absolutePath()), wanted(dir.absolutePath());
-    return parent.exists() || wanted.exists()
-               ? parent == wanted
-               : parent.filePath().compare(wanted.filePath(), Qt::CaseInsensitive) == 0;
+    const auto same = [](const QString &a, const QString &b) {
+        return a.compare(b, Qt::CaseInsensitive) == 0;
+    };
+    const auto parent = QFileInfo(file).absolutePath(), wanted = dir.absolutePath();
+    return same(parent, wanted) || same(placeOf(parent), placeOf(wanted));
 }
 
 // The file as it is, or a smaller version if it has more pixels than a video.
@@ -151,6 +172,7 @@ QString add(Kind kind, const QString &file) {
     };
     if (bytes.isEmpty() || !dir.mkpath("."))
         throw failed();
+    forgetPlaces(); // the folder may be new
     for (int n = 1;; ++n) {
         const auto name =
             source.completeBaseName() + (n > 1 ? QString(" (%1).").arg(n) : QString(".")) + suffix;

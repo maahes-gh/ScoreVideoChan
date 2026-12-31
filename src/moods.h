@@ -6,8 +6,9 @@
 namespace Moods {
 // A keyboard with its light. Without a height there is none.
 struct Keys {
-    int height = 0, colour = 0;
+    int height = 0;
     int bar = 60, beam = 60, sparks = 60, smoke = 60;
+    int colour = Glows::Beside; // of the light and, in its full strength, of the title
 };
 
 // The designs of the title, see designs(). Letters come in the way that goes with them
@@ -78,8 +79,7 @@ struct Style {
     int title = Printed;
     int effects = None;
     Moves moves = Moves::Auto;
-    int sway = 0;   // of the background, in percent, 0 is quiet on pale ones
-    int colour = 0; // of the title, see glows, 0 goes with the background
+    int sway = 0; // of the background, in percent, 0 is quiet on pale ones
 };
 
 // The transitions that move, see travels()

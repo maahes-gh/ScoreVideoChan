@@ -13,17 +13,12 @@ Qt 6.8.3 (Core, Gui, Widgets, Svg, Multimedia, Network, Xml, Concurrent)
   own compatible build.
   ライブラリーは変更を加えていない独立したDLLです。互換性のあるものに差し替えられます。
 
-FFmpeg libraries that come with Qt Multimedia
-  (avcodec-61.dll, avformat-61.dll, avutil-59.dll, swresample-5.dll, swscale-8.dll)
-  Copyright (c) the FFmpeg developers.
-  License: GNU Lesser General Public License version 2.1 or later (lgpl-2.1.txt)
-  Source:  https://ffmpeg.org/ and
-           https://doc.qt.io/qt-6/qtmultimedia-attribution-ffmpeg.html
-  These files play audio. Exporting a video uses a separate ffmpeg.exe, which is not
-  included. You can choose your own or let the program download the GPLv3 build of
-  https://www.gyan.dev/ffmpeg/builds/, whose license is put beside it.
-  音声の再生に使います。動画の書き出しに使うffmpeg.exeは含まれていません。手持ちのものを
-  選ぶか、上のサイトのビルド(GPLv3)をアプリからダウンロードできます。
+FFmpeg (not included)
+  Exporting a video uses a separate ffmpeg.exe. You can choose your own or let the
+  program download the GPLv3 build of https://www.gyan.dev/ffmpeg/builds/, whose
+  license is put beside it.
+  動画の書き出しに使うffmpeg.exeは含まれていません。手持ちのものを選ぶか、上のサイトの
+  ビルド(GPLv3)をアプリからダウンロードできます。
 
 Fonts of the thumbnails (in the folder fonts)
   Shippori Mincho B1 Bold  Copyright 2021 The Shippori Mincho Project Authors
@@ -60,7 +55,7 @@ Fonts of the thumbnails (in the folder fonts)
   The files are unmodified copies from Google Fonts.
   Google Fontsのファイルをそのまま入れています。
 
-Microsoft Visual C++ Runtime, Direct3D compiler (D3Dcompiler_47.dll)
+Microsoft Visual C++ Runtime
   Copyright (c) Microsoft Corporation. Distributed under the Microsoft Visual
   Studio license terms for redistributable code.
 

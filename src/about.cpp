@@ -123,9 +123,9 @@ void Editor::about() {
 
     addText(layout, say("ライセンス", "License"), "heading");
     addText(layout,
-            say("© 2026 Maahes  GNU General Public License v3.0\nQt %1、FFmpegのライブラリー、"
+            say("© 2026 Maahes  GNU General Public License v3.0\nQt %1と"
                 "Google Fontsの書体を使っています。",
-                "© 2026 Maahes  GNU General Public License v3.0\nUses Qt %1, the FFmpeg libraries and "
+                "© 2026 Maahes  GNU General Public License v3.0\nUses Qt %1 and "
                 "typefaces from Google Fonts.")
                 .arg(qVersion()),
             "field");

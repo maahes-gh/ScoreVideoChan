@@ -21,7 +21,7 @@ MinVersion=10.0.17763
 ChangesAssociations=yes
 CloseApplications=yes
 WizardStyle=modern
-Compression=lzma2
+Compression=lzma2/ultra64
 SolidCompression=yes
 OutputDir=..\out
 OutputBaseFilename=ScoreVideoChan-{#Version}-Setup
@@ -44,9 +44,15 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"
 [InstallDelete]
 ; Files of an older version must not mix with the new libraries.
 Type: files; Name: "{app}\*.dll"
+Type: files; Name: "{app}\licenses\lgpl-2.1.txt"
 Type: filesandordirs; Name: "{app}\platforms"
 Type: filesandordirs; Name: "{app}\multimedia"
 Type: filesandordirs; Name: "{app}\imageformats"
+Type: filesandordirs; Name: "{app}\generic"
+Type: filesandordirs; Name: "{app}\iconengines"
+Type: filesandordirs; Name: "{app}\networkinformation"
+Type: filesandordirs; Name: "{app}\styles"
+Type: filesandordirs; Name: "{app}\tls"
 
 [Files]
 Source: "..\out\app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs

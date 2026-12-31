@@ -1,8 +1,10 @@
+#include "board.h"
 #include "caption.h"
 #include "ending.h"
 #include "flow.h"
 #include "pace.h"
 #include "passage.h"
+#include "hues.h"
 #include "stage.h"
 #include "upright.h"
 #include "updates.h"
@@ -10,6 +12,7 @@
 #include <private/qzipwriter_p.h>
 #include <QFontDatabase>
 #include <QGuiApplication>
+#include <complex>
 #include <iostream>
 #include <random>
 #define CHECK(x)                                                                                         \
@@ -223,6 +226,198 @@ static void checkGroups() {
     CHECK((sizes() == QList<int>{2, 2, 2, 2, 1}));
     a.runs[5].system = 0; // a jump keeps them apart
     CHECK((sizes() == QList<int>{2, 2, 1, 1, 2, 1}));
+}
+
+// Parts of the piece with a template of their own
+static void addSystems(Assets &a, int count, int each) {
+    Page page;
+    page.box = {0, 0, 1000, count * 300.};
+    page.svg = QString("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 %1'>")
+                   .arg(count * 300)
+                   .toUtf8();
+    for (int i = 0; i < count; ++i) {
+        page.svg += QString("<rect x='%1' y='%2' width='300' height='120' fill='black'/>")
+                        .arg(i * 90)
+                        .arg(i * 300 + 40)
+                        .toUtf8();
+        a.systems.append(System{0, {0, i * 300., 1000, 200}, 10, i * 4 + 1});
+        a.runs.append(Run{i, i * each});
+        a.beats.append(i * each);
+        a.notes.append({i * each + 200, i * each + each / 2, 40 + i * 5, 100, i % 2});
+    }
+    page.svg += "</svg>";
+    a.pages = {page};
+    a.duration = count * each;
+}
+
+static void checkActs() {
+    Assets a;
+    addSystems(a, 8, 1000);
+    Edit e;
+    e.count = 1;
+    e.intro = 1000;
+    e.margin = 10;
+    e.opening.design = 1;
+    const auto starts = [&](const Edit &edit) {
+        QList<std::array<int, 3>> all; // the first system, the time and the part
+        for (const auto &s : arrange(a, edit).scenes)
+            all.append({s.first, s.ms, s.act});
+        return all;
+    };
+    CHECK(starts(e).size() == 8 && arrange(a, e).acts() == 1);
+
+    // In the middle of a system, which both parts show then
+    auto two = divided(a, e, 3500);
+    CHECK(two.acts.size() == 1 && two.acts[0].ms == 3500 && Appearance(two.acts[0]) == Appearance(e));
+    two.acts[0].margin = 20;
+    CHECK((starts(two).mid(2, 4) ==
+           QList<std::array<int, 3>>{{2, 2000, 0}, {3, 3000, 0}, {3, 3500, 1}, {4, 4000, 1}}));
+    const auto plan = arrange(a, two);
+    CHECK(plan.acts() == 2 && plan.act(0) == 0 && plan.act(4499) == 0 && plan.act(4500) == 1);
+    CHECK(plan.actStart(1) == 4500 && plan.actEnd(0) == 4500 && plan.actEnd(1) == plan.musicEnd());
+    // Where a system begins, and a moment before it: no flash of the system in front of it
+    for (int ms : {4000, 3960})
+        CHECK(
+            (starts(divided(a, e, ms)).mid(3, 2) == QList<std::array<int, 3>>{{3, 3000, 0}, {4, ms, 1}}));
+    // Too close to an end or to another part
+    for (int ms : {-5, 0, 499, 7501, 8000, 9000})
+        CHECK(divided(a, e, ms) == e);
+    for (int ms : {3001, 3500, 3999})
+        CHECK(divided(a, two, ms) == two);
+    CHECK(united(a, two, 1, false) == e && united(a, two, 0, false) == two &&
+          united(a, two, 2, false) == two);
+    CHECK(united(a, two, 1, true).margin == 20 && united(a, two, 1, true).acts.isEmpty());
+
+    // One part at a time
+    auto part = partOf(two, 1);
+    CHECK(part.margin == 20 && part.acts.isEmpty() && part.intro == 1000);
+    part.margin = 30;
+    part.intro = 1500;
+    part.piano.midi = "a.mid";
+    part.piano.shift = 40;
+    part.piano.on = true;
+    const auto changed = withPart(two, 1, part);
+    CHECK(changed.margin == 10 && changed.look(1).margin == 30 && changed.intro == 1500);
+    CHECK(changed.piano.midi == "a.mid" && changed.piano.shift == 40 && !changed.piano.on);
+    CHECK(withPart(two, 0, partOf(two, 0)) == two && withPart(two, 1, partOf(two, 1)) == two);
+
+    // The way into a part
+    const auto change = plan.change(4500);
+    CHECK(change && plan.crosses(change) && change.length == 500 && change.from == 3 && change.to == 4);
+    CHECK(arrange(a, divided(a, e, 4000)).change(5000).length == 900); // its first screen lasts longer
+    CHECK(!plan.crosses(plan.change(3000)) && plan.change(3000).length == 300);
+    auto own = two;
+    own.acts[0].own = true;
+    own.acts[0].entrance.fade = 400;
+    own.acts[0].entrance.travel = 2;
+    CHECK(arrange(a, own).change(4500).length == 400 && arrange(a, own).way(change).travel == 2);
+    own.acts[0].own = false;
+    own.acts[0].fade = 0; // a cut stays a cut
+    CHECK(!arrange(a, own).change(4600));
+
+    // What was done by hand belongs to the systems, whatever part they are in.
+    auto hand = e;
+    hand.groups[4] = 2;
+    hand.poses[4] = {150, 0, 0};
+    hand.offsets[6] = 200;
+    const auto look = [] {
+        Appearance other;
+        other.margin = 50;
+        other.count = 1;
+        return other;
+    }();
+    const auto ranged = dressed(a, hand, 3000, 5000, look);
+    CHECK(ranged.acts.size() == 2 && ranged.acts[0].ms == 3000 && ranged.acts[1].ms == 5000);
+    CHECK(ranged.look(1).margin == 50 && ranged.look(2).margin == 10 && ranged.margin == 10);
+    CHECK(ranged.look(1).poses == hand.poses && ranged.look(2).offsets == hand.offsets);
+    CHECK(united(a, united(a, ranged, 2, false), 1, false) == hand);
+    CHECK(dressed(a, hand, 0, 8000, look).acts.isEmpty() && dressed(a, hand, 0, 8000, look).margin == 50);
+    CHECK(dressed(a, hand, 6000, 8000, look).acts.size() == 1);
+
+    // A template for the whole piece leaves the other parts alone.
+    Edit pale;
+    pale.margin = 99;
+    CHECK(restyled(two, pale).acts == two.acts && restyled(two, pale).margin == 99);
+
+    // Out of order, twice at one time, and behind the end
+    auto messy = e;
+    for (const auto &[ms, margin] :
+         {std::pair{6000, 60}, {2000, 21}, {2000, 22}, {2300, 23}, {7800, 70}, {100, 11}}) {
+        Act act;
+        act.ms = ms;
+        act.margin = margin;
+        messy.acts.append(act);
+    }
+    tidyActs(messy, a.duration);
+    CHECK(messy.margin == 11 && messy.acts.size() == 2 && messy.acts[0].margin == 23 &&
+          messy.acts[0].ms == 2300 && messy.acts[1].ms == 6000);
+
+    // Files
+    const QDir dir(QDir::tempPath());
+    CHECK(!encodeEdit(e, dir).contains("acts"));
+    auto stored = ranged;
+    stored.acts[0].backdrop.mesh = 12;
+    stored.acts[0].piano.on = true;
+    stored.acts[1].own = true;
+    stored.acts[1].entrance = {1200, {}, true, 3, Crossing::Gentle, 1};
+    stored.acts[1].origin = "preset/standard";
+    const auto text = encodeEdit(stored, dir);
+    CHECK(decodeEdit(text, dir) == stored);
+    for (const auto &[key, value] :
+         {std::pair<QString, QJsonValue>{"ms", -1}, {"margin", 9999}, {"ms", "x"}}) {
+        auto broken = text;
+        auto acts = broken["acts"].toArray();
+        auto first = acts[0].toObject();
+        first[key] = value;
+        acts[0] = first;
+        broken["acts"] = acts;
+        CHECK(fails([&] { decodeEdit(broken, dir); }));
+    }
+
+    // Any order of changes gives what a plain list of half seconds gives. The margin tells the look.
+    std::mt19937 dice(8);
+    const auto roll = [&](int below) { return int(dice() % unsigned(below)); };
+    for (int round = 0; round < 60; ++round) {
+        auto now = e;
+        QList<int> model(16, 10), cuts;
+        for (int step = 0; step < 12; ++step) {
+            const int kind = roll(3), margin = 11 + roll(200);
+            if (kind == 0) {
+                const int from = roll(16), to = from + 1 + roll(16 - from);
+                Appearance other = now;
+                other.margin = margin;
+                now = dressed(a, now, from * 500, to * 500, other);
+                std::fill(model.begin() + from, model.begin() + to, margin);
+                cuts.removeIf([&](int cut) { return cut >= from && cut <= to; });
+                for (int cut : {from, to})
+                    if (cut > 0 && cut < 16)
+                        cuts.append(cut);
+            } else if (kind == 1) {
+                const int at = 1 + roll(15);
+                now = divided(a, now, at * 500);
+                if (!cuts.contains(at))
+                    cuts.append(at);
+            } else if (!cuts.isEmpty()) {
+                const int act = 1 + roll(int(cuts.size()));
+                const bool later = roll(2);
+                now = united(a, now, act, later);
+                const int from = act > 1 ? cuts[act - 2] : 0, cut = cuts[act - 1],
+                          to = act < cuts.size() ? cuts[act] : 16;
+                const int stays = later ? model[cut] : model[cut - 1];
+                std::fill(model.begin() + from, model.begin() + to, stays);
+                cuts.removeAt(act - 1);
+            }
+            std::ranges::sort(cuts);
+            const auto made = arrange(a, now);
+            CHECK(made.edit == now && made.acts() == cuts.size() + 1);
+            for (int i = 0; i < 16; ++i)
+                CHECK(made.edit.look(made.act(made.intro + i * 500 + 20)).margin == model[i]);
+            for (int i = 1; i < made.scenes.size(); ++i)
+                CHECK(made.scenes[i].ms > made.scenes[i - 1].ms &&
+                      made.scenes[i].act - made.scenes[i - 1].act <= 1 &&
+                      made.scenes[i].act >= made.scenes[i - 1].act);
+        }
+    }
 }
 
 // Fetches a small archive from the disk instead of the real one.
@@ -602,14 +797,14 @@ static void checkThumbnail() {
         }
     }
     // The side that a text is aligned to stays where it is, also with two lines.
-    for (int side : {Cover::Left, Cover::Centre, Cover::Right}) {
+    for (int align : {Cover::Left, Cover::Centre, Cover::Right}) {
         auto aligned = cover;
-        aligned.titleAlign = side;
+        aligned.titleAlign = align;
         aligned.titlePose = {60, 500, 200};
         const auto at = [&](const QString &title) {
             aligned.title = title;
             const auto area = spots(aligned)[Thumbnail::Title].area;
-            return area.left() + area.width() * side / 2;
+            return area.left() + area.width() * align / 2;
         };
         for (QString text : {"題", "少し長い題名", "Jig", "Waltz, op. 64"})
             CHECK(qAbs(at(text) - 640) < .01);
@@ -1300,13 +1495,12 @@ static void checkMidi() {
     CHECK(matchNotes(score, other) == 600);
 }
 
+static double linearOf(double c) { return c <= .04045 ? c / 12.92 : std::pow((c + .055) / 1.055, 2.4); }
+
 // The contrast of two colours as in the rules for readable web pages, 1 to 21
 static double contrast(const QColor &a, const QColor &b) {
-    const auto light = [](const QColor &color) {
-        const auto part = [](double value) {
-            return value <= .04045 ? value / 12.92 : std::pow((value + .055) / 1.055, 2.4);
-        };
-        return .2126 * part(color.redF()) + .7152 * part(color.greenF()) + .0722 * part(color.blueF());
+    const auto light = [](const QColor &c) {
+        return .2126 * linearOf(c.redF()) + .7152 * linearOf(c.greenF()) + .0722 * linearOf(c.blueF());
     };
     const double one = light(a), two = light(b);
     return (qMax(one, two) + .05) / (qMin(one, two) + .05);
@@ -1315,7 +1509,7 @@ static double contrast(const QColor &a, const QColor &b) {
 static void checkBackdrop() {
     QTemporaryDir dir;
     const QSize size(320, 180);
-    CHECK(gradients().size() == 190);
+    CHECK(gradients().size() == 196);
     const auto blank = groundOf({}, size);
     CHECK(!blank.tone.dark && blank.tone.ink == Qt::black &&
           countInk(blank.image, Qt::white) == 320 * 180);
@@ -1644,6 +1838,36 @@ static void checkMusic() {
     CHECK(music.marks.size() == 4 && music.marks[0].text == "A 1" && music.marks[0].ms == 1000 &&
           music.marks[1].text == "B" && music.marks[2].ms == 4000 && music.marks[3].ms == 5000);
     CHECK(music.keys.size() == 3 && music.keys[1].ms == 1000 && music.keys[2].fifths == -5);
+    // Hidden ones are only in the score, which has a measure more for the long rest.
+    const auto mark = [](const QString &text) {
+        return "<voice><RehearsalMark><visible>0</visible><text>" + text +
+               "</text></RehearsalMark></voice>";
+    };
+    const auto staff = [&](const QString &last) {
+        return "<Staff id='1'><VBox><Text><text>題</text></Text></VBox><Measure>" +
+               mark("<b>1.</b> 序 &amp; 破") + "</Measure><Measure>" + mark("X") +
+               "</Measure><Measure><multiMeasureRest>2</multiMeasureRest>" + mark("Y") +
+               "</Measure><Measure/><Measure/><Measure>" + mark(last) + "</Measure></Staff>";
+    };
+    const auto score = [](const QString &staves) {
+        return ("<museScore version='4.70'><Score><Part><Staff id='1'/></Part>" + staves +
+                "<Score><Staff id='1'><Measure>" + "</Measure></Staff></Score></Score></museScore>")
+            .toUtf8();
+    };
+    const auto named = [&](const QByteArray &source) {
+        Music all;
+        all.bars = music.bars;
+        readMusic(all, file, 4, source);
+        QStringList names;
+        for (const auto &each : all.marks)
+            names.append(each.text + QString("@%1").arg(each.ms));
+        return names.join(' ');
+    };
+    const auto before = named({});
+    CHECK(named(score(staff("終"))) == "1. 序 & 破@0 " + before + " 終@7000");
+    CHECK(named(score(staff("終") + "<Staff id='2'><Measure/></Staff>")).endsWith("終@7000"));
+    CHECK(named(score("<Staff id='1'><Measure>" + mark("other") + "</Measure></Staff>")) == before);
+    CHECK(named("<museScore><Score><Staff><Measure>") == before && named("zip") == before);
     CHECK(music.times == QStringList{"3/4"} && music.tempi == (QList<double>{120, 90.4}));
     // Soft, then louder and louder until the second sign, which stays.
     const auto at = [&](int ms) { return music.loudnessAt(ms); };
@@ -1822,9 +2046,9 @@ static void checkShorts() {
         return most;
     };
     s.blur = 0;
-    const int clear = steepest(draw(s));
+    const int sharp = steepest(draw(s));
     s.blur = 100;
-    CHECK(clear > 20 && steepest(draw(s)) < clear / 4);
+    CHECK(sharp > 20 && steepest(draw(s)) < sharp / 4);
     s.strength = 0;
     CHECK(steepest(draw(s)) == 0 && draw(s).pixelColor(20, 40) == Qt::white);
     s.light = -50;
@@ -2000,6 +2224,92 @@ static void checkFlow() {
     CHECK(decodeEdit(obj, dir.path()).flow == (Flow{true, 0, 40, 50, 0, 100, 100, 0}));
 }
 
+// The pictures of a piece with several looks do not depend on what was drawn before.
+static void checkCrossings() {
+    Assets a;
+    fillLine(a);
+    for (int ms = 0; ms < a.duration; ms += 500)
+        a.notes.append({ms, ms + 400, 40 + ms / 500, 100, ms / 500 % 2});
+    Edit e;
+    e.count = 1;
+    e.intro = 1000;
+    e.opening.design = 1;
+    e.ending.design = 1;
+    e.ending.lasts = 5000;
+    e.backdrop.mesh = 3;
+    e.piano.on = true;
+    e.piano.beam = 40;
+    auto next = divided(a, divided(a, e, 4000), 8000);
+    next.acts[0].backdrop.mesh = 90;
+    next.acts[0].flow.on = true;
+    next.acts[0].flow.light = 40;
+    next.acts[1].backdrop = {};
+    next.acts[1].piano.on = false;
+    next.acts[1].count = 2;
+    constexpr int wide = 320;
+    const auto plan = arrange(a, next);
+    QList<int> times;
+    for (int ms = 0; ms < plan.duration; ms += 370)
+        times.append(ms);
+    for (int act : {1, 2})
+        for (int ms : {0, 200, 450, 800, 899, 901})
+            times.append(plan.actStart(act) + ms);
+    Renderer first(a), second(a);
+    QMap<int, QImage> forward;
+    for (int ms : times)
+        forward[ms] = first.frame(plan, ms, wide);
+    auto mixed = times;
+    std::shuffle(mixed.begin(), mixed.end(), std::mt19937(5));
+    for (int ms : mixed)
+        CHECK(second.frame(plan, ms, wide) == forward[ms]);
+    // Only the time of a boundary is another one, and the picture before it was of the same part.
+    for (int ms : {4000, 4700, 3300, 4000}) {
+        auto moved = next;
+        moved.acts[0].ms = ms;
+        const auto then = arrange(a, moved);
+        Renderer fresh(a);
+        for (int at : {then.actStart(1) + 1500, then.actStart(1) - 200})
+            CHECK(second.frame(then, at, wide) == fresh.frame(then, at, wide));
+    }
+    // A part that stands alone looks like a piece with that look.
+    Renderer alone(a);
+    for (const auto &[act, ms] : {std::pair{0, 3000}, {1, 7000}, {2, 11000}}) {
+        const auto single = arrange(a, partOf(next, act));
+        CHECK(!plan.change(plan.intro + ms) && !single.change(single.intro + ms));
+        if (act != 2) // its screens begin at another system
+            CHECK(alone.frame(single, single.intro + ms, wide) ==
+                  forward.value(plan.intro + ms, first.frame(plan, plan.intro + ms, wide)));
+    }
+    // Every way from one look to the next begins with the old one and ends with the new one.
+    QList<Crossing> ways;
+    for (int travel = 0; travel < travels().size(); ++travel)
+        ways.append({1000, {}, false, travel, Crossing::Steady, 0});
+    ways.append({1000, Gallery::files(Gallery::Transitions).value(0), false, 0, Crossing::Lively, 2});
+    for (const auto &way : ways) {
+        auto edit = next;
+        edit.acts[0].own = true;
+        edit.acts[0].entrance = way;
+        const auto made = arrange(a, edit);
+        const auto change = made.change(made.actStart(1));
+        CHECK(change && change.length == 1000 && made.crosses(change));
+        const auto before = first.frame(made, change.start - 1, wide),
+                   half = first.frame(made, change.start + 500, wide),
+                   after = first.frame(made, change.start + 1000, wide);
+        CHECK(!(half == before) && !(half == after) && !(before == after));
+        CHECK(first.frame(made, change.start + 500, wide) == half);
+    }
+    // The Short of it
+    Shorts shorts;
+    Upright one(a), two(a);
+    const QList<int> some{1500, plan.actStart(1) - 10,  plan.actStart(1) + 300,
+                          7000, plan.actStart(2) + 500, 11500};
+    QMap<int, QImage> upright;
+    for (int ms : some)
+        upright[ms] = one.frame(plan, shorts, ms);
+    for (int ms : {11500, 1500, plan.actStart(2) + 500, plan.actStart(1) + 300})
+        CHECK(two.frame(plan, shorts, ms) == upright[ms]);
+}
+
 // Keys with a height, whose light falls on the others
 static void checkSolid() {
     Assets a;
@@ -2157,6 +2467,142 @@ static void checkRims() {
     CHECK(pink != upright.frame(plan, s, 4000));
     s.colour = 5;
     CHECK(pink == upright.frame(plan, s, 4000));
+}
+
+// The usual eye, and those without one of the three kinds of cones
+using Eye = std::array<std::array<double, 3>, 3>;
+static constexpr std::array eyes{
+    Eye{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}},
+    Eye{{{.152286, 1.052583, -.204868}, {.114503, .786281, .099216}, {-.003882, -.048116, 1.051998}}},
+    Eye{{{.367322, .860646, -.227968}, {.280085, .672501, .047413}, {-.01182, .04294, .968881}}},
+    Eye{{{1.255528, -.076749, -.178779}, {-.078411, .930809, .147602}, {.004733, .691367, .3039}}}};
+
+static double apart(const QColor &a, const QColor &b) {
+    const auto one = tintOf(a), two = tintOf(b);
+    const auto place = [](const Tint &t) { return std::polar(t.chroma, qDegreesToRadians(t.hue)); };
+    return std::hypot(one.light - two.light, std::abs(place(one) - place(two)));
+}
+
+// How a colour looks to somebody who lacks one kind of cones (Machado et al., 2009)
+static QColor seenBy(const QColor &colour, const Eye &eye) {
+    const auto shown = [](double c) {
+        c = qBound(0., c, 1.);
+        return float(c <= .0031308 ? 12.92 * c : 1.055 * std::pow(c, 1 / 2.4) - .055);
+    };
+    const std::array from{linearOf(colour.redF()), linearOf(colour.greenF()), linearOf(colour.blueF())};
+    std::array<float, 3> to;
+    for (size_t i = 0; i < 3; ++i)
+        to[i] = shown(eye[i][0] * from[0] + eye[i][1] * from[1] + eye[i][2] * from[2]);
+    return QColor::fromRgbF(to[0], to[1], to[2]);
+}
+
+// The windows keep to gold and the two hues beside its complement, can be read, and
+// tell the same without one kind of cones.
+static void checkHues() {
+    for (bool dark : {false, true}) {
+        const auto &s = Hues::of(dark);
+        const std::array shades{s.upperLeft, s.upperRight, s.lowerLeft, s.lowerRight};
+        // The Y template: a sector of 18 degrees, and one of 93.6 across the circle of HSV
+        const double lead = s.gold.hsvHueF() * 360;
+        const auto fits = [&](const QColor &c) {
+            const double away = std::abs(std::remainder(c.hsvHueF() * 360 - lead, 360));
+            return c.hsvSaturation() == 0 || away <= 9 || away >= 180 - 46.8;
+        };
+        for (const auto &c : {s.base, s.surface, s.gold, s.sign, s.chosen, s.silence})
+            CHECK(fits(c));
+        CHECK(std::ranges::all_of(shades, fits));
+        for (const auto &ground : {s.base, s.surface, shades[0], shades[1], shades[2], shades[3]}) {
+            CHECK(contrast(s.ink, ground) >= 7);
+            CHECK(contrast(s.second, ground) >= 4.5 && contrast(s.muted, ground) >= 4.5);
+            CHECK(contrast(s.sign, ground) >= 4.5);
+        }
+        CHECK(contrast(s.ink, s.chosen) >= 7 && contrast(s.ink, s.silence) >= 7);
+        CHECK(contrast(s.onGold, s.gold) >= 7);
+        // A screen of the score on the timeline
+        const auto over = [&](int top, int below) { return (top * 65 + below * 190) / 255; };
+        const QColor plain(over(150, s.base.red()), over(150, s.base.green()), over(160, s.base.blue()));
+        for (const auto &eye : eyes) {
+            const auto see = [&](const QColor &c) { return seenBy(c, eye); };
+            for (const auto &[a, b] : {std::pair{s.gold, s.silence},
+                                       {s.gold, s.chosen},
+                                       {s.gold, plain},
+                                       {s.silence, plain},
+                                       {s.silence, s.chosen},
+                                       {s.chosen, s.surface}})
+                CHECK(apart(see(a), see(b)) > .05);
+        }
+    }
+}
+
+// How far the hues of a picture lie outside of the Y template where it fits best, in degrees and
+// weighted by their saturation: a sector of 93.6 degrees and one of 18 across from it.
+static double strayOf(const QImage &picture) {
+    const auto small = picture.scaled(96, 54, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    std::array<double, 360> weights{};
+    double all = 1e-9;
+    for (int y = 0; y < small.height(); ++y)
+        for (int x = 0; x < small.width(); ++x) {
+            const auto c = small.pixelColor(x, y);
+            weights[size_t(qMax(0, c.hsvHue()))] += c.hsvSaturationF();
+            all += c.hsvSaturationF();
+        }
+    double least = 360;
+    for (int turn = 0; turn < 360; turn += 3) {
+        double sum = 0;
+        for (int hue = 0; hue < 360; ++hue) {
+            const double away = std::abs(std::remainder(hue - turn, 360));
+            sum += weights[size_t(hue)] * qMax(0., qMin(away - 46.8, 171 - away));
+        }
+        least = qMin(least, sum / all);
+    }
+    return least;
+}
+
+// The templates are split-complementary schemes: the light and the marks of the title have the
+// hues beside the complement of the background.
+static void checkPalettes() {
+    const auto between = [](double a, double b) { return std::abs(std::remainder(a - b, 360)); };
+    // Projects from before keep their colours.
+    const auto accent = colourOf(Tint{.82, .125, 200});
+    CHECK(between(glowOf(0, accent).hue, 200) < 1 && between(glowOf(0, accent, 1).hue, 168) < 1);
+    CHECK(glowOf(5, accent).hue == glows[5].hue && glowOf(5, accent).chroma == glows[5].chroma);
+    CHECK(between(glowOf(5, accent, 2).hue, glows[5].hue - 64) < .01);
+    // Together with every background, the light fits one of 93.6 degrees and one of 18 across.
+    for (int hue = 0; hue < 360; hue += 5) {
+        const auto own = colourOf(Tint{.82, .1, double(hue)});
+        const double is = tintOf(own).hue, first = glowOf(Glows::Beside, own).hue,
+                     second = glowOf(Glows::Beside, own, 1).hue;
+        CHECK(between(glowOf(Glows::Beside, own, 2).hue, is) < .1);
+        if (between(is, Hues::lead) >= 124) {
+            CHECK(first == Hues::lead && between(second, is) < 93.6);
+        } else {
+            CHECK(std::abs(between(first, is) - 150) < .1 && std::abs(between(second, is) - 150) < .1);
+            CHECK(std::abs(between(first, second) - 60) < .1);
+        }
+    }
+    const auto grey = colourOf(Tint{.82, .085, 70});
+    CHECK(glowOf(Glows::Beside, grey).hue == Hues::lead &&
+          glowOf(Glows::Beside, grey, 1).hue == Hues::sky);
+    for (const auto &look : Templates::presets(Templates::Video)) {
+        const auto &e = look.edit;
+        if (e.backdrop.mesh == Backdrop::paper)
+            continue;
+        const auto ground = groundOf(e.backdrop, {960, 540});
+        const int chosen = e.opening.colour, light = e.piano.colour;
+        CHECK(chosen == Glows::Orange || chosen == Glows::White || chosen == Glows::Beside);
+        CHECK(!e.piano.on || light == (chosen == Glows::Orange ? int(Glows::PaleOrange) : chosen));
+        CHECK(strayOf(ground.image) < 3);
+        const Colours c(ground.tone, ground.accent, e.opening.colour);
+        for (const auto &mark : {c.accent, c.second}) {
+            // Lines and large letters need a contrast of 3.
+            CHECK(contrast(mark, ground.mean) >= 3);
+            for (const auto &eye : eyes)
+                CHECK(apart(seenBy(mark, eye), seenBy(ground.mean, eye)) > .2);
+        }
+    }
+    for (const auto &look : Templates::presets(Templates::Thumbnails))
+        if (const int mesh = look.edit.cover.mesh; mesh >= 0 && mesh < meshes().size())
+            CHECK(strayOf(meshes()[mesh].draw({192, 108})) < 3);
 }
 
 static void checkMoods() {
@@ -3035,7 +3481,7 @@ int main(int argc, char **argv) {
             checkPiano,      checkUpdates,   checkAudio,    checkMusic,     checkCut,      checkCaption,
             checkShorts,     checkMoods,     checkForce,    checkSharing,   checkOpening,  checkOrigins,
             checkEnding,     checkKeyLight,  checkPassages, checkEngines,   checkFlow,     checkSolid,
-            checkFinale,     checkRims};
+            checkFinale,     checkRims,      checkActs,     checkCrossings, checkHues,     checkPalettes};
         for (int i = 0; i < int(checks.size()); ++i)
             if (i % part.value(1).toInt() == part[0].toInt() - 1)
                 checks[size_t(i)]();

@@ -51,12 +51,19 @@ void follow(QImage &, const QColor &mean, const Mood &, int rows);
 // in the score stay as they are.
 void print(QImage &picture, const Sheet &score, const Tone &, int from, int to);
 
-// The colours of the light that can be chosen. The first one is automatic.
+// The colours of the light that can be chosen. The first one is automatic, and the last one
+// makes a split-complementary scheme with the background.
 struct Glow {
     const char *japanese, *inEnglish;
     double chroma, hue;
 };
 extern const std::array<Glow, Piano::colours> glows;
+namespace Glows {
+enum { White = 1, Orange = 3, PaleOrange = 10, Beside = Piano::colours - 1 };
+}
+// The colour of a light with this index for the accent of a background. The hands have hues
+// of their own, and the first one is the most important.
+Tint glowOf(int colour, const QColor &accent, int hand = 0);
 
 // The piano at the lower edge with the light, the sparks and the smoke of its notes.
 // Everything follows from the time alone, so every frame can be drawn by itself.
@@ -78,7 +85,7 @@ class Keyboard {
     void settle(Ground &) const;
     void makePuffs();
     struct Key {
-        QPainterPath shape;
+        QPainterPath shape; // of what can be seen from above, held down if it has a height
         double middle, width;
         bool black;
     };
@@ -89,12 +96,18 @@ class Keyboard {
         int index;          // in notes
         double since, over; // seconds since it began and since it ended, negative before
     };
-    void press(QImage &, const QList<Sounding> &) const;
+    struct Held {
+        double level = 0; // 1 while it is all the way down
+        int hand = 0;
+    };
+    std::array<Held, 88> heldBy(const QList<Sounding> &) const;
+    void press(QImage &, const std::array<Held, 88> &) const;
+    void sink(const std::array<Held, 88> &);
     void illuminate(const QList<Sounding> &);
     const QVector<float> &raysOf(int key);
     double ringing(double since, double over) const;
     void shine(const QList<Sounding> &, double time);
-    void smoke(const QList<Sounding> &);
+    void smoke(const QList<Sounding> &, int first, int last); // in some rows of the haze
     void sparks(const QList<Sounding> &);
     void motes(double time);
     void spot(double x, double y, double radius, const Colour &, double strength);
@@ -119,6 +132,8 @@ class Keyboard {
     QVector<float> puffs; // pictures of smoke
     // Of keys with a height
     QImage surface; // how much light the white keys (red) and the black ones (green) send back
+    std::array<QImage, 2> ends;          // its lowest rows, with the white keys at rest and held down
+    std::array<bool, 88> sunk{};         // those that are held down in it
     std::array<QVector<float>, 88> rays; // how much of the light of a key gets to the others
     QVector<float> shone;                // what falls on the white keys at this moment
 };

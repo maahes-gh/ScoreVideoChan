@@ -24,7 +24,7 @@ void Editor::openWaiting() { open(std::exchange(waiting, {})); }
 
 void Editor::chooseScore() {
     open(QFileDialog::getOpenFileName(
-        this, say("楽譜かプロジェクトを開く", "Open a score or project"), {},
+        this, say("楽譜かプロジェクトを開く", "Open a score or project"), lastFolder("scoreFolder"),
         say("楽譜とプロジェクト (*.mscz *.mscx *.msczchan *.svchan *.svc.json)",
             "Scores and projects (*.mscz *.mscx *.msczchan *.svchan *.svc.json)")));
 }
@@ -72,7 +72,9 @@ Tools Editor::tools(bool chan) const {
     auto engine = settings.value(chan ? "musechan" : "musescore").toString();
     if (engine.isEmpty())
         engine = usualEngine();
-    const int sound = qBound(0, settings.value("sound", 0).toInt(), 2);
+    // Up to 0.7.0 the key was "sound", and 0 was only what the window had offered. 1 was chosen.
+    const int former = settings.value("sound").toInt() == 1 ? Tools::Original : Tools::Basic;
+    const int sound = qBound(0, settings.value("scoreSound", former).toInt(), 2);
     auto ffmpeg = settings.value("ffmpeg").toString();
     if (!QFileInfo(ffmpeg).isFile())
         ffmpeg = usualFfmpeg();
@@ -163,9 +165,10 @@ static QLineEdit *addProgram(QVBoxLayout *layout, const QString &title, const QS
     button->setAutoDefault(false);
     row->addWidget(button);
     QObject::connect(button, &QPushButton::clicked, input, [input] {
-        const auto file =
-            QFileDialog::getOpenFileName(input, say("実行ファイルを選ぶ", "Choose a program"), {},
-                                         typeFilter(say("アプリ", "Programs"), {"exe"}));
+        const auto file = QFileDialog::getOpenFileName(
+            input, say("実行ファイルを選ぶ", "Choose a program"),
+            input->text().isEmpty() ? qEnvironmentVariable("ProgramFiles") : input->text(),
+            typeFilter(say("アプリ", "Programs"), {"exe"}));
         if (!file.isEmpty())
             input->setText(file);
     });
@@ -187,7 +190,8 @@ static QLineEdit *addFolder(QFormLayout *layout, const QString &path) {
     layout->addRow(say("出力の保存先", "Folder for exports"), row);
     QObject::connect(button, &QPushButton::clicked, input, [input] {
         const auto chosen = QFileDialog::getExistingDirectory(
-            input, say("出力の保存先を選ぶ", "Choose the folder for exports"), input->text());
+            input, say("出力の保存先を選ぶ", "Choose the folder for exports"),
+            input->text().isEmpty() ? lastFolder("scoreFolder") : input->text());
         if (!chosen.isEmpty())
             input->setText(QDir::toNativeSeparators(chosen));
     });
@@ -218,9 +222,11 @@ QWidget *Editor::ffmpegRow(QLineEdit *path) {
 }
 
 void Editor::setDark(bool on) {
-    dark = on;
-    settings.setValue("dark", dark);
-    applyTheme();
+    settings.setValue("dark", on);
+    spread([this, on] {
+        dark = on;
+        applyTheme();
+    });
 }
 
 // Tells whether the words on the screen have to change.
@@ -273,9 +279,11 @@ void Editor::setup(Preferences shown) {
     offer(language, 0);
     auto sound = new ComboBox;
     sound->addItems(
-        {say("自動 (失敗したら標準音源で作り直す)", "Automatic (standard sounds if it fails)"),
-         say("楽譜の音源だけを使う", "Only the sounds of the score"),
-         say("標準音源 (MuseScore Basic)", "Standard sounds (MuseScore Basic)")});
+        {recommended(say("標準音源 (MuseScore Basic)", "Standard sounds (MuseScore Basic)")),
+         say("楽譜の音源 (失敗したら標準音源)", "Sounds of the score (standard sounds if they fail)"),
+         say("楽譜の音源だけを使う", "Only the sounds of the score")});
+    sound->setToolTip(
+        say("次に楽譜を開いたときから使います。", "Used from the next score that is opened."));
     sound->setCurrentIndex(shown.sound);
     choices->addRow(say("楽譜の音声を作る音源", "Sounds for the score"), sound);
     offer(sound, 0);
@@ -309,6 +317,7 @@ void Editor::setup(Preferences shown) {
                             say("実行ファイルの場所を、ドライブ名から指定してください。",
                                 "Enter the full path of the program, including the drive."));
                 box->setFocus();
+                shiver(box);
                 return;
             }
         if (const auto text = folder->text().trimmed();
@@ -317,6 +326,7 @@ void Editor::setup(Preferences shown) {
                         say("出力の保存先が見つかりません。あるフォルダーを選んでください。",
                             "The folder for exports was not found. Please choose one that exists."));
             folder->setFocus();
+            shiver(folder);
             return;
         }
         dialog.accept();
@@ -340,7 +350,7 @@ void Editor::setup(Preferences shown) {
         settings.setValue("musescore", regular->text());
         settings.setValue("musechan", fork->text());
         settings.setValue("ffmpeg", ffmpeg->text());
-        settings.setValue("sound", sound->currentIndex());
+        settings.setValue("scoreSound", sound->currentIndex());
         settings.setValue("exportFolder", QDir::fromNativeSeparators(folder->text().trimmed()));
         refresh();
     } else {
@@ -537,7 +547,7 @@ bool Editor::locate(QString &file, const QString &title, const QString &filter) 
     if (!allowed(file))
         file.clear();
     else if (!QFileInfo(file).isFile())
-        file = QFileDialog::getOpenFileName(this, title, {}, filter);
+        file = QFileDialog::getOpenFileName(this, title, lastFolder("scoreFolder"), filter);
     return !file.isEmpty();
 }
 
@@ -547,10 +557,19 @@ bool Editor::locateFiles(Project &opened) {
     if (!locate(opened.source, say("移動した楽譜を選ぶ", "Find the moved score"),
                 say("楽譜 (*.mscz *.msczchan *.mscx)", "Scores (*.mscz *.msczchan *.mscx)")))
         return false;
-    const auto find = [this](Gallery::Kind kind, QString &file, const QString &title, auto read,
-                             const QString &otherwise) {
+    // Several parts of the piece may use the same one. It is asked for only once.
+    const auto find = [this, known = std::make_shared<QHash<QString, QString>>()](
+                          Gallery::Kind kind, QString &file, const QString &title, auto read,
+                          const QString &otherwise) {
         const auto before = file;
-        if (before.isEmpty() || !locate(file, title, imageFilter()))
+        if (before.isEmpty())
+            return;
+        if (const auto found = known->constFind(before); found != known->cend()) {
+            file = *found;
+            return;
+        }
+        const auto keep = qScopeGuard([&] { (*known)[before] = file; });
+        if (!locate(file, title, imageFilter()))
             return;
         try {
             if (file != before) // other projects find it by its name from now on
@@ -561,14 +580,21 @@ bool Editor::locateFiles(Project &opened) {
             file.clear();
         }
     };
-    find(Gallery::Transitions, e.maskPath,
-         say("移動したトランジション画像を選ぶ", "Find the moved transition image"), readMask,
-         say("\nトランジションをフェードに戻します。", "\nThe transition goes back to a fade."));
-    find(
-        Gallery::Backgrounds, e.backdrop.picture,
-        say("移動した背景画像を選ぶ", "Find the moved background image"),
-        [](const QString &file) { readBackground(file); },
-        say("\n背景を白い紙に戻します。", "\nThe background goes back to white paper."));
+    const auto findMask = [&find](QString &file) {
+        find(Gallery::Transitions, file,
+             say("移動したトランジション画像を選ぶ", "Find the moved transition image"), readMask,
+             say("\nトランジションをフェードに戻します。", "\nThe transition goes back to a fade."));
+    };
+    for (int act = 0; act <= e.acts.size(); ++act) {
+        findMask(e.look(act).maskPath);
+        find(
+            Gallery::Backgrounds, e.look(act).backdrop.picture,
+            say("移動した背景画像を選ぶ", "Find the moved background image"),
+            [](const QString &file) { readBackground(file); },
+            say("\n背景を白い紙に戻します。", "\nThe background goes back to white paper."));
+        if (act)
+            findMask(e.acts[act - 1].entrance.maskPath);
+    }
     find(
         Gallery::Icons, e.opening.icon, say("移動したアイコンの画像を選ぶ", "Find the moved icon"),
         [](const QString &file) { readBackground(file); },
@@ -620,6 +646,7 @@ void Editor::open(QString file) {
     player.pause();
     if (!leave())
         return;
+    settings.setValue("scoreFolder", QFileInfo(file).absolutePath());
     Project opened;
     QString path;
     bool moved = false;
@@ -737,7 +764,8 @@ void Editor::showData(Data result, const Edit &e, const QString &path) {
     project = path;
     video = upright = {};
     picture.clear();
-    edit = e;
+    plan = arrange(*data, e);
+    edit = plan.edit;
     // Older projects do not tell where their looks come from.
     for (auto kind : Templates::kinds)
         if (auto &origin = Templates::originIn(kind, edit); origin.isEmpty())
@@ -747,12 +775,16 @@ void Editor::showData(Data result, const Edit &e, const QString &path) {
     undo.clear();
     redo.clear();
     player.pos = 0;
-    plan = arrange(*data, edit);
+    plan.edit = edit;
     timeline->letGo();
     timeline->plan = &plan;
+    timeline->music = &data->music;
+    named.clear();
     timeline->fit();
     canvas->present();
     refresh();
+    timeline->build();
+    enter(name, {-16, 0}, 420);
 }
 
 void Editor::offerExports() {
@@ -834,7 +866,7 @@ void Editor::makeVideo() {
     player.pause();
     if (noFfmpeg([this] { makeVideo(); }))
         return;
-    const auto &[from, to] = timeline->part;
+    const auto &[from, to] = timeline->range();
     const auto length = timeText(to - from, false);
     const auto words = edit.extent.kind == Extent::All
                            ? say("全体 (%1)", "Everything (%1)").arg(length)
@@ -957,7 +989,8 @@ void Editor::makeThumbnail() {
     if (!data || busy)
         return;
     player.pause();
-    ThumbnailDialog dialog(this, data, edit.cover, settings.value("figureFolder").toString());
+    ThumbnailDialog dialog(this, data, edit.cover,
+                           lastFolder("figureFolder", QStandardPaths::PicturesLocation));
     dialog.save = [&](const QImage &image) { return saveThumbnail(image, dialog.result()); };
     dialog.exec();
     settings.setValue("figureFolder", dialog.folder());
@@ -992,6 +1025,7 @@ QString Editor::saveThumbnail(const QImage &image, const Cover &cover) {
 // The thumbnail and the Short go with the video, unless someone has worked on them.
 void Editor::applyTemplate(Edit next, const Templates::Look &look) {
     QStringList told;
+    const int at = act();
     for (const auto &[kind, changed, kept] :
          {std::tuple{Templates::Thumbnails,
                      say("サムネイルも「%1」にしました。", "The thumbnail now has “%1” as well."),
@@ -1000,7 +1034,7 @@ void Editor::applyTemplate(Edit next, const Templates::Look &look) {
           {Templates::Uprights, say("Shortsは「%1」にしました。", "The Short now has “%1”."),
            say("Shortsは手で調整してあるので、変えていません。",
                "The Short was adjusted by hand, so it stays as it is.")}}) {
-        const auto partner = Templates::partner(kind, look);
+        const auto partner = at ? std::nullopt : Templates::partner(kind, look);
         if (!partner)
             continue;
         const auto both = Templates::apply(kind, next, *partner);
@@ -1011,9 +1045,9 @@ void Editor::applyTemplate(Edit next, const Templates::Look &look) {
         if (free)
             next = both;
     }
-    const auto missing = dropMissing(next, edit);
-    canvas->blend();
-    apply(next);
+    const auto missing = dropMissing(next, partOf(edit, at));
+    canvas->dress();
+    apply(whole(next));
     templates->tell(told.join('\n'));
     if (!missing.isEmpty())
         warn(say("「%1」の画像を読み込めないため、その画像を使わずに適用しました。\n",

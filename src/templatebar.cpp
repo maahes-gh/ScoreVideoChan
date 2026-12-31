@@ -19,21 +19,20 @@ TemplateBar::TemplateBar(Templates::Kind k)
     auto layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(4);
-    auto row = new QHBoxLayout;
-    row->setSpacing(2);
-    layout->addLayout(row);
+    line->setSpacing(2);
+    layout->addLayout(line);
     button->setObjectName("menu");
     button->setAutoDefault(false);
     button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     connect(button, &QPushButton::clicked, this, [this] { open(); });
-    row->addWidget(button, 1);
+    line->addWidget(button, 1);
     button->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(button, &QWidget::customContextMenuRequested, this, [this](QPoint place) {
         if (!now.isEmpty())
             offerDefault(now, button->mapToGlobal(place));
     });
     moreButton->setFixedSize(33, 33);
-    row->addWidget(moreButton);
+    line->addWidget(moreButton);
     connect(moreButton, &QPushButton::clicked, this, [this] {
         read(); // another window may have changed them
         menu->popup(moreButton->mapToGlobal(
@@ -60,7 +59,13 @@ TemplateBar::TemplateBar(Templates::Kind k)
     receiveAction = addAction(
         "fetch", say("テンプレートを読み込み", "Import template"),
         [this] {
-            receive(QFileDialog::getOpenFileName(window(), receiveAction->text(), {}, sharedFilter()));
+            const auto file = QFileDialog::getOpenFileName(
+                window(), receiveAction->text(),
+                lastFolder("templateFolder", QStandardPaths::DownloadLocation), sharedFilter());
+            if (file.isEmpty())
+                return;
+            QSettings().setValue("templateFolder", QFileInfo(file).absolutePath());
+            receive(file);
         },
         say("もらったテンプレートのファイル(.svtemplate)を読み込みます。\n"
             "ウィンドウにドロップしても読み込めます。",
@@ -142,19 +147,32 @@ std::optional<Back> TemplateBar::back(const Copy &copy, const std::function<QStr
 }
 
 // The one that the settings began with wins if several have the same settings.
+std::pair<const Templates::Look *, const Templates::Look *>
+TemplateBar::origins(const Edit &shown) const {
+    auto copy = shown;
+    const auto begun = find(Templates::originIn(kind, copy));
+    if (begun && Templates::fits(kind, shown, *begun))
+        return {begun, begun};
+    for (const auto *looks : {&presets, &own})
+        for (const auto &look : *looks)
+            if (Templates::fits(kind, shown, look))
+                return {&look, begun};
+    return {nullptr, begun};
+}
+
+TemplateBar::Name TemplateBar::nameOf(const Edit &shown) const {
+    const auto [same, begun] = origins(shown);
+    if (const auto look = same ? same : begun)
+        return {QString(look->name).remove(recommended({})), !same, true};
+    return {say("カスタム", "Custom"), false, false};
+}
+
 void TemplateBar::refresh(bool usual) {
     resetAction->setEnabled(!usual);
-    auto shown = settings();
-    const auto begun = find(Templates::originIn(kind, shown));
-    const Templates::Look *same = begun && Templates::fits(kind, shown, *begun) ? begun : nullptr;
-    for (const auto *looks : {&presets, &std::as_const(own)})
-        for (const auto &look : *looks)
-            if (!same && Templates::fits(kind, shown, look))
-                same = &look;
+    const auto shown = settings();
+    const auto [same, begun] = origins(shown);
     now = same ? same->key : QString();
-    name = same    ? same->name
-           : begun ? QString(begun->name).remove(recommended({}))
-                   : say("カスタム", "Custom");
+    name = same ? same->name : nameOf(shown).text;
     const auto text = same || !begun ? name : name + say(" (変更あり)", " (changed)");
     button->setText(text);
     button->setAccessibleName(say("テンプレート: ", "Template: ") + text);
@@ -270,6 +288,8 @@ void TemplateBar::save() {
             showWarning(&dialog, title,
                         say("プリセットと同じ名前は使えません。別の名前にしてください。",
                             "This is the name of a preset. Please choose another one."));
+            input->setFocus();
+            shiver(input);
             return;
         }
         bool taken = false;
@@ -300,8 +320,8 @@ void TemplateBar::save() {
 void TemplateBar::share() {
     const auto base = now.isEmpty() ? say("テンプレート", "Template") : name;
     static const QRegularExpression forbidden("[\\\\/:*?\"<>|]");
-    auto file = QSettings().value("templateFolder").toString();
-    file = QDir(file).filePath(QString(base).replace(forbidden, "_") + "." + Templates::sharedType);
+    auto file = QDir(lastFolder("templateFolder"))
+                    .filePath(QString(base).replace(forbidden, "_") + "." + Templates::sharedType);
     file = QFileDialog::getSaveFileName(window(), shareAction->text(), file, sharedFilter());
     if (file.isEmpty())
         return;

@@ -13,6 +13,15 @@ class TemplateBar : public QWidget {
     std::function<void(const QString &key)> kept; // the present settings are a template now
     std::function<void()> reset;
     void refresh(bool usual); // after a change; tells whether everything is as at first
+    void open();              // the list
+    void addButton(QPushButton *more) { line->addWidget(more); }
+    struct Name {
+        QString text;
+        bool changed; // since the template was chosen
+        bool found;   // there is such a template
+    };
+    Name nameOf(const Edit &) const;
+    const Templates::Look *find(const QString &key) const;
     void setResetTip(const QString &tip) { resetAction->setToolTip(tip); }
     void tell(const QString &);        // below the list, until the settings change
     void receive(const QString &file); // from someone else
@@ -33,13 +42,13 @@ class TemplateBar : public QWidget {
                        const QString &tip = {});
     void colourIcons();
     void read();
-    void open();
     void choose(const QString &key);
     void offerDefault(const QString &key, QPoint);
     void save();
     void remove();
     void share();
-    const Templates::Look *find(const QString &key) const;
+    // The template with the same settings, and the one that these began with
+    std::pair<const Templates::Look *, const Templates::Look *> origins(const Edit &) const;
     const Templates::Kind kind;
     const QList<Templates::Look> presets;
     QList<Templates::Look> own;
@@ -48,6 +57,7 @@ class TemplateBar : public QWidget {
     Edit told; // the settings when the note was written
     QLabel *note = new QLabel;
     QPushButton *button, *moreButton;
+    QHBoxLayout *line = new QHBoxLayout; // of the buttons
     QMenu *menu = new QMenu(this);
     QHash<QAction *, QString> shapes;
     QAction *saveAction, *shareAction, *receiveAction, *removeAction, *backAction, *resetAction;

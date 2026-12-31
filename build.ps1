@@ -17,14 +17,27 @@ try {
     ctest --test-dir out/build -C Release --parallel 4 --output-on-failure
     if ($LASTEXITCODE) { throw 'テストに失敗しました。' }
     if ($Package -or $Installer) {
+        # 前に置いたDLLが残って混ざらないようにする。
+        if (Test-Path out/app) { Get-ChildItem out/app -Recurse -Filter *.dll | Remove-Item }
         cmake --install out/build --config Release --prefix out/app
         if ($LASTEXITCODE) { throw 'コピーに失敗しました。' }
-        & "$QtDir/bin/windeployqt.exe" --release --no-translations --no-compiler-runtime out/app/ScoreVideoChan.exe
+        # 使わない部品は置かない。音はWindowsの再生機能で鳴らすので、Qt付属のFFmpegも要らない。
+        & "$QtDir/bin/windeployqt.exe" --release --no-translations --no-compiler-runtime --no-ffmpeg `
+            --no-system-d3d-compiler --no-system-dxc-compiler --no-opengl-sw `
+            --skip-plugin-types 'generic,networkinformation,styles,iconengines' `
+            --exclude-plugins 'ffmpegmediaplugin,qcertonlybackend,qgif,qsvg' out/app/ScoreVideoChan.exe
         if ($LASTEXITCODE) { throw 'Qtの配置に失敗しました。' }
-        # Visual C++ランタイムも並べて置き、開発環境のないPCでも起動できるようにする。
+        # Visual C++ランタイムのうち、実際に読み込まれるDLLを並べて置き、開発環境のないPCでも起動できるようにする。
         $runtime = Get-ChildItem "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1
         if (!$runtime) { throw 'Visual C++ランタイムが見つかりません。' }
-        Copy-Item "$runtime/*.dll" out/app
+        $dumpbin = Get-ChildItem "$vs/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" | Select-Object -Last 1
+        if (!$dumpbin) { throw 'dumpbinが見つかりません。' }
+        do { # 置いたDLLが別のDLLを使うこともあるので、増えなくなるまで調べる
+            $needed = Get-ChildItem out/app -Recurse -Include *.exe, *.dll | ForEach-Object { & $dumpbin /nologo /dependents $_ } |
+                ForEach-Object Trim | Sort-Object -Unique
+            $new = Get-ChildItem "$runtime/*.dll" | Where-Object { $_.Name -in $needed -and !(Test-Path "out/app/$($_.Name)") }
+            $new | Copy-Item -Destination out/app
+        } while ($new)
     }
     if ($Installer) {
         $inno = @("$PSScriptRoot/out/inno/ISCC.exe", "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe",
