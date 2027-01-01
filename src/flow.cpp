@@ -18,6 +18,7 @@ constexpr double rests = 900, fades = 1800; // ms until a note goes back, and ho
 constexpr int quarter = 4;                  // the light is drawn with fewer pixels
 constexpr double usualSize = 28;            // pixels for one space at 100%, if there is room
 constexpr int block = 32;                   // pixels of a row that are looked at together
+constexpr double lead = 30;                 // spaces by which a word or a line may begin earlier
 
 double between(double low, double high, double part) { return low + (high - low) * part; }
 
@@ -151,6 +152,7 @@ struct Ribbon::Raster {
     int width = 0, height = 0;
     double scale = 0; // pixels for one space
     double left = 0;  // on the page
+    double start = 0; // the same for the first of its places
     double unit = 1;  // of the page for one space
     int ticks = fine; // places in one space
     QVector<uchar> base, ink;
@@ -164,14 +166,22 @@ struct Ribbon::Raster {
     }
 };
 
-std::shared_ptr<Ribbon> Ribbon::of(const Assets &a) {
+std::shared_ptr<Ribbon> Ribbon::of(const Assets &a, Kind kind) {
     const std::lock_guard lock(a.ribbonGuard);
-    if (!a.ribbon)
-        a.ribbon = std::make_shared<Ribbon>(a);
-    return a.ribbon;
+    auto &ribbon = a.ribbons[size_t(kind)];
+    if (!ribbon)
+        ribbon = std::make_shared<Ribbon>(a, kind);
+    return ribbon;
 }
 
-Ribbon::Ribbon(const Assets &a) : data(a), room(roomOf(a)) {
+// The one without line breaks if it is there
+static const Engraving &lineOf(const Assets &a) {
+    return a.line ? static_cast<const Engraving &>(*a.line) : a;
+}
+
+Ribbon::Ribbon(const Assets &a, Kind k)
+    : data(k == Running ? lineOf(a) : a), bars(k == Running && a.line ? a.line->bars : a.music.bars),
+      runs(a.runs), duration(a.duration), kind(k), room(roomOf(a)) {
     placeSystems();
     placePieces();
     placeTimes();
@@ -181,11 +191,24 @@ Ribbon::~Ribbon() { idle.acquire(); }
 
 Ribbon::Room Ribbon::roomOf(const Assets &a) {
     Room room;
-    for (const auto &s : a.systems) {
+    for (const auto &s : lineOf(a).systems) {
         room.above = qMax(room.above, (s.staves.top() - s.bounds.top()) / s.space);
         room.below = qMax(room.below, (s.bounds.bottom() - s.staves.top()) / s.space);
     }
     return room;
+}
+
+Ribbon::Room Ribbon::roomOf(int system) const {
+    const auto &s = data.systems[system];
+    return kind == Running ? room
+                           : Room{(s.staves.top() - s.bounds.top()) / s.space,
+                                  (s.bounds.bottom() - s.staves.top()) / s.space};
+}
+
+// How many places there are in one space of a staff
+int Ribbon::ticksOf(int system) const {
+    const auto &s = data.systems[system];
+    return qMin(fine, int(largest / qMax(1., s.bounds.width() / s.space + lead)));
 }
 
 double Ribbon::usualScale(const Room &room, double height) {
@@ -222,9 +245,17 @@ void Ribbon::placeSystems() {
         usual[it.key()] = it->at(it->size() / 2);
     }
     spots.resize(data.systems.size());
+    QList<int> heads(data.systems.size()); // the first part of the line that each belongs to
+    for (int i = 0; i < heads.size(); ++i)
+        heads[i] = data.systems[i].follows ? heads[i - 1] : i;
     for (const auto &step : data.steps)
-        spots[step.system].append(step.x);
-    for (auto &row : spots) {
+        spots[heads[step.system]].append(step.x);
+    for (int i = 0; i < heads.size(); ++i) {
+        auto &row = spots[i];
+        if (heads[i] != i) {
+            row = spots[heads[i]]; // shares its memory
+            continue;
+        }
         std::ranges::sort(row);
         row.erase(std::ranges::unique(row).begin(), row.end());
     }
@@ -234,6 +265,8 @@ double Ribbon::level(int system, double y) const {
     const auto &from = staves[system], &to = usual[from.size()];
     const auto &s = data.systems[system];
     y = (y - s.staves.top()) / s.space;
+    if (kind == Paged) // every screen shows them as they are printed
+        return y;
     if (y <= from.first())
         return y - from.first() + to.first();
     for (int i = 1; i < from.size(); ++i)
@@ -259,13 +292,18 @@ void Ribbon::placePieces() {
     QList<int> endings(data.systems.size(), -1);
     for (int i = 0; i < data.measures.size(); ++i)
         endings[data.measures[i].system] = i;
-    for (const auto &bar : data.music.bars) {
+    for (const auto &bar : bars) {
         const auto &m = data.measures[bar.index];
         const auto &s = data.systems[m.system];
-        const bool first = bar.index == 0 || data.measures[bar.index - 1].system != m.system;
+        const bool other = bar.index == 0 || data.measures[bar.index - 1].system != m.system;
+        const bool first = other && !s.follows;
+        const auto now = std::ranges::upper_bound(runs, bar.ms, {}, &Run::ms);
+        const int run = qMax(0, int(now - runs.begin()) - 1);
         // The last measure of a system ends with its staves, which may tell what comes next.
-        const double right = endings[m.system] == bar.index ? qMax(m.right, s.staves.right()) : m.right;
-        if (bar.index == last + 1 && !first && !pieces.isEmpty()) {
+        const bool ends = endings[m.system] == bar.index &&
+                          (m.system + 1 == data.systems.size() || !data.systems[m.system + 1].follows);
+        const double right = ends ? qMax(m.right, s.staves.right()) : m.right;
+        if (bar.index == last + 1 && !other && !pieces.isEmpty()) {
             pieces.last().to = right;
         } else {
             const auto before = pieces.isEmpty() ? nullptr : &pieces.last();
@@ -274,13 +312,13 @@ void Ribbon::placePieces() {
             if (before)
                 at = before->at + (before->to - before->from) / data.systems[before->system].space +
                      (alike ? 0 : gap);
-            if (first && alike) {
+            if (first && alike && kind == Running) {
                 from = headerOf(m.system);
                 cut.insert(m.system);
             } else if (first) {
                 from = s.bounds.left();
             }
-            pieces.append({m.system, from, right, at, {}});
+            pieces.append({m.system, run, from, right, at, {}});
         }
         last = bar.index;
     }
@@ -289,7 +327,6 @@ void Ribbon::placePieces() {
 }
 
 void Ribbon::placeTimes() {
-    const auto &bars = data.music.bars;
     const auto add = [&](double ms, double place) {
         if (points.isEmpty() || (ms > points.last().x() && place > points.last().y()))
             points.append({ms, place});
@@ -303,7 +340,7 @@ void Ribbon::placeTimes() {
         last = bars[i].index;
         const auto &p = pieces[piece];
         const double space = data.systems[p.system].space;
-        const int end = i + 1 < bars.size() ? bars[i + 1].ms : data.duration;
+        const int end = i + 1 < bars.size() ? bars[i + 1].ms : duration;
         bool any = false;
         for (; step < data.steps.size() && data.steps[step].ms < end; ++step) {
             const auto &here = data.steps[step];
@@ -315,14 +352,14 @@ void Ribbon::placeTimes() {
         if (!any) // without the places of the notes it moves evenly through each measure
             add(bars[i].ms, p.at + (qMax(m.left, p.from) - p.from) / space);
     }
-    add(qMax(double(data.duration), points.last().x() + 1), reach);
+    add(qMax(double(duration), points.last().x() + 1), reach);
     for (auto &p : pieces) {
         const auto &s = data.systems[p.system];
-        const int ticks = qMin(fine, int(largest / qMax(1., s.bounds.width() / s.space)));
-        const int count = qCeil((p.to - p.from) / s.space * ticks) + 2;
+        const int ticks = ticksOf(p.system);
+        const int count = qCeil((lead + (p.to - p.from) / s.space) * ticks) + 2;
         p.times.resize(count);
         for (int i = 0; i < count; ++i)
-            p.times[i] = float(timeAt(p.at + double(i) / ticks));
+            p.times[i] = float(timeAt(p.at - lead + double(i) / ticks));
     }
 }
 
@@ -347,7 +384,7 @@ double Ribbon::timeAt(double place) const {
 }
 
 void Ribbon::smoothCamera() {
-    const int count = data.duration / beat + 2, radius = int(calm / beat);
+    const int count = duration / beat + 2, radius = int(calm / beat);
     camera.resize(count);
     for (int i = 0; i < count; ++i)
         camera[i] = float(placeAt(i * beat));
@@ -479,12 +516,14 @@ std::shared_ptr<Ribbon::Raster> Ribbon::make(int system, double scale) {
     const auto &page = data.pages[s.page];
     auto result = std::make_shared<Raster>();
     auto &r = *result;
+    const auto own = roomOf(system);
     r.left = s.bounds.left();
+    r.start = r.left - lead * s.space;
     r.unit = s.space;
-    r.ticks = qMin(fine, int(largest / qMax(1., s.bounds.width() / s.space)));
+    r.ticks = ticksOf(system);
     r.scale = scale;
     r.width = qCeil(s.bounds.width() / s.space * scale) + 2;
-    r.height = qCeil(room.height() * scale) + 2;
+    r.height = qCeil(own.height() * scale) + 2;
     const qsizetype total = qsizetype(r.width) * r.height;
     r.base.resize(total);
     r.ink.resize(total);
@@ -514,7 +553,7 @@ std::shared_ptr<Ribbon::Raster> Ribbon::make(int system, double scale) {
     QPainter painter(&scratch);
     painter.setRenderHint(QPainter::Antialiasing);
     const auto tick = [&](double x) {
-        return quint16(qBound(1, qRound((x - r.left) / r.unit * r.ticks) + 1, largest));
+        return quint16(qBound(1, qRound((x - r.start) / r.unit * r.ticks) + 1, largest));
     };
     for (int i = 0; i < all.size(); ++i) {
         const auto &d = *all[i];
@@ -531,7 +570,7 @@ std::shared_ptr<Ribbon::Raster> Ribbon::make(int system, double scale) {
                 lower = bottom;
             }
         }
-        const QRectF target((box.left() - r.left) / s.space * scale, (upper + room.above) * scale,
+        const QRectF target((box.left() - r.left) / s.space * scale, (upper + own.above) * scale,
                             box.width() / s.space * scale, (lower - upper) * scale);
         const QRect rect = target.toAlignedRect().adjusted(-1, -1, 1, 1) & scratch.rect();
         if (rect.isEmpty())
@@ -630,6 +669,7 @@ struct Ribbon::Part {
     std::shared_ptr<const Raster> raster;
     double at, from, to; // columns: of the picture where it starts, and of the raster
     int first, last;     // columns of the raster that can be seen
+    double top;          // the row of the picture where it starts
     // How clear and how bright everything is that waits for the music, by its place
     QVector<uchar> shown, lit;
     // Every column of a raster lies on one column of the picture or on two.
@@ -652,34 +692,23 @@ double Ribbon::leftOf(const View &view, int place, int ms, double wide) const {
     return left - view.shift / view.scale;
 }
 
-Ribbon::Part Ribbon::partOf(const Piece &p, double left, double wide, double scale, const View &view,
-                            const Flow &flow, int ms) {
-    const double ratio = scale / view.scale;
-    const int width = qRound(wide * view.scale);
-    Part part{rasterOf(p.system, scale), (p.at - left) * view.scale, 0, 0, 0, 0, {}, {}, {}};
+// How clear and how bright a note is some time after it sounded
+struct Fresh {
+    uchar shown, lit;
+};
+static Fresh freshness(double since, const Flow &flow) {
+    const double clear = eased(since / appears + .5);
+    const double over = eased((since - rests) / fades);
+    return {
+        uchar(qRound(255 * between(flow.ahead / 100., 1, clear) * between(1, flow.past / 100., over))),
+        uchar(qRound(255 * clear * std::exp(-qMax(0., since) / 620)))};
+}
+
+// Finds the columns of the picture for those of the raster.
+void Ribbon::spreadColumns(Part &part, int width, double ratio) const {
     const auto &r = *part.raster;
-    part.from = (p.from - r.left) / r.unit * r.scale;
-    part.to = (p.to - r.left) / r.unit * r.scale;
     part.first = qBound(0, qFloor(part.from + qMax(0., -part.at) * ratio), r.width - 1);
     part.last = qBound(0, qCeil(qMin(part.to, part.from + (width - part.at) * ratio)), r.width - 1);
-    const int first = qMax(0, qFloor((p.from - r.left) / r.unit * r.ticks));
-    part.shown.fill(255, largest + 1);
-    part.lit.fill(0, largest + 1);
-    const int begin = int(qMax(0., (left - p.at) * r.ticks)) - 6 * r.ticks,
-              stop = int((left + wide - p.at) * r.ticks) + 6 * r.ticks;
-    for (int i = 1; i <= largest; ++i) {
-        const int k = i - 1 - first;
-        if (k > p.times.size() || k > stop)
-            break;
-        if (k < begin)
-            continue;
-        const double since = ms - double(p.times[qBound(0, k, int(p.times.size()) - 1)]);
-        const double clear = eased(since / appears + .5);
-        const double over = eased((since - rests) / fades);
-        part.shown[i] = uchar(
-            qRound(255 * between(flow.ahead / 100., 1, clear) * between(1, flow.past / 100., over)));
-        part.lit[i] = uchar(qRound(255 * clear * std::exp(-qMax(0., since) / 620)));
-    }
     part.columns.fill({-1, 0, 0}, r.width);
     for (int i = qMax(0, qFloor(part.from)); i < qMin(r.width, qCeil(part.to)); ++i) {
         const double from = part.at + (qMax(part.from, double(i)) - part.from) / ratio;
@@ -689,6 +718,73 @@ Ribbon::Part Ribbon::partOf(const Piece &p, double left, double wide, double sca
             continue;
         const double near = qMin(to, x + 1.) - from;
         part.columns[i] = {x, float(near), float(qMax(0., to - from - near))};
+    }
+}
+
+Ribbon::Part Ribbon::partOf(const Piece &p, double left, double wide, double scale, const View &view,
+                            const Flow &flow, int ms) {
+    Part part{rasterOf(p.system, scale), (p.at - left) * view.scale, 0, 0, 0, 0, 0, {}, {}, {}};
+    const auto &r = *part.raster;
+    part.top = view.centre - room.height() / 2 * view.scale;
+    part.from = (p.from - r.left) / r.unit * r.scale;
+    part.to = (p.to - r.left) / r.unit * r.scale;
+    spreadColumns(part, qRound(wide * view.scale), scale / view.scale);
+    part.shown.fill(255, largest + 1);
+    part.lit.fill(0, largest + 1);
+    // The place of the first of the times
+    const int first = qRound((p.from - r.left) / r.unit * r.ticks);
+    const int begin = int(qMax(0., (left - p.at) * r.ticks)),
+              stop = int((left + wide - p.at + lead + 6) * r.ticks);
+    for (int i = 1; i <= largest; ++i) {
+        const int k = i - 1 - first;
+        if (k > p.times.size() || k > stop)
+            break;
+        if (k < begin)
+            continue;
+        const auto [shown, lit] =
+            freshness(ms - double(p.times[qBound(0, k, int(p.times.size()) - 1)]), flow);
+        part.shown[i] = shown;
+        part.lit[i] = lit;
+    }
+    return part;
+}
+
+// A whole system on a screen. What is repeated within it is played by several pieces. Every
+// place belongs to the nearest ones, and what was seen once stays.
+Ribbon::Part Ribbon::partOf(const Placed &place, int width, double scale, const View &view,
+                            const Flow &flow, int ms) {
+    const auto before = [](const Piece &p, int run) { return p.run < run; };
+    const auto first = std::lower_bound(pieces.cbegin(), pieces.cend(), place.run, before);
+    const auto last = std::lower_bound(first, pieces.cend(), place.run + 1, before);
+    Part part{
+        rasterOf(runs[place.run].system, scale), place.at.x(), 0, 0, 0, 0, place.at.y(), {}, {}, {}};
+    const auto &r = *part.raster;
+    part.to = r.width;
+    spreadColumns(part, width, scale / view.scale);
+    part.shown.fill(uchar(qRound(flow.ahead * 2.55)), largest + 1);
+    part.lit.fill(0, largest + 1);
+    const int count = qMin(largest, qCeil(double(r.width) / r.scale * r.ticks + lead * r.ticks) + 1);
+    QVarLengthArray<std::pair<int, int>, 8> spans; // of places, from the first of its times on
+    for (auto p = first; p != last; ++p)
+        spans.append({qRound((p->from - r.start) / r.unit * r.ticks) + 1,
+                      qRound((p->to - r.start) / r.unit * r.ticks) + 1});
+    for (int i = 1; i <= count; ++i) {
+        const auto far = [&](const std::pair<int, int> &span) {
+            return std::max({0, span.first - i, i - span.second});
+        };
+        int nearest = INT_MAX;
+        for (const auto &span : spans)
+            nearest = qMin(nearest, far(span));
+        for (int n = 0; n < spans.size(); ++n) {
+            if (far(spans[n]) != nearest)
+                continue;
+            const auto &times = first[n].times;
+            const int k = i - spans[n].first + int(lead * r.ticks);
+            const auto [shown, lit] =
+                freshness(ms - double(times[qBound(0, k, int(times.size()) - 1)]), flow);
+            part.shown[i] = qMax(part.shown[i], shown);
+            part.lit[i] = qMax(part.lit[i], lit);
+        }
     }
     return part;
 }
@@ -705,7 +801,7 @@ struct Ribbon::Look {
 };
 
 // Draws the notes and collects the light, unless there is no room for it.
-void Ribbon::gather(QImage &notes, const QList<Part> &parts, double top, double ratio, const Look &look,
+void Ribbon::gather(QImage &notes, const QList<Part> &parts, double ratio, const Look &look,
                     QVector<float> &glow) {
     const int width = notes.width(), height = notes.height();
     const int across = width / quarter + 1, down = height / quarter + 1;
@@ -723,7 +819,7 @@ void Ribbon::gather(QImage &notes, const QList<Part> &parts, double top, double 
             bool any = false;
             for (int n = 0; n < parts.size(); ++n) {
                 const auto &r = *parts[n].raster;
-                const double from = qMax(0., (y - top) * ratio),
+                const double top = parts[n].top, from = qMax(0., (y - top) * ratio),
                              to = qMin(double(r.height), (y + 1 - top) * ratio);
                 const auto colours =
                     r.colours.isNull() ? nullptr : reinterpret_cast<const QRgb *>(r.colours.constBits());
@@ -814,38 +910,31 @@ void Ribbon::gather(QImage &notes, const QList<Part> &parts, double top, double 
     });
 }
 
-void Ribbon::draw(Sheet &sheet, const View &view, const Flow &flow, int ms) {
-    const int width = sheet.notes.width(), height = sheet.notes.height();
-    const double wide = width / view.scale; // spaces in the picture
-    const double left = leftOf(view, flow.place, ms, wide), scale = stepped(view.scale);
-    const double ratio = scale / view.scale; // pixels of the raster for one of the picture
-    const double top = view.centre - room.height() / 2 * view.scale;
-    QList<Part> parts;
-    for (const auto &p : pieces)
-        if (p.at < left + wide && p.at + (p.to - p.from) / data.systems[p.system].space > left)
-            parts.append(partOf(p, left, wide, scale, view, flow, ms));
-    QVector<float> glow;
-    if (flow.light > 0)
-        glow.resize(qsizetype(width / quarter + 1) * (height / quarter + 1));
+Ribbon::Look Ribbon::lookOf(const View &view, const Flow &flow) {
     Look look{qRound(flow.lines * 2.55), {}, {}};
     // On a dark ground black and white change places when the sheet is printed.
     const int tint[]{view.tint.red(), view.tint.green(), view.tint.blue()};
     const int ends = view.dark ? 255 - std::ranges::max(tint) - std::ranges::min(tint) : 0;
     for (size_t i = 0; i < 3; ++i)
         look.tint[i] = float((tint[i] + ends) * flow.tint) / 25500.f;
-    if (flow.edges > 0) {
-        look.veil.resize(width);
-        for (int x = 0; x < width; ++x)
-            look.veil[x] = Look::at(x, width, flow.edges);
-    }
-    gather(sheet.notes, parts, top, ratio, look, glow);
+    return look;
+}
+
+// Draws the parts with their light and the images in them.
+void Ribbon::finish(Sheet &sheet, const QList<Part> &parts, double ratio, const View &view,
+                    const Flow &flow, const Look &look) {
+    const int width = sheet.notes.width(), height = sheet.notes.height();
+    QVector<float> glow;
+    if (flow.light > 0)
+        glow.resize(qsizetype(width / quarter + 1) * (height / quarter + 1));
+    gather(sheet.notes, parts, ratio, look, glow);
     for (const auto &part : parts) {
         const auto &r = *part.raster;
         if (r.pictures.isNull())
             continue;
         QPainter painter(sheet.pictures.isNull() ? &sheet.notes : &sheet.pictures);
         painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        const QRectF place(part.at, top, (part.to - part.from) / ratio, r.height / ratio);
+        const QRectF place(part.at, part.top, (part.to - part.from) / ratio, r.height / ratio);
         const QRectF from(part.from, 0, part.to - part.from, r.height);
         if (look.veil.isEmpty()) {
             painter.drawImage(place, r.pictures, from);
@@ -863,13 +952,46 @@ void Ribbon::draw(Sheet &sheet, const View &view, const Flow &flow, int ms) {
         });
         painter.drawImage(0, 0, layer);
     }
-    // The next system is made while there is time.
-    const auto next = std::ranges::find_if(pieces, [&](const Piece &p) { return p.at >= left + wide; });
-    if (next != pieces.end() && next->at < left + 2.5 * wide && idle.tryAcquire())
-        QThreadPool::globalInstance()->start([this, system = next->system, scale] {
+    if (std::ranges::any_of(glow, [](float value) { return value > 0; }))
+        shineOver(sheet, view, flow.light, std::move(glow));
+}
+
+// Makes a system while there is time.
+void Ribbon::prepare(int system, double scale) {
+    if (idle.tryAcquire())
+        QThreadPool::globalInstance()->start([this, system, scale] {
             const QSemaphoreReleaser done(idle);
             rasterOf(system, scale);
         });
-    if (std::ranges::any_of(glow, [](float value) { return value > 0; }))
-        shineOver(sheet, view, flow.light, std::move(glow));
+}
+
+void Ribbon::draw(Sheet &sheet, const View &view, const Flow &flow, int ms) {
+    const int width = sheet.notes.width();
+    const double wide = width / view.scale; // spaces in the picture
+    const double left = leftOf(view, flow.place, ms, wide), scale = stepped(view.scale);
+    QList<Part> parts;
+    for (const auto &p : pieces)
+        if (p.at < left + wide && p.at + (p.to - p.from) / data.systems[p.system].space > left)
+            parts.append(partOf(p, left, wide, scale, view, flow, ms));
+    auto look = lookOf(view, flow);
+    if (flow.edges > 0) {
+        look.veil.resize(width);
+        for (int x = 0; x < width; ++x)
+            look.veil[x] = Look::at(x, width, flow.edges);
+    }
+    finish(sheet, parts, scale / view.scale, view, flow, look);
+    const auto next = std::ranges::find_if(pieces, [&](const Piece &p) { return p.at >= left + wide; });
+    if (next != pieces.end() && next->at < left + 2.5 * wide)
+        prepare(next->system, scale);
+}
+
+void Ribbon::draw(Sheet &sheet, const View &view, const Flow &flow, const QList<Placed> &placed, int ms) {
+    const double scale = stepped(view.scale);
+    QList<Part> parts;
+    for (const auto &place : placed)
+        parts.append(partOf(place, sheet.notes.width(), scale, view, flow, ms));
+    finish(sheet, parts, scale / view.scale, view, flow, lookOf(view, flow));
+    // The next screen has other systems.
+    if (const int next = placed.isEmpty() ? 0 : placed.last().run + 1; next < runs.size())
+        prepare(runs[next].system, scale);
 }

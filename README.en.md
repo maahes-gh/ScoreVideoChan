@@ -4,7 +4,7 @@
 
 ![ScoreVideoChan banner. On the left, the name and a character with indigo hair holding a clapperboard. On the right, the editing window with a score, a keyboard, settings and a timeline](assets/banner.png)
 
-ScoreVideoChan is a Windows app that turns [MuseScore Studio](https://musescore.org/) scores into videos. Open a score and choose a template, and you get a video whose screens change with the music. The same score also gives you vertical videos for YouTube Shorts, thumbnails and text for the video description.
+ScoreVideoChan is a Windows app that turns [MuseScore Studio](https://musescore.org/) scores and MIDI files into videos. Open one and choose a template, and you get a video in which the score and the keys move with the music. The same piece also gives you vertical videos for YouTube Shorts, thumbnails, and a title and description for YouTube.
 
 **[Download](../../releases)**
 
@@ -12,17 +12,20 @@ The app is available in English and Japanese. The [Japanese README](README.md) i
 
 ## Features
 
+![Golden bars fall through an indigo night onto a keyboard. The keys light up and sparks rise where the bars land. A card at the upper left shows the title, the rehearsal mark and a progress bar](assets/visualizer.gif)
+
 - Opens .mscz and .mscx files directly. There are no images or audio to prepare, and the score looks as it does in MuseScore Studio.
+- Makes videos from a MIDI file alone, without a score.
+- Shows the score in three ways: one screen after another, as one unbroken line that scrolls with the music, or on screens that stand still while the notes appear as they sound.
 - Splits the score into screens and times the changes for you. Rehearsal marks start a new screen, so the screens follow the sections of the piece.
-- Shows the score in two ways: one screen after another, or as a single line that scrolls with the music and reveals each note as it sounds.
-- Has 152 templates to choose from by their previews. In 62 of them, white notes stand on a dark background.
+- Has 10 visualizers that turn the notes into moving shapes, such as falling bars, ripples and fireworks. Use them with the score or instead of it.
+- Has 168 templates to choose from by their previews. 72 of them have a dark background.
 - Changes to another template on the way. Divide the piece by measures, by time or at rehearsal marks, and a transition leads from one look to the next.
 - Shows an 88-key keyboard below the score and lights up the sounding keys. The keys can be flat or solid, and louder notes can give taller and brighter light.
-- Opens the video with an animated title. The words come from the score, and you can add your name and icon.
-- Closes it with an end card: words of thanks and frames for other videos, ready for the "End screen" of YouTube.
-- Ends a Shorts video with a card that leads to the full video.
+- Shows the title, the rehearsal mark, the progress, the time and the measure in a corner of the picture, if you like.
+- Opens the video with an animated title and closes it with an end card: words of thanks and frames for other videos.
 - Lets you replace the audio with a file from your DAW. The start is aligned for you, even if the file begins with silence.
-- Exports the whole piece or only a part, chosen by measures or by time.
+- Exports the whole piece or only a part, chosen by measures or by time. A Shorts video can end with a card that leads to the full video.
 
 Your scores and videos are never uploaded. The app goes online only to check for updates and to download FFmpeg.
 
@@ -31,7 +34,7 @@ It also opens .msczchan files from [MuseChan](https://github.com/MqcCheeze/MuseC
 ## Requirements
 
 - Windows 11 x64
-- [MuseScore Studio 4](https://musescore.org/en/download). To open .msczchan files you also need [MuseChan](https://github.com/MqcCheeze/MuseChan).
+- [MuseScore Studio 4](https://musescore.org/en/download). It reads the scores and makes the audio, so you need it for MIDI files too. To open .msczchan files you also need [MuseChan](https://github.com/MqcCheeze/MuseChan).
 - [FFmpeg](https://ffmpeg.org/download.html#build-windows), used to export videos and to replace the audio. If your PC does not have it, the app's "Install" button downloads it (about 115 MB).
 
 ## Installation
@@ -48,13 +51,23 @@ To update, install the new version over the old one. To uninstall, use Windows S
 ![The editing window in English and dark mode. White notes on a navy background above a keyboard with golden light, with the settings on the right and the timeline below](assets/english.webp)
 
 1. The settings open on the first start. Check where MuseScore Studio is. To open .msczchan files, choose the MuseChan program too. If FFmpeg is not found, press "Install".
-2. Drop a score in the middle of the window, or click there to choose one.
-3. Choose a template at the top right. Play the video with the space bar and adjust what you like in the tabs below the template. The first four are for the picture during the music, the next two for the title and the end card, and the last two for the audio and the export.
-4. Open "Export" at the top right and choose a [video](#video), a [Shorts video](#shorts-video), a [thumbnail](#thumbnail) or a [description](#description).
+2. Drop a score or a MIDI file in the middle of the window, or click there to choose one.
+3. Choose a template at the top right. Play the video with the space bar and adjust what you like in the tabs below the template. The first five are for the picture during the music, the next three for the words on it (title, end card and song info), and the last two for the audio and the export.
+4. Open "Export" at the top right and choose a [video](#video), a [Shorts video](#shorts-video), a [thumbnail](#thumbnail) or a [title and description](#title-and-description).
 
 "Settings" switches between English and Japanese, and between light and dark mode.
 
 "Save" writes your edits to a .svchan file. It holds only the edits, so keep the score, replaced audio, chosen MIDI file and thumbnail character where they are.
+
+### Opening a MIDI file
+
+![The editing window with only a MIDI file open. Golden bars fall on an indigo background. The Visualizer tab at the right sets the kind, colour, travel time and width, and the timeline shows the marks A, B and C](assets/visualizer-editor.webp)
+
+A .mid or .midi file opens with a [visualizer](#visualizer) in place of the score. It begins with the template "Golden bars", and the audio is made with the standard sounds of MuseScore Studio. If you have audio from your DAW, you can [use it instead](#replacing-the-audio).
+
+Markers in the MIDI file work like rehearsal marks. They appear in the timeline, in the export range, in the [song info](#song-info) and as time stamps in the description. Drums are heard but not shown, because they are not notes of a keyboard.
+
+If you drop a MIDI file while a score is open, it moves the [keys below the score](#piano). To make a video of the MIDI file alone, choose it with "Open" at the top right.
 
 ## Changing the look
 
@@ -66,17 +79,18 @@ A template sets the background, keyboard, transition, title, end card, margin an
 
 | | Groups |
 |---|---|
-| Light backgrounds | Simple 6, Pale colours 12, Scenes 12, Seasons 12, Moods 18, Lines and space 10, Light and air 8, Everyday 8, Scrolling 4 |
-| Dark backgrounds | Dark colours 12, Dark mode 12, Night scenes 12, Stage and lamps 12, Deep colours 10, Scrolling 4 |
+| Light backgrounds | Simple 6, Pale colours 12, Scenes 12, Seasons 12, Moods 18, Lines and space 10, Light and air 8, Everyday 8 |
+| Dark backgrounds | Dark colours 12, Dark mode 12, Night scenes 12, Stage and lamps 12, Deep colours 10 |
+| Both | Scrolling 8, Notes appear 4, Visualizer 12 |
 
 <details>
-<summary>Show all 152 video templates</summary>
+<summary>Show all 168 video templates</summary>
 
-![Previews of the 152 video templates in 14 groups](assets/templates-all.webp)
+![Previews of the 168 video templates in 16 groups](assets/templates-all.webp)
 
 </details>
 
-The six templates in "Simple" show only the score. The other 146 add a keyboard with soft light. All but "Standard" also add an end card. Choosing a video template also changes the thumbnail to the one of the same name and the Shorts video to a layout that suits it. A thumbnail or Shorts video that you have adjusted yourself stays as it is.
+The six templates in "Simple" show only the score. The other 162 add a keyboard with soft light. All but "Standard" also add an end card. Choosing a video template also changes the thumbnail to the one of the same name and the Shorts video to a layout that suits it. A thumbnail or Shorts video that you have adjusted yourself stays as it is.
 
 The "…" menu next to the template holds the rest:
 
@@ -88,7 +102,7 @@ A small dot next to a setting means that it differs from the default. Right-clic
 
 ### More than one template in a piece
 
-![A video of the score and the keyboard whose background and light change from pale blue to apricot and lavender as the music goes on](assets/template-change.webp)
+![A video of the score and the keyboard whose background and light change from pale blue to apricot and lavender as the music goes on](assets/template-change.gif)
 
 When the mood of the music changes, divide the piece and give every part a template of its own. The upper row of the timeline shows the names of the templates. Right-click it, or press the button with two squares next to the template at the top right.
 
@@ -100,7 +114,7 @@ When the mood of the music changes, divide the piece and give every part a templ
 | Change a range of measures, of time or of a rehearsal mark | "Choose a range…" |
 | Remove a division | "Merge with … before it", "Merge with … behind it", "Merge all" |
 
-The tabs "Score", "Background", "Piano" and "Transition" belong to the part at the current time, and a line below the template tells which one that is. The title, the end card, the audio, the export settings and a chosen MIDI file belong to the whole piece.
+The tabs "Score", "Background", "Piano", "Visualizer" and "Transition" belong to the part at the current time, and a line below the template tells which one that is. The title, the end card, the song info, the audio, the export settings and a chosen MIDI file belong to the whole piece.
 
 Hold Ctrl and drag a border to move it. A part has to last 0.5 seconds or more. "Into this template" in the "Transition" tab sets how a part comes in. Until you change it, the transition of that part is used for at least 0.9 seconds.
 
@@ -112,9 +126,11 @@ The numbers in the timeline are the measures at which the screens start. Choose 
 
 ### Scrolling
 
-![A score that moves from right to left on an off-white background. Only the notes that sound are blue, and they turn black again. The coming notes and the staves are faint, and both ends fade into the background. The keyboard below lights up with the notes](assets/scroll.webp)
+![A score that moves from right to left on an off-white background. Only the notes that sound are blue, and they turn black again. The coming notes and the staves are faint, and both ends fade into the background. The keyboard below lights up with the notes](assets/scroll.gif)
 
-Choose "Scroll (follow the notes)" in "View" to join the score into one line that moves with the music, without a stop between systems. Notes appear when they sound, together with their ties and marks.
+Choose "Scroll (follow the notes)" in "View" to let a score of one single line run by with the music. Notes appear when they sound, together with their ties and marks.
+
+For this, the score is laid out again without its line and page breaks. Lines such as 8va and rit. are not cut at the end of a system and do not start again in brackets. This happens in a copy inside the app, and your score stays as it is. If a score cannot be laid out like this, the printed systems are joined side by side.
 
 - "Position" is where the notes sound, counted from the left of the picture.
 - "Notes ahead" shows the coming notes faintly. At 0 they are hidden.
@@ -125,6 +141,12 @@ Choose "Scroll (follow the notes)" in "View" to join the score into one line tha
 - "Edges" is the width over which the score fades out at both sides.
 
 The eight templates in "Scrolling" are made for this view. Their backgrounds have little colour, so that the notes and keys that sound stand out. It has no single screens, so "Systems" and splits do not apply.
+
+### Notes that appear
+
+![Two systems on a white background. At first there are only the staves, and the notes appear from left to right as they sound. The newest ones are golden, like the lit keys below](assets/note-by-note.gif)
+
+"Screens, notes appear" in "View" keeps the screens of "One screen after another" and lets the notes appear as they sound. Nothing moves, so two systems and the keyboard stay in view. "Notes ahead", "Note tint" and the other settings work as in the scrolling view. The four templates in "Notes appear" use it.
 
 ### Zoom and position
 
@@ -161,19 +183,49 @@ All of these are off in the "Standard" template. Other templates may turn on the
 
 ### Piano
 
-![A score on a lavender background above a keyboard that lights up in blue and gold, with beams, sparks and smoke](assets/piano.webp)
+![A score on a lavender background above a keyboard that lights up in gold, with beams, sparks and smoke](assets/piano.gif)
 
-"Show a keyboard" puts 88 keys below the score. The two hands have different colours.
+"Show a keyboard" puts 88 keys below the score. Both hands have the same colour at first. "A colour for each hand" gives each its own.
 
 ![Two close-ups of the keyboard. The flat one on the left, and the solid one on the right with front edges, shadows of the black keys and blue light on the neighbouring keys](assets/keyboards.webp)
 
-"Solid keys" gives the keys height and shadows, and the lit keys shine on their neighbours. "Light" starts as "Automatic", which stays close to the background. Templates use "Split complement (to the background)": the hands get the two colours across from the background, and gold leads on blue and violet. There are 17 fixed colours too. "Bar", "Beams", "Sparks" and "Smoke" each disappear at 0%.
+"Solid keys" gives the keys height and shadows, and the lit keys shine on their neighbours. "Light" starts as "Automatic", which stays close to the background. Templates use "Split complement (to the background)", a colour from across the background, which is gold on blue and violet. With different colours for the hands, each gets one of the two colours across. There are 17 fixed colours too. "Bar", "Beams", "Sparks" and "Smoke" each disappear at 0%.
 
 The keys follow the MIDI made from the score. To use a MIDI file from your DAW instead, press "Choose MIDI" or drop the file on the window. Its start is aligned for you, and "Delay" corrects it. The audio does not change.
 
+### Visualizer
+
+![Nine visualizers in motion above the keys: falling, outlined and rising bars, a piano roll, ripples, stars and beams, a constellation, fireworks and the circle of fifths](assets/visualizers.gif)
+
+A visualizer shows the notes as shapes that move above the keys. Choose one under "Kind" in the "Visualizer" tab. The previews move when you point at them.
+
+| Group | Kinds |
+|---|---|
+| Bars | Falling bars, Glowing bars, Outlined bars, Rising bars, Piano roll |
+| Light and shapes | Ripples, Stars and beams, Constellation, Fireworks, Circle of fifths |
+
+![Close-up of the five surfaces in motion, from left to right: satin, light, glass, metal and water colour. Light runs up a bar and sparks fly where it meets the keys](assets/surfaces.gif)
+
+For bars, "Surface" decides what they look to be made of.
+
+| Surface | Look |
+|---|---|
+| Automatic | One of the five below, to suit the kind and the background |
+| Satin | Smooth, with a thin line of gloss |
+| Light | Light flows inside, around a core that is almost white |
+| Glass | The background shows through and is bent at the edges |
+| Metal | Finely brushed, with reflections that glide along |
+| Water colour | Like paint on paper, darker at its edges and a little uneven |
+
+![The score in the upper half and golden bars that fall onto the keys in the lower half](assets/score-visualizer.gif)
+
+With a score, "Place" decides where it goes. "Below the score" divides the picture, and "Height" sets how. "Behind the score" keeps it faint, so that the notes stay readable. "Instead of the score" gives it the whole picture.
+
+A shorter "Travel time" makes the bars faster and longer. "Width", "Corners", "Glow", "Sparks" and "Guide lines" change the look further. The colours are shared with the "Piano" tab.
+
 ### Transitions
 
-![Nine transitions in motion, each changing from one part of a score to the next](assets/transition.webp)
+![Nine transitions in motion, each changing from one part of a score to the next](assets/transition.gif)
 
 | Group | How the screen changes |
 |---|---|
@@ -190,7 +242,7 @@ In the [scrolling view](#scrolling) nothing changes during the piece, so the tra
 
 ### Title
 
-![Nine title designs in motion on pale backgrounds, each with the name of the piece and an icon](assets/titles.webp)
+![Nine title designs in motion on pale backgrounds, each with the name of the piece and an icon](assets/titles.gif)
 
 In the "Title" tab, "Design" offers 40 animated designs. Point at one to see it move with the name of your piece. "As in the score" shows the title as it is printed on the first page.
 
@@ -198,7 +250,7 @@ The title, subtitle and credits are filled in from the score and can be changed.
 
 ### End card
 
-![Nine end cards in motion on pale backgrounds, each with words of thanks, a frame for a video and an icon](assets/endcards.webp)
+![Nine end cards in motion on pale backgrounds, each with words of thanks, a frame for a video and an icon](assets/endcards.gif)
 
 An end card follows the music with words such as "Thank you for watching" and frames for the videos you recommend. "Design" in the "End card" tab offers 33 animated designs. Choose "None" to end the video with the music.
 
@@ -207,6 +259,16 @@ An end card follows the music with words such as "Thank you for watching" and fr
 You can change all the words. They are also used for the next score you open, as are the length and the number of frames. The name and icon are those under "Maker" in the "Title" tab.
 
 The frames are empty places. After the upload, open "End screen" in YouTube and lay your videos over the frames and the subscribe button over the circle. [An end screen needs a video of at least 25 seconds and can cover its last 5 to 20 seconds](https://support.google.com/youtube/answer/6388789?hl=en). The end card lasts 10 seconds unless you change "Duration". It has no sound. Shorts videos have [end cards of their own](#end-card-for-shorts).
+
+### Song info
+
+![Six designs for the song info: Plain, Card, Ring, Edge line, Sections and Label](assets/info.webp)
+
+This shows the title and the progress in a corner while the music plays. It is off at first. Choose a "Design" in the "Song info" tab to use it.
+
+![The Song info tab. A card at the upper left of a lavender picture shows the title, the composer, the mark C, a progress bar and the time](assets/info-editor.webp)
+
+It can show the title, the rehearsal mark, a progress bar, the time and the measure, in any of the four corners. The score leaves room for it. The title comes from the "Title" tab, and the names of the rehearsal marks are those you enter in [Title and description](#title-and-description). If you rename "A" to "Chorus" there, the video says "Chorus" too. When you export a part, the progress counts within that part.
 
 ### Replacing the audio
 
@@ -220,7 +282,7 @@ In the "Audio" tab, press "Replace" and choose a WAV, FLAC, MP3 or similar file.
 
 Videos are MP4 files of 1920×1080 at 30 or 60 fps. The "Video" tab holds the settings, so you can see the preview while you choose the range. Drag the round handles of the bar, or enter measures or times. "Choose a section" lists the title, the end card and the sections between rehearsal marks, even marks that are hidden in the score. The title and the end card are named below the bar, in a stronger colour when the range includes them. A range of measures includes neither.
 
-Press "Export video" to start. The progress appears at the bottom right. You can work on the thumbnail and the description in the meantime, and export a video and a Shorts video at once.
+Press "Export video" to start. The progress appears at the bottom right. You can work on the thumbnail, the title and the description in the meantime, and export a video and a Shorts video at once.
 
 Files go to the folder of the score at first. To use another one every time, set "Folder for exports" in "Settings".
 
@@ -247,7 +309,7 @@ Under "Background", "Kind" chooses what lies behind the video: an enlarged and b
 
 ### End card for Shorts
 
-![Ten end cards for Shorts in motion. The words "本編はこちら" (watch the full video) and the thumbnail appear, and an arrow grows towards the lower left](assets/shorts-endcards.webp)
+![Ten end cards for Shorts in motion. The words "本編はこちら" (watch the full video) and the thumbnail appear, and an arrow grows towards the lower left](assets/shorts-endcards.gif)
 
 This card closes a Shorts video with words such as "Watch the full video" and the thumbnail of the full video. There are 14 designs, and every Shorts template but "Standard" comes with one. Choose "None" under "Design" to leave it out. The card has no sound and lasts 4 seconds unless you change "Duration" (2 to 10 seconds).
 
@@ -257,17 +319,21 @@ The arrow points at the lower left, where YouTube shows the link. The link is no
 
 ![The thumbnail window with a stained glass background, slanted notes, a character and the title at the bottom left](assets/thumbnail.webp)
 
-Thumbnails are 1280×720. The four systems with the most notes and accidentals are laid out at a slant behind the title. There are 152 templates with the same names as those for videos, 209 backgrounds and 15 included fonts for Japanese and Latin text.
+Thumbnails are 1280×720. The four systems with the most notes and accidentals are laid out at a slant behind the title. For a MIDI file, the bars of a visualizer take the place of the score. There are 152 templates with the same names as those for videos, 209 backgrounds and 15 included fonts for Japanese and Latin text.
 
 ![Previews of 12 thumbnail templates](assets/thumbnail-templates.webp)
 
 Drag the words and the character in the preview, or drag the right corners of a frame to change its size. For the character, use a PNG with a transparent background.
 
-### Description
+### Title and description
 
-![The description window, with fields and chapter names on the left and the finished text on the right](assets/caption.webp)
+![The window for the title and the description. The form of the title, the names and the chapters are on the left, the finished title and description on the right](assets/caption.webp)
 
-This makes text for the description on YouTube and elsewhere. The title, authors, key, tempo and time signature come from the score, and the time stamps from its rehearsal marks. Rename the marks to something like "Verse" or "Chorus", then press "Copy".
+This makes the title and the description for YouTube and elsewhere. Press "Copy" next to each and paste it into the upload page.
+
+The title is put together from the name of the piece, the composer and the kind of video. "Form" offers seven ways to arrange them, shown with your own piece, and "Kind" is a word such as "Piano score" that is kept for the next piece. You can also edit the finished title. The app tells you when it is longer than the 100 characters that YouTube takes.
+
+The title, authors, key, tempo and time signature in the description come from the score, and the time stamps from its rehearsal marks. Rename the marks to something like "Verse" or "Chorus".
 
 [YouTube shows chapters when there are at least three time stamps, the first is 0:00 and each chapter lasts at least 10 seconds](https://support.google.com/youtube/answer/9884579?hl=en). Shorter sections are joined with the one before. An end card of 10 seconds or more becomes a chapter of its own.
 
@@ -307,7 +373,7 @@ To continue a project on another PC, add images of the same names there before y
 
 **The template is shown as changed in an older project.** Templates have new colours and end cards in some versions, while your project keeps its own settings. Choose the template again to get the new look.
 
-**In the scrolling view, notes do not appear one by one.** If the places of the notes cannot be read from the score, it moves evenly through each measure. The "Score" tab tells you when this happens.
+**Notes do not appear one by one.** The scrolling view and the screens on which notes appear need the places of the notes. If these cannot be read from the score, it moves evenly through each measure. The "Score" tab tells you when this happens.
 
 **There are no chapters in the description.** Add rehearsal marks in MuseScore Studio, save the score and open it again. They can be hidden if you do not want to print them.
 

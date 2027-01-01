@@ -370,21 +370,28 @@ void Editor::openEndings() {
 
 // The button that opens the list of designs.
 void Editor::addDesigns(QPushButton *button, const QList<Design> &all, const Place<int> &place) {
+    addGallery(say("デザイン", "Design"), button, namesOf(all), place);
+}
+
+void Editor::addGallery(const QString &label, QPushButton *button, const QStringList &names,
+                        const Place<int> &place) {
     button->setObjectName("menu");
     button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-    button->setToolTip(
-        say("見本の一覧から、デザインを選びます。", "Opens a list with pictures of all designs."));
-    const auto nameOf = [place, &all](Edit &e) {
-        const auto &design = all[place(e)];
-        return say(design.japanese, design.inEnglish);
-    };
-    addSetting(say("デザイン", "Design"), button,
-               {[nameOf] {
-                    Edit first;
+    button->setToolTip(say("見本の一覧から選びます。", "Opens a list with pictures."));
+    const auto nameOf = [place, names](Edit &e) { return names[place(e)]; };
+    addSetting(label, button,
+               {[this, nameOf] {
+                    auto first = firstLook();
                     return nameOf(first);
                 },
-                [this, place] { return place(edit) == 0; },
-                [this, place] { change([&](Edit &e) { place(e) = 0; }); },
+                [this, place] {
+                    auto part = partOf(edit, act()), first = firstLook();
+                    return place(part) == place(first);
+                },
+                [this, place] {
+                    auto first = firstLook();
+                    change([&](Edit &e) { place(e) = place(first); });
+                },
                 {},
                 false,
                 fromTemplate([place](Edit &a, Edit &b) { place(a) = place(b); }, nameOf)});
@@ -393,11 +400,7 @@ void Editor::addDesigns(QPushButton *button, const QList<Design> &all, const Pla
 // Every picture shows the design with the texts of this piece on its background.
 void Editor::showDesigns(TileList *&list, const QPushButton *button, const QList<Design> &all, Edit look,
                          const Place<int> &place, const std::function<Clip(const Plan &)> &clipOf) {
-    if (!list)
-        list = new TileList(
-            this, say("デザインの一覧", "List of designs"),
-            say("見本に触れると、動きを確かめられます。", "Point at a picture to see how it moves."));
-    const auto now = QString::number(place(look));
+    const int now = place(look);
     look.cover = {};
     look.shorts = {};
     look.caption = {};
@@ -424,8 +427,17 @@ void Editor::showDesigns(TileList *&list, const QPushButton *button, const QList
         if (!groups.contains(choice.group))
             groups.append(choice.group);
     std::ranges::stable_sort(choices, {}, [&](const Choice &c) { return groups.indexOf(c.group); });
+    openGallery(list, button, say("デザインの一覧", "List of designs"), choices, now);
+}
+
+void Editor::openGallery(TileList *&list, const QPushButton *button, const QString &title,
+                         const QList<Choice> &choices, int now) {
+    if (!list)
+        list = new TileList(
+            this, title,
+            say("見本に触れると、動きを確かめられます。", "Point at a picture to see how it moves."));
     list->fill(choices);
-    list->mark(now);
+    list->mark(QString::number(now));
     list->open(button);
 }
 

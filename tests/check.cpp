@@ -2,12 +2,15 @@
 #include "caption.h"
 #include "ending.h"
 #include "flow.h"
+#include "info.h"
+#include "line.h"
 #include "pace.h"
 #include "passage.h"
 #include "hues.h"
 #include "stage.h"
 #include "upright.h"
 #include "updates.h"
+#include "visual.h"
 #include <private/qzipreader_p.h>
 #include <private/qzipwriter_p.h>
 #include <QFontDatabase>
@@ -1191,7 +1194,9 @@ static void checkTemplates() {
     // Presets: usable, different from each other, the first one is the usual look.
     for (auto kind : Templates::kinds) {
         const auto presets = Templates::presets(kind);
-        CHECK(presets.size() == (kind == Templates::Uprights ? 23 : 152) &&
+        CHECK(presets.size() == (kind == Uprights ? 23
+                                 : kind == Video  ? 168
+                                                  : 152) &&
               Templates::only(kind, presets.first().edit) == Edit{});
         for (const auto &preset : presets) {
             CHECK(preset.preset && !preset.about.isEmpty() && !preset.group.isEmpty());
@@ -1229,7 +1234,7 @@ static void checkTemplates() {
         dark += night;
         CHECK(!night || !preset.edit.flow.on || p.solid);
     }
-    CHECK(pianos == 146 && dazzling.isEmpty() && bare.isEmpty() && dark == 62);
+    CHECK(pianos == 162 && dazzling.isEmpty() && bare.isEmpty() && dark == 72);
     // The notes on a thumbnail are slanted as usual, with few exceptions.
     int level = 0;
     for (const auto &preset : Templates::presets(Thumbnails)) {
@@ -1237,12 +1242,12 @@ static void checkTemplates() {
         level += preset.edit.cover.tilt == 0;
     }
     CHECK(Cover{}.tilt == 14 && level == 4);
-    // Every group is one block in the list, and the dark ones are the last.
+    // Every group is one block in the list.
     QStringList blocks;
     for (const auto &preset : Templates::presets(Video))
         if (blocks.isEmpty() || blocks.last() != preset.group)
             blocks.append(preset.group);
-    CHECK(blocks.size() == 14 && blocks.removeDuplicates() == 0);
+    CHECK(blocks.size() == 16 && blocks.removeDuplicates() == 0);
 
     // The samples: each shows its own template, whatever the size.
     for (auto kind : {Video, Thumbnails}) {
@@ -1273,11 +1278,20 @@ static void checkTemplates() {
     CHECK(fails([&] { Templates::sample(Video, lost, QSize(64, 36)); }));
     CHECK(fails([&] { Templates::sample(Thumbnails, lost, QSize(64, 36)); }));
 
-    // Both kinds have the same moods.
+    // Both kinds have the same moods, except for those that move.
     const auto videos = Templates::presets(Video), pictures = Templates::presets(Thumbnails);
     for (int i = 0; i < videos.size(); ++i) {
-        CHECK(videos[i].name == pictures[i].name && videos[i].key == pictures[i].key);
-        CHECK(Templates::partner(Thumbnails, videos[i])->key == videos[i].key);
+        const auto thumbnail = Templates::partner(Thumbnails, videos[i])->key;
+        const auto &e = videos[i].edit;
+        const bool moves = e.flow.grows || e.visual.on();
+        CHECK(moves == (i >= pictures.size()) && moves == !videos[i].cover.isEmpty());
+        if (moves) {
+            CHECK(Templates::find(Video, thumbnail)->edit.backdrop.mesh == e.backdrop.mesh);
+            CHECK(e.piano.on && e.piano.solid && !e.flow.on);
+        } else {
+            CHECK(videos[i].name == pictures[i].name && videos[i].key == pictures[i].key);
+            CHECK(thumbnail == videos[i].key);
+        }
         // Every one has a layout for Shorts.
         CHECK(Templates::partner(Uprights, videos[i])->key == videos[i].upright);
     }
@@ -1456,6 +1470,32 @@ static void checkMidi() {
     // 25 pictures a second with 40 parts each: a tick is a millisecond.
     const auto film = read(midiFile(0, 0xe728, {right}));
     CHECK(film.size() == 3 && film[0].end == 480 && film[2].ms == 960);
+
+    // The name of the first track is the title, if it is not that of an instrument.
+    const auto titled = [&](const QByteArray &name) {
+        QByteArray events = QByteArray::fromHex("00ff03") + char(name.size()) + name;
+        read(midiFile(1, 480, {midiTrack(events + QByteArray::fromHex("00ff2f00")), right}));
+        return readMidiFile(dir.filePath("曲.mid")).credits.title;
+    };
+    CHECK(titled("Moonlight Piano") == "Moonlight Piano" && titled("月の光") == "月の光");
+    CHECK(titled("Piano").isEmpty() && titled("Acoustic Grand Piano").isEmpty() &&
+          titled("Track 1").isEmpty() && titled("右手").isEmpty());
+
+    // What the notation program gets has an end for every note, even for one that is there twice.
+    const auto exact = [&](const QByteArray &events) {
+        read(midiFile(1, 480, {tempo, midiTrack(QByteArray::fromHex(events))}));
+        return read(readMidiFile(dir.filePath("曲.mid")).exact);
+    };
+    const auto twice = exact("00903c64"   // C4
+                             "00903c50"   // again at the same time
+                             "8360803c00" // one ends at 480
+                             "8360803c00" // and the other at 960
+                             "00ff2f00");
+    CHECK(twice.size() == 1 && twice[0].ms == 0 && qAbs(twice[0].end - 1000) <= 16);
+    const auto struck = exact("00903c648360903c50" // the second begins while the first sounds
+                              "8360803c0000803c0000ff2f00");
+    CHECK(struck.size() == 2 && qAbs(struck[0].end - 500) <= 16 && qAbs(struck[1].ms - 500) <= 16 &&
+          qAbs(struck[1].end - 1000) <= 16);
 
     // Whatever is damaged is refused or read in part, but never harmful.
     const auto whole = midiFile(1, 480, {tempo, right, left});
@@ -1980,6 +2020,29 @@ static void checkCaption() {
           (QStringList{"0:00 Aメロ", "0:10 C"}));
     CHECK(stampOf(3725) == "1:02:05" && stampOf(59) == "0:59");
 
+    // Names for the video. What is not known leaves no gap and no mark.
+    {
+        Caption facts;
+        facts.named = true;
+        facts.title = "曲 <1>";
+        CaptionStyle look;
+        const auto bare = headingsOf(a, facts, look);
+        CHECK(bare.size() == 7 && bare.count("曲 ＜1＞") == 7);
+        look.kind = "ピアノ楽譜";
+        facts.composer = "A";
+        facts.arranger = "B";
+        facts.subtitle = "副題";
+        auto full = headingsOf(a, facts, look);
+        CHECK(full[0] == "曲 ＜1＞ / A【ピアノ楽譜】" && full[4] == "曲 ＜1＞ (B編曲)【ピアノ楽譜】" &&
+              full[5] == "曲 ＜1＞ 副題 / A【ピアノ楽譜】" && full.removeDuplicates() == 0);
+        look.form = 3;
+        CHECK(headingOf(a, facts, look) == "曲 ＜1＞ - A (ピアノ楽譜)");
+        facts.heading = "  自分の\n題 ";
+        CHECK(headingOf(a, facts, look) == "自分の 題");
+        facts.heading = " ";
+        look.form = 99;
+        CHECK(headingOf(a, facts, look) == full.last());
+    }
     CaptionStyle style;
     CHECK(captionOf(a, plan, {}, style).contains("\n0:00 A\n0:30 C\n0:52 A"));
     style.footer = "いつもの文\n";
@@ -2589,7 +2652,8 @@ static void checkPalettes() {
             continue;
         const auto ground = groundOf(e.backdrop, {960, 540});
         const int chosen = e.opening.colour, light = e.piano.colour;
-        CHECK(chosen == Glows::Orange || chosen == Glows::White || chosen == Glows::Beside);
+        CHECK(chosen == Glows::Orange || chosen == Glows::White || chosen == Glows::Beside ||
+              (chosen == Glows::Gold && ground.tone.dark)); // the gold of the program on its blue
         CHECK(!e.piano.on || light == (chosen == Glows::Orange ? int(Glows::PaleOrange) : chosen));
         CHECK(strayOf(ground.image) < 3);
         const Colours c(ground.tone, ground.accent, e.opening.colour);
@@ -3130,7 +3194,9 @@ static void checkEverything() {
     e.shorts.zoom = 200;
     e.shorts.light = 20;
     e.shorts.ink = Backdrop::White;
-    e.caption = {true, "題", "副", "曲", "編", "詞", "文\n二行", {{-1, "Intro"}, {3, "サビ"}}, {-2, 4}};
+    e.caption = {
+        true,   "題", "副", "曲", "編", "詞", "自分の題", "文\n二行", {{-1, "Intro"}, {3, "サビ"}},
+        {-2, 4}};
     QImage mask(2, 1, QImage::Format_RGB32);
     mask.setPixelColor(0, 0, Qt::black);
     mask.setPixelColor(1, 0, Qt::white);
@@ -3466,6 +3532,408 @@ static void checkEngines() {
     qunsetenv(enginePart);
 }
 
+// The score without its line breaks, for a video in which it runs
+static void checkLine() {
+    const QByteArray notation =
+        "<Staff><LayoutBreak><subtype>line</subtype></LayoutBreak><Measure/>"
+        "<LayoutBreak><eid>a_b</eid><subtype>page</subtype></LayoutBreak>"
+        "<LayoutBreak><subtype>section</subtype></LayoutBreak></Staff>"
+        "<SystemLocks><systemLock/></SystemLocks><End/><LayoutBreak><subtype>line<";
+    CHECK(withoutBreaks(notation) ==
+          "<Staff><Measure/><LayoutBreak><subtype>section</subtype></LayoutBreak></Staff><End/>"
+          "<LayoutBreak><subtype>line<");
+    CHECK(withoutBreaks({}).isEmpty() && withoutBreaks("<LayoutBreak>") == "<LayoutBreak>");
+
+    // One staff with 24 measures, two notes in each, and an octave line above all of them
+    QTemporaryDir dir;
+    const auto write = [&](const QString &name, const QByteArray &bytes) {
+        QFile f(dir.filePath(name));
+        CHECK(f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size());
+        return f.fileName();
+    };
+    constexpr int measures = 24, wide = 240;
+    QByteArray svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 6000 300'>";
+    for (int y = 100; y <= 124; y += 6)
+        svg +=
+            QString("<polyline class='StaffLines' fill='none' stroke='#000000' points='60,%1 5820,%1'/>")
+                .arg(y)
+                .toUtf8();
+    svg += "<path class='Ottava' d='M70,86 L5800,86 L5800,88 L70,88 Z'/>";
+    QByteArray places, when, notes, sounds;
+    Assets a;
+    const auto element = [](int id, double x, double width) {
+        return QString("<element id='%1' x='%2' y='%3' sx='%4' sy='80' page='0'/>")
+            .arg(id)
+            .arg(x / .3)
+            .arg(100 / .3)
+            .arg(width / .3)
+            .toUtf8();
+    };
+    const auto event = [](int id, int ms) {
+        return QString("<event elid='%1' position='%2'/>").arg(id).arg(ms).toUtf8();
+    };
+    for (int i = 0; i < measures; ++i) {
+        const double left = 60 + i * wide;
+        places += element(i, left, wide);
+        when += event(i, i * 1000);
+        a.beats.append(i * 1000);
+        for (int k : {0, 1}) {
+            const double x = left + 60 + k * 100;
+            svg += QString("<path class='Note' d='M%1,106 L%2,106 L%2,112 L%1,112 Z'/>")
+                       .arg(x)
+                       .arg(x + 7)
+                       .toUtf8();
+            notes += element(2 * i + k, x, 7);
+            sounds += event(2 * i + k, i * 1000 + k * 500);
+        }
+    }
+    const auto file = [](const QByteArray &elements, const QByteArray &events) {
+        return "<score><elements>" + elements + "</elements><events>" + events + "</events></score>";
+    };
+    const auto page = write("line-1.svg", svg + "</svg>"), mpos = write("line.mpos", file(places, when)),
+               spos = write("line.spos", file(notes, sounds));
+    const auto line = readLine(a, {page}, mpos, spos);
+    CHECK(line->systems.size() == 12 && line->measures.size() == measures &&
+          line->bars.size() == measures);
+    CHECK(line->pages.size() == line->systems.size() && line->steps.size() == 2 * measures);
+    for (int i = 0; i < line->systems.size(); ++i) {
+        const auto &part = line->systems[i];
+        CHECK(part.follows == (i > 0) && part.page == i && qAbs(part.space - 6) < .01);
+        // The octave line is in every part, a note only in its own and close to its edges.
+        int heads = 0, others = 0;
+        for (const auto &drawn : line->pages[i].drawn)
+            (drawn.kind == Drawn::Head ? heads : others) += 1;
+        CHECK(heads >= 4 && heads <= 6 && others == 6);
+    }
+    for (int i = 1; i < line->steps.size(); ++i)
+        CHECK(line->steps[i].ms == i * 500 && line->steps[i].system >= line->steps[i - 1].system &&
+              line->steps[i].x > line->steps[i - 1].x);
+    // Whatever is not the same music is refused, and the video then takes the score as it is.
+    Assets other;
+    other.beats = a.beats;
+    other.beats.removeAt(5);
+    CHECK(fails([&] { readLine(other, {page}, mpos, spos); }));
+    CHECK(fails([&] { readLine(a, {dir.filePath("none.svg")}, mpos, spos); }));
+    CHECK(fails([&] { readLine(a, {page}, dir.filePath("none.mpos"), spos); }));
+    CHECK(fails([&] { readLine(a, {write("bad.svg", svg)}, mpos, spos); }));
+    // The video runs along it: always forwards, without the place where a page would end.
+    a.duration = measures * 1000;
+    a.line = line;
+    for (int i = 0; i < measures; ++i)
+        a.music.bars.append({i * 1000, i, i + 1});
+    const auto ribbon = Ribbon::of(a);
+    double before = -1;
+    for (int ms = 0; ms < a.duration; ms += 500) {
+        const double place = ribbon->placeAt(ms);
+        CHECK(before < 0 || place - before > 10);
+        before = place;
+    }
+}
+
+// Notes from a MIDI file without a score
+static void fillNotes(Assets &a) {
+    for (int i = 0; i < 24; ++i)
+        a.notes.append(
+            {1000 + i * 250, 1000 + i * 250 + (i % 3 ? 240 : 900), 45 + i * 7 % 40, 50 + i * 3, i % 2});
+    for (int i = 0; i < 4; ++i) {
+        a.music.bars.append({i * 2000, i, i + 1});
+        a.beats.append(i * 2000);
+    }
+    a.credits.title = "曲";
+    a.duration = 8000;
+}
+
+static void checkVisuals() {
+    Assets a;
+    fillNotes(a);
+    CHECK(!a.printed() && !visuals().first().uses);
+    Edit e;
+    e.intro = 1000;
+    // It always has something to show, and there are no systems to be divided.
+    auto plan = arrange(a, e);
+    CHECK(plan.edit.visual.kind == Visual::usual && !plan.edit.printed() && plan.scenes.size() == 1 &&
+          plan.duration >= a.duration);
+    e = Templates::fresh(false);
+    CHECK(e.visual.on() && e.visual.place == Visual::Alone && e.piano.on && !e.piano.hands);
+    CHECK(Templates::fresh() == Edit{});
+    Piano piano;
+    piano.on = true;
+    constexpr QSize size(480, 270);
+    for (int mesh : {89, 182})
+        for (int kind = 1; kind < visuals().size(); ++kind) {
+            const auto &names = visuals()[kind];
+            CHECK(*names.japanese && *names.inEnglish && *names.group && *names.aboutInEnglish);
+            Backdrop drop;
+            drop.mesh = mesh;
+            const auto ground = groundOf(drop, size);
+            Visual visual;
+            visual.kind = kind;
+            Visualizer used(visual, piano, a.notes, a.music, ground, 200, 800);
+            const auto at = [&](Visualizer &visualizer, int ms, double share = 1) {
+                auto image = ground.image;
+                visualizer.paint(image, ms, 0, share);
+                return image;
+            };
+            const auto now = at(used, 3100);
+            CHECK(now != ground.image && now != at(used, 3400));
+            // Nothing outside its rows, and nothing at all once it has faded
+            CHECK(now.copy(0, 0, 480, 50) == ground.image.copy(0, 0, 480, 50));
+            CHECK(now.copy(0, 200, 480, 70) == ground.image.copy(0, 200, 480, 70));
+            CHECK(at(used, 3100, 0) == ground.image);
+            // The same whatever was drawn before, or the frames of a video would differ
+            Visualizer fresh(visual, piano, a.notes, a.music, ground, 200, 800);
+            CHECK(at(fresh, 3100) == now);
+            for (int ms : {-5000, 0, 100000}) // before, at the start and long after
+                at(used, ms);
+            CHECK(at(used, 3100) == now);
+            Visualizer none(visual, piano, {}, {}, ground, 0, 1080),
+                flat(visual, piano, a.notes, {}, ground, 500, 504);
+            at(none, 1000);
+            CHECK(at(flat, 1000) == ground.image);
+        }
+    // Each surface looks like itself, is not flat, and is the same in every order of the frames.
+    for (const int mesh : {89, 182}) {
+        Backdrop drop;
+        drop.mesh = mesh;
+        const auto ground = groundOf(drop, {960, 540});
+        QList<QImage> looks;
+        for (int finish = 1; finish < finishes().size(); ++finish)
+            for (const int kind : {2, 5}) {
+                const auto &names = finishes()[finish];
+                CHECK(*names.japanese && *names.inEnglish && *names.about && *names.aboutInEnglish);
+                Visual visual;
+                visual.kind = kind;
+                visual.finish = finish;
+                visual.glow = visual.trace = visual.lines = 0;
+                const QList<Note> one{{4000, 6000, 60, 90, 0}};
+                Visualizer used(visual, piano, one, {}, ground, 0, 800),
+                    fresh(visual, piano, one, {}, ground, 0, 800);
+                const auto at = [&](Visualizer &visualizer, int ms) {
+                    auto image = ground.image;
+                    visualizer.paint(image, ms, 0, 1);
+                    return image;
+                };
+                const auto image = at(used, 3000);
+                at(used, 5000);
+                CHECK(at(used, 3000) == image && at(fresh, 3000) == image);
+                CHECK(!looks.contains(image));
+                looks.append(image);
+                QSet<QRgb> colours;
+                for (int y = 0; y < image.height(); ++y)
+                    for (int x = 0; x < image.width(); ++x)
+                        if (image.pixel(x, y) != ground.image.pixel(x, y))
+                            colours.insert(image.pixel(x, y));
+                CHECK(colours.size() > 60);
+            }
+    }
+    // A note is at the edge of the keys when it sounds: below the place of no other one.
+    Backdrop drop;
+    drop.mesh = 89;
+    const auto ground = groundOf(drop, {960, 540});
+    Visual bars;
+    bars.kind = 1;
+    bars.glow = bars.trace = bars.lines = 0;
+    const QList<Note> one{{4000, 4500, 60, 90, 0}};
+    Visualizer single(bars, piano, one, {}, ground, 0, 800);
+    const auto lowest = [&](int ms) {
+        auto image = ground.image;
+        single.paint(image, ms, 0, 1);
+        for (int y = 399; y >= 0; --y)
+            for (int x = 0; x < 960; ++x)
+                if (image.pixel(x, y) != ground.image.pixel(x, y))
+                    return y;
+        return -1;
+    };
+    CHECK(lowest(900) == -1 && qAbs(lowest(2500) - 200) < 4 && qAbs(lowest(3990) - 399) < 3 &&
+          lowest(4200) == 399 && lowest(4510) == -1);
+
+    // Every template can be used for it, in a part of the piece as well.
+    a.source = "曲.mid";
+    for (const auto &look : Templates::presets(Templates::Video)) {
+        auto edit = Templates::apply(Templates::Video, Templates::fresh(false), look);
+        const auto p = arrange(a, edit);
+        CHECK(p.edit.visual.on() && !p.edit.printed() && p.scenes.size() == 1);
+    }
+    e.acts = {Act{}};
+    e.acts[0].ms = 4000;
+    plan = arrange(a, e);
+    CHECK(plan.acts() == 2 && plan.edit.acts[0].visual.on());
+    Renderer renderer(a);
+    CHECK(renderer.frame(plan, 3000, 320) != renderer.frame(plan, 7000, 320));
+    // With a score, it is below it, behind it or takes its place.
+    Assets b;
+    fillLine(b);
+    b.notes = a.notes;
+    Edit with;
+    with.intro = 0;
+    const auto plain = arrange(b, with);
+    with.piano.on = true;
+    with.visual.kind = 1;
+    QList<QImage> seen;
+    for (int place : {Visual::Below, Visual::Behind, Visual::Alone}) {
+        with.visual.place = place;
+        const auto p = arrange(b, with);
+        CHECK(p.edit.printed() == (place != Visual::Alone) && p.stage - p.top <= plain.stage - plain.top);
+        seen.append(Renderer(b).frame(p, 2000, 320));
+    }
+    CHECK(seen[0] != seen[1] && seen[1] != seen[2] && seen[0] != seen[2]);
+    // The bars of the notes take the place of the score on the thumbnail.
+    Cover cover;
+    cover.named = true;
+    Thumbnail thumbnail(a);
+    const auto full = thumbnail.draw(cover);
+    cover.strength = notesStrength.low;
+    CHECK(thumbnail.draw(cover) != full && !full.isNull());
+}
+
+static void checkInfo() {
+    Assets a;
+    fillNotes(a);
+    a.music.marks = {{0, "A"}, {2000, "B"}, {6000, "C"}};
+    Edit e;
+    e.opening.design = 1; // a printed title needs a score
+    e.intro = 1000;
+    e.visual.kind = 1;
+    e.caption.names = {{1, "サビ"}};
+    const auto plan = arrange(a, e);
+    const auto first = tell(a, plan, 0), middle = tell(a, plan, 5000),
+               last = tell(a, plan, plan.duration);
+    CHECK(first.title == "曲" && first.marks == (QStringList{"A", "サビ", "C"}) && first.progress == 0);
+    CHECK(middle.mark == 1 && qAbs(middle.progress - .5) < .01 && middle.passed == 4000 &&
+          middle.lasts == 8000 && middle.measure == 3 && middle.measures == 4);
+    CHECK(last.mark == 2 && last.progress == 1);
+    // In a part of the piece, all counts from its beginning.
+    const auto part = tell(a, cut(plan, {Extent::Times, 1, 1, 4000, 6000}, a.music), 4000);
+    CHECK(part.marks == QStringList{"サビ"} && part.passed == 0 && part.lasts == 2000 && part.mark == 0);
+    // Without it, every video is what it was before.
+    Renderer renderer(a);
+    const auto without = renderer.frame(plan, 5000, 480);
+    QList<QImage> seen{without};
+    for (int look = 1; look < infos().size(); ++look) {
+        auto edit = e;
+        edit.info.look = look;
+        edit.info.time = edit.info.measure = true;
+        for (int place : {Info::UpperLeft, Info::UpperRight, Info::LowerLeft, Info::LowerRight}) {
+            edit.info.place = place;
+            const auto p = arrange(a, edit);
+            const auto image = renderer.frame(p, 5000, 480);
+            CHECK(image != without && image == Renderer(a).frame(p, 5000, 480));
+            if (place == Info::UpperLeft) {
+                CHECK(!seen.contains(image));
+                seen.append(image);
+            }
+        }
+        edit.info.title = edit.info.mark = edit.info.progress = edit.info.time = edit.info.measure =
+            false;
+        renderer.frame(arrange(a, edit), 5000, 480); // with nothing to tell
+    }
+    // Moving notes do not pass behind the words.
+    a.notes.clear();
+    for (int i = 0; i < 88; ++i)
+        a.notes.append({2000 + i * 40, 2400 + i * 40, Note::lowest + i, 90, 0});
+    auto moving = e;
+    moving.visual.kind = 1;
+    moving.visual.place = Visual::Alone;
+    moving.info.look = 1;
+    moving.info.mark = moving.info.progress = false;
+    const int rows = rowsOf(moving.info);
+    Renderer falling(a);
+    const auto upperOf = [&](const Edit &edit, int ms) {
+        return falling.frame(arrange(a, edit), ms, 1920).copy(0, 0, 1920, rows);
+    };
+    CHECK(upperOf(moving, 3000) == upperOf(moving, 4500));
+    moving.info.look = 0; // the same renderer goes back to the whole height
+    CHECK(upperOf(moving, 3000) != upperOf(moving, 4500));
+}
+
+// What version 0.9.0 added to the projects
+static void checkNewKeys() {
+    QTemporaryDir dir;
+    Assets a;
+    a.hash = QString(64, 'a');
+    a.source = dir.filePath("a.mid");
+    const auto file = dir.filePath("a.svchan");
+    Edit e;
+    e.visual = {4, Visual::Behind, 60, 4200, 110, 20, 35, 75, 10, Finish::Metal};
+    e.info = {3, Info::LowerRight, 130, 5, true, false, true, true, true};
+    e.flow.grows = true;
+    e.piano.on = e.piano.hands = true;
+    saveProject(a, e, file);
+    CHECK(loadProject(file).edit == e);
+    e.piano.hands = false;
+    saveProject(a, e, file);
+    CHECK(loadProject(file).edit == e);
+    auto obj = encodeEdit(e, dir.path());
+    // Until 0.8.0 each hand had a colour of its own, and such projects keep it.
+    auto piano = obj["piano"].toObject();
+    piano.remove("hands");
+    obj["piano"] = piano;
+    CHECK(decodeEdit(obj, dir.path()).piano.hands);
+    for (const auto &[group, key] :
+         {std::pair{"visual", "kind"}, {"visual", "lead"}, {"visual", "finish"}, {"info", "look"}}) {
+        auto wrong = obj;
+        auto inner = wrong[group].toObject();
+        inner[key] = 99999;
+        wrong[group] = inner;
+        CHECK(fails([&] { decodeEdit(wrong, dir.path()); }));
+    }
+
+    // A piece without a score takes all from the MIDI file.
+    QFile midi(a.source);
+    const auto bytes = midiFile(1, 480,
+                                {midiTrack(QByteArray::fromHex("00ff51030f4240"   // 60 quarters a minute
+                                                               "00ff580403021808" // 3/4
+                                                               "00ff5902fd00"     // three flats
+                                                               "00ff060141"       // mark A
+                                                               "8b20ff060142"     // B, 1440 ticks later
+                                                               "00ff2f00")),
+                                 midiTrack(QByteArray::fromHex("00903c6400992440" // C4 and a drum
+                                                               "8b20803c00"
+                                                               "00903e64"
+                                                               "8b20803e0000ff2f00"))});
+    CHECK(midi.open(QIODevice::WriteOnly) && midi.write(bytes) == bytes.size());
+    midi.close();
+    const auto piece = readMidiFile(a.source);
+    CHECK(piece.notes.size() == 2 && piece.notes[1].ms == 3000 && piece.notes[1].key == 62);
+    const auto &music = piece.music;
+    CHECK(music.marks.size() == 2 && music.marks[0].text == "A" && music.marks[1].ms == 3000);
+    CHECK(music.tempi == QList<double>{60} && music.times == QStringList{"3/4"} &&
+          music.keys.first().fifths == -3);
+    CHECK(music.bars.size() >= 2 && music.bars[1].ms == 3000 && music.bars[1].number == 2);
+}
+
+// The notes appear on screens that stand still.
+static void checkGrowing() {
+    Assets a;
+    fillLine(a);
+    Edit e;
+    e.intro = e.fade = 0;
+    e.count = 2;
+    const auto usual = arrange(a, e);
+    e.flow.grows = true;
+    e.flow.light = e.flow.tint = 0;
+    e.flow.lines = 100;
+    const auto plan = arrange(a, e);
+    CHECK(plan.scenes.size() == usual.scenes.size() && e.flow.waits() && !e.flow.on);
+    for (int i = 0; i < plan.scenes.size(); ++i)
+        CHECK(plan.scenes[i].ms == usual.scenes[i].ms && plan.scenes[i].count == usual.scenes[i].count);
+    Renderer renderer(a);
+    const auto ink = [&](const Plan &p, int ms) {
+        return countInk(renderer.frame(p, ms, 640), Qt::black);
+    };
+    const int all = ink(usual, 1900);
+    int before = 0;
+    for (int ms : {100, 700, 1300, 1900}) {
+        const int now = ink(plan, ms);
+        CHECK(now > before && now < all);
+        before = now;
+    }
+    CHECK(ink(plan, a.duration - 10) <= ink(usual, a.duration - 10));
+    const auto image = renderer.frame(plan, 1300, 640);
+    renderer.frame(plan, 9000, 640);
+    CHECK(renderer.frame(plan, 1300, 640) == image);
+}
+
 int main(int argc, char **argv) {
     QGuiApplication app(argc, argv);
     try {
@@ -3481,7 +3949,8 @@ int main(int argc, char **argv) {
             checkPiano,      checkUpdates,   checkAudio,    checkMusic,     checkCut,      checkCaption,
             checkShorts,     checkMoods,     checkForce,    checkSharing,   checkOpening,  checkOrigins,
             checkEnding,     checkKeyLight,  checkPassages, checkEngines,   checkFlow,     checkSolid,
-            checkFinale,     checkRims,      checkActs,     checkCrossings, checkHues,     checkPalettes};
+            checkFinale,     checkRims,      checkActs,     checkCrossings, checkHues,     checkPalettes,
+            checkLine,       checkVisuals,   checkInfo,     checkGrowing,   checkNewKeys};
         for (int i = 0; i < int(checks.size()); ++i)
             if (i % part.value(1).toInt() == part[0].toInt() - 1)
                 checks[size_t(i)]();

@@ -208,10 +208,15 @@ void ThumbnailDialog::addBackground(QVBoxLayout *layout) {
         settings.first = place->currentData().toInt();
         changed();
     });
-    inputs.append([this, place] { place->setCurrentIndex(qMax(0, place->findData(settings.first))); });
-    addSetting(form, say("楽譜の場所", "Score"), place,
-               {[] { return say("自動", "automatic"); }, [this] { return settings.first < 0; },
-                [place] { place->setCurrentIndex(0); }});
+    if (data->printed()) {
+        inputs.append(
+            [this, place] { place->setCurrentIndex(qMax(0, place->findData(settings.first))); });
+        addSetting(form, say("楽譜の場所", "Score"), place,
+                   {[] { return say("自動", "automatic"); }, [this] { return settings.first < 0; },
+                    [place] { place->setCurrentIndex(0); }});
+    } else {
+        delete place;
+    }
     addNumber(form, say("ぼかし", "Blur"), {0, 100}, 10, [](Cover &c) -> int & { return c.blur; });
     auto strength = addNumber(form, say("楽譜の濃さ", "Strength of the score"), notesStrength, 10,
                               [](Cover &c) -> int & { return c.strength; });

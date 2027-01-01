@@ -746,6 +746,18 @@ QList<Templates::Look> Templates::presets(Kind kind) {
             }
             result.append(named(look, kind));
         }
+    if (kind == Video)
+        for (auto look : shows()) {
+            // The thumbnail and the layout for Shorts are those with the same background.
+            const auto like = std::ranges::find_if(result, [&](const Look &other) {
+                return other.edit.backdrop.mesh == look.edit.backdrop.mesh;
+            });
+            if (like != result.end()) {
+                look.upright = like->upright;
+                look.cover = like->key;
+            }
+            result.append(named(look, kind));
+        }
     return result;
 }
 

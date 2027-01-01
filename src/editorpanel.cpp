@@ -3,7 +3,9 @@
 #include "exportdialog.h"
 #include "passage.h"
 #include "opening.h"
+#include "info.h"
 #include "stage.h"
+#include "visual.h"
 #include <algorithm>
 
 // ---------------------------------------------------------------- Pages
@@ -31,6 +33,8 @@ void Editor::buildPanel() {
     buildBackdrop();
     addPage("piano", say("ピアノ", "Piano"));
     buildPiano();
+    addPage("visual", say("ビジュアライザー", "Visualizer"));
+    buildVisual();
     addPage("wipe", say("トランジション", "Transition"));
     buildTransition();
     addGap();
@@ -38,6 +42,8 @@ void Editor::buildPanel() {
     buildTitle();
     addPage("ending", say("エンドカード", "End card"));
     buildEnding();
+    addPage("info", say("曲の情報", "Song info"));
+    buildInfo();
     addGap();
     addPage("sound", say("音声", "Audio"));
     buildAudio();
@@ -72,9 +78,11 @@ void Editor::addGap() {
 
 // The first one unless there is such a page.
 void Editor::showPage(const QString &shape) {
-    const auto found =
-        std::ranges::find(pages, shape, [](const auto &each) { return each.first->shape; });
-    const auto &open = found == pages.end() ? pages.first() : *found;
+    auto found = std::ranges::find_if(
+        pages, [&](const auto &each) { return each.first->shape == shape && !each.first->isHidden(); });
+    if (found == pages.end())
+        found = std::ranges::find_if(pages, [](const auto &each) { return !each.first->isHidden(); });
+    const auto &open = *found;
     const auto last = rail->current();
     for (const auto &[tab, page] : pages) {
         tab->setChecked(tab == open.first);
@@ -85,6 +93,15 @@ void Editor::showPage(const QString &shape) {
         enterRows(open.second, {0, last->y() < open.first->y() ? 18 : -18});
     settings.setValue("page", open.first->shape);
     scroll->verticalScrollBar()->setValue(0);
+}
+
+void Editor::offerPage(const QString &shape, bool offered) {
+    for (const auto &[tab, page] : pages)
+        if (tab->shape == shape && tab->isHidden() == offered) {
+            tab->setVisible(offered);
+            if (!offered && tab->isChecked())
+                showPage("visual");
+        }
 }
 
 void Editor::addForm() {
@@ -141,21 +158,31 @@ void Editor::buildArrangement() {
     addSection(say("楽譜の配置", "Score layout"), "layout");
     scoreForm = form;
     const QStringList views{say("画面ごとに切り替える", "One screen after another"),
-                            say("スクロール (音符を追いかける)", "Scroll (follow the notes)")};
+                            say("スクロール (音符を追いかける)", "Scroll (follow the notes)"),
+                            say("画面ごと + 音符が現れる", "Screens, notes appear")};
+    const auto viewOf = [](const Flow &flow) { return flow.on ? 1 : flow.grows ? 2 : 0; };
     view->addItems(views);
-    view->setToolTip(say("スクロールでは、楽譜を横1列につなげて流し、鳴った音符から順に表示します。",
-                         "Scrolling joins the score into one line. The notes appear as they sound."));
+    view->setToolTip(say("スクロール: 改行のない横1行の楽譜を流し、鳴った音符から順に表示します。\n"
+                         "音符が現れる: 画面は動かさず、鳴った音符から順に表示します。",
+                         "Scroll: a score of one single line runs by, and its notes appear as they "
+                         "sound.\nNotes appear: the same on screens that stand still."));
     addSetting(say("表示方法", "View"), view,
                {[views] { return views[0]; },
-                [this] { return !look().flow.on; },
+                [this] { return !look().flow.waits(); },
                 [this] { view->setCurrentIndex(0); },
                 {},
                 false,
-                fromTemplate([](Edit &a, Edit &b) { a.flow.on = b.flow.on; },
-                             [views](Edit &e) { return views[e.flow.on]; })});
+                fromTemplate(
+                    [](Edit &a, Edit &b) {
+                        std::tie(a.flow.on, a.flow.grows) = std::tie(b.flow.on, b.flow.grows);
+                    },
+                    [views, viewOf](Edit &e) { return views[viewOf(e.flow)]; })});
     connect(view, &QComboBox::currentIndexChanged, this, [this](int n) {
         if (!updating)
-            change([n](Edit &e) { e.flow.on = n; });
+            change([n](Edit &e) {
+                e.flow.on = n == 1;
+                e.flow.grows = n == 2;
+            });
     });
     flowPlace = addField(say("現在位置", "Position"), Flow::places, 5, "%",
                          [](Edit &e) -> int & { return e.flow.place; });
@@ -340,6 +367,13 @@ void Editor::buildBackdrop() {
     form->addRow(musicNote);
 }
 
+static QString handsTip() {
+    return say("オンにすると、右手と左手を別の色にします。オフでは、両手とも同じ色です。\n"
+               "「ピアノ」と「ビジュアライザー」で共通の設定です。",
+               "The right and the left hand get different colours. Otherwise both have the same.\n"
+               "The tabs \"Piano\" and \"Visualizer\" share this setting.");
+}
+
 void Editor::buildPiano() {
     addForm();
     pianoForm = form;
@@ -386,6 +420,9 @@ void Editor::buildPiano() {
     addSwitch(solidBox, [](Edit &e) -> bool & { return e.piano.solid; });
     lightColour = addChoice(say("光の色", "Light"), namesOf(glows),
                             [](Edit &e) -> int & { return e.piano.colour; });
+    handsBox->setToolTip(handsTip());
+    form->addRow(handsBox);
+    addSwitch(handsBox, [](Edit &e) -> bool & { return e.piano.hands; });
     barLight = add(say("光のバー", "Bar"), {0, 100}, 5, "%", &Piano::bar);
     barLight->setToolTip(say("鍵盤の上の端に沿って光る線です。", "The line of light along the keys."));
     beam = add(say("光の柱", "Beams"), {0, 100}, 5, "%", &Piano::beam);
@@ -409,6 +446,143 @@ void Editor::buildPiano() {
     lightNote->setObjectName("hint");
     lightNote->setWordWrap(true);
     form->addRow(lightNote);
+}
+
+void Editor::buildVisual() {
+    addForm();
+    visualForm = form;
+    addGallery(say("種類", "Kind"), visualButton, namesOf(visuals()),
+               [](Edit &e) -> int & { return e.visual.kind; });
+    connect(visualButton, &QPushButton::clicked, this, [this] { openVisuals(); });
+    visualPlace = addChoice(say("表示する場所", "Place"),
+                            {say("楽譜の下", "Below the score"), say("楽譜の後ろ", "Behind the score"),
+                             say("楽譜を表示しない", "Instead of the score")},
+                            [](Edit &e) -> int & { return e.visual.place; });
+    visualPlace->setToolTip(
+        say("楽譜の下: 画面を上下に分けます。\n楽譜の後ろ: 音符を読めるように薄く重ねます。\n"
+            "楽譜を表示しない: 画面全体を使います。",
+            "Below the score: both share the picture.\nBehind the score: faint, so that "
+            "the notes can be read.\nInstead of the score: it has the picture for itself."));
+    const auto add = [this](const QString &label, Range range, int step, const QString &unit,
+                            int Visual::*member) {
+        return addField(label, range, step, unit,
+                        [member](Edit &e) -> int & { return e.visual.*member; });
+    };
+    visualShare = add(say("高さ", "Height"), Visual::shares, 5, "%", &Visual::share);
+    visualShare->setToolTip(say("鍵盤より上の何%を使うかです。残りが楽譜の高さになります。",
+                                "The part of the picture above the keys. The score has the rest."));
+    visualColour =
+        addChoice(say("色", "Colour"), namesOf(glows), [](Edit &e) -> int & { return e.piano.colour; });
+    visualColour->setToolTip(say("「ピアノ」の「光の色」と共通の設定です。",
+                                 "The same setting as \"Light\" on the tab \"Piano\"."));
+    visualHands->setToolTip(handsTip());
+    form->addRow(visualHands);
+    addSwitch(visualHands, [](Edit &e) -> bool & { return e.piano.hands; });
+    visualFinish = addChoice(say("質感", "Surface"), namesOf(finishes()),
+                             [](Edit &e) -> int & { return e.visual.finish; });
+    for (int i = 1; i < finishes().size(); ++i)
+        visualFinish->setItemData(i, say(finishes()[i].about, finishes()[i].aboutInEnglish),
+                                  Qt::ToolTipRole);
+    visualFinish->setToolTip(say("帯が何でできて見えるかです。", "What the bars look to be made of."));
+    visualLead = add(say("流れる時間", "Travel time"), Visual::leads, 250, " ms", &Visual::lead);
+    visualLead->setToolTip(
+        say("音が画面を通り抜けるまでの時間です。短くすると速く流れ、帯が長くなります。",
+            "How long a note takes to cross the picture. Less makes it faster and the "
+            "bars longer."));
+    visualWidth = add(say("太さ", "Width"), Visual::widths, 5, "%", &Visual::width);
+    visualWidth->setToolTip(say("鍵盤1つの幅を100%とした太さです。", "100% is as wide as a key."));
+    visualRound = add(say("角の丸み", "Corners"), {0, 100}, 5, "%", &Visual::round);
+    visualGlow = add(say("光", "Glow"), {0, 100}, 5, "%", &Visual::glow);
+    visualTrace = add(say("粒", "Sparks"), {0, 100}, 5, "%", &Visual::trace);
+    visualTrace->setToolTip(say("音が鳴ったときに舞う、細かい光の粒です。",
+                                "The fine grains of light that fly up when a note sounds."));
+    visualLines = add(say("補助線", "Guide lines"), {0, 100}, 5, "%", &Visual::lines);
+    visualLines->setToolTip(say("小節や音の高さの目安になる、後ろの細い線です。",
+                                "The thin lines behind, which show the measures and the pitches."));
+    visualNote->setObjectName("hint");
+    visualNote->setWordWrap(true);
+    form->addRow(visualNote);
+}
+
+void Editor::buildInfo() {
+    addForm();
+    infoForm = form;
+    addGallery(say("デザイン", "Design"), infoButton, namesOf(infos()),
+               [](Edit &e) -> int & { return e.info.look; });
+    connect(infoButton, &QPushButton::clicked, this, [this] { openInfos(); });
+    infoPlace = addChoice(say("位置", "Corner"),
+                          {say("左上", "Upper left"), say("右上", "Upper right"),
+                           say("左下", "Lower left"), say("右下", "Lower right")},
+                          [](Edit &e) -> int & { return e.info.place; });
+    infoSize = addField(say("大きさ", "Size"), Info::sizes, 5, "%",
+                        [](Edit &e) -> int & { return e.info.size; });
+    infoColour = addChoice(say("差し色", "Accent"), namesOf(glows),
+                           [](Edit &e) -> int & { return e.info.colour; });
+    for (const auto &[box, member] : {std::pair{infoTitle, &Info::title},
+                                      {infoMark, &Info::mark},
+                                      {infoProgress, &Info::progress},
+                                      {infoTime, &Info::time},
+                                      {infoMeasure, &Info::measure}}) {
+        form->addRow(box);
+        addSwitch(box, [member](Edit &e) -> bool & { return e.info.*member; });
+    }
+    infoNote->setObjectName("hint");
+    infoNote->setWordWrap(true);
+    form->addRow(infoNote);
+}
+
+void Editor::openVisuals() {
+    const auto part = partOf(edit, act());
+    QList<Choice> choices;
+    for (int i = data->printed() ? 0 : 1; i < visuals().size(); ++i) {
+        const auto &kind = visuals()[i];
+        auto visual = part.visual;
+        visual.kind = i;
+        choices.append(
+            {QString::number(i), say(kind.japanese, kind.inEnglish), say(kind.about, kind.aboutInEnglish),
+             say(kind.group, kind.groupInEnglish),
+             "visual" + QJsonDocument(encodeEdit(part, Gallery::home())).toJson(QJsonDocument::Compact) +
+                 QByteArray::number(i),
+             [visual, piano = part.piano, drop = part.backdrop](QSize size, int ms) {
+                 return showVisual(visual, piano, drop, size, ms < 0 ? 1700 : ms);
+             },
+             i ? visualLoop : 0});
+    }
+    openGallery(visualList, visualButton, say("ビジュアライザーの一覧", "List of visualizers"), choices,
+                part.visual.kind);
+    visualList->picked = [this](const QString &key) {
+        canvas->blend();
+        change([&](Edit &e) {
+            e.piano.on |= !e.visual.on(); // the first one is chosen to be seen with the keys
+            e.visual.kind = key.toInt();
+        });
+    };
+}
+
+void Editor::openInfos() {
+    const auto part = partOf(edit, act());
+    QList<Choice> choices;
+    for (int i = 0; i < infos().size(); ++i) {
+        const auto &each = infos()[i];
+        auto info = part.info;
+        info.look = i;
+        choices.append(
+            {QString::number(i),
+             say(each.japanese, each.inEnglish),
+             say(each.about, each.aboutInEnglish),
+             {},
+             "info" + QJsonDocument(encodeEdit(part, Gallery::home())).toJson(QJsonDocument::Compact) +
+                 QByteArray::number(i),
+             [info, drop = part.backdrop](QSize size, int ms) {
+                 return showInfo(info, drop, size, ms < 0 ? 2600 : ms);
+             },
+             i ? infoLoop : 0});
+    }
+    openGallery(infoList, infoButton, say("曲の情報の一覧", "List of designs"), choices, part.info.look);
+    infoList->picked = [this](const QString &key) {
+        canvas->blend();
+        change([&](Edit &e) { e.info.look = key.toInt(); });
+    };
 }
 
 void Editor::buildTransition() {
@@ -794,7 +968,7 @@ void Editor::refreshSound() {
 void Editor::refreshScore() {
     const auto &now = look();
     const auto &flow = now.flow;
-    view->setCurrentIndex(flow.on);
+    view->setCurrentIndex(flow.on ? 1 : flow.grows ? 2 : 0);
     flowPlace->setValue(flow.place);
     ahead->setValue(flow.ahead);
     flowLight->setValue(flow.light);
@@ -805,12 +979,14 @@ void Editor::refreshScore() {
     margin->setValue(now.margin);
     count->setCurrentIndex(now.count);
     markBox->setChecked(now.markFirst);
-    for (QWidget *w : std::initializer_list<QWidget *>{flowPlace, ahead, flowPast, flowTint, flowLight,
-                                                       flowLines, flowEdges})
+    for (QWidget *w : {flowPlace, flowEdges})
         scoreForm->setRowVisible(w, flow.on);
+    for (QWidget *w : {ahead, flowPast, flowTint, flowLight, flowLines})
+        scoreForm->setRowVisible(w, flow.waits());
     for (QWidget *w : std::initializer_list<QWidget *>{count, markBox})
         scoreForm->setRowVisible(w, !flow.on);
-    scoreForm->setRowVisible(flowNote, flow.on && data && data->steps.isEmpty());
+    scoreForm->setRowVisible(flowNote, flow.waits() && data && data->steps.isEmpty());
+    offerPage("score", !data || data->printed());
     // There are no single screens any more.
     here->setVisible(!flow.on);
     if (flow.on && mode->currentIndex() == 1)
@@ -868,11 +1044,19 @@ void Editor::refreshPiano() {
     pianoBox->setChecked(piano.on);
     for (int row = 1; row < pianoForm->rowCount(); ++row)
         pianoForm->setRowVisible(row, piano.on);
+    // The moving shapes come from the same notes.
+    for (int row = 1; row <= 2; ++row)
+        pianoForm->setRowVisible(row, piano.on || look().visual.on());
+    pianoForm->setRowVisible(shift, piano.on || look().visual.on());
+    handsBox->setChecked(piano.hands);
     midiName->setText(custom ? midiName->fontMetrics().elidedText(QFileInfo(piano.midi).fileName(),
                                                                   Qt::ElideMiddle, 250)
                       : data && data->notes.isEmpty()
                           ? say("楽譜からMIDIを作れませんでした", "No MIDI could be made from the score")
-                          : say("楽譜から作ったMIDI", "MIDI made from the score"));
+                      : data && !data->printed() ? QFileInfo(data->source).fileName()
+                                                 : say("楽譜から作ったMIDI", "MIDI made from the score"));
+    midiReset->setText(data && !data->printed() ? say("元のMIDIに戻す", "Use the first one")
+                                                : say("楽譜に戻す", "Use the score"));
     midiName->setToolTip(piano.midi);
     midiReset->setEnabled(custom);
     shift->setValue(piano.shift);
@@ -889,6 +1073,72 @@ void Editor::refreshPiano() {
     lightNote->setText(say("この楽譜には転調がないため、光の色は途中で変わりません。",
                            "The score stays in one key, and so does the light."));
     pianoForm->setRowVisible(lightNote, piano.on && piano.keys && data->music.keys.size() < 2);
+}
+
+void Editor::refreshVisual() {
+    const auto &visual = look().visual;
+    const auto &kind = visuals()[visual.kind];
+    const bool printed = !data || data->printed();
+    visualButton->setText(say(kind.japanese, kind.inEnglish));
+    visualPlace->setCurrentIndex(visual.place);
+    visualShare->setValue(visual.share);
+    visualColour->setCurrentIndex(look().piano.colour);
+    visualHands->setChecked(look().piano.hands);
+    visualLead->setValue(visual.lead);
+    visualWidth->setValue(visual.width);
+    visualRound->setValue(visual.round);
+    visualGlow->setValue(visual.glow);
+    visualTrace->setValue(visual.trace);
+    visualLines->setValue(visual.lines);
+    for (int row = 1; row < visualForm->rowCount(); ++row)
+        visualForm->setRowVisible(row, visual.on());
+    visualForm->setRowVisible(visualPlace, visual.on() && printed);
+    visualForm->setRowVisible(visualShare, visual.on() && printed && visual.place == Visual::Below);
+    visualFinish->setCurrentIndex(visual.finish);
+    visualForm->setRowVisible(visualFinish, kind.uses & VisualKind::Surface);
+    visualForm->setRowVisible(visualLead, kind.uses & VisualKind::Lead);
+    visualForm->setRowVisible(visualWidth, kind.uses & VisualKind::Width);
+    visualForm->setRowVisible(visualRound, kind.uses & VisualKind::Round);
+    visualNote->setText(
+        !visual.on() ? say("鳴っている音を、光や図形の動きで表示します。楽譜と並べることも、"
+                           "楽譜の代わりに使うこともできます。",
+                           "Shows the notes as light and moving shapes, together with the "
+                           "score or instead of it.")
+        : data && data->notes.isEmpty() && look().piano.midi.isEmpty()
+            ? say("楽譜からMIDIを作れなかったため、何も表示されません。「ピアノ」でMIDIを選べます。",
+                  "No MIDI could be made from the score, so nothing is shown. One can be "
+                  "chosen on the tab \"Piano\".")
+            : QString());
+    visualForm->setRowVisible(visualNote, !visualNote->text().isEmpty());
+}
+
+void Editor::refreshInfo() {
+    const auto &info = edit.info;
+    const auto &design = infos()[info.look];
+    infoButton->setText(say(design.japanese, design.inEnglish));
+    infoPlace->setCurrentIndex(info.place);
+    infoSize->setValue(info.size);
+    infoColour->setCurrentIndex(info.colour);
+    for (const auto &[box, on] : {std::pair{infoTitle, info.title},
+                                  {infoMark, info.mark},
+                                  {infoProgress, info.progress},
+                                  {infoTime, info.time},
+                                  {infoMeasure, info.measure}})
+        box->setChecked(on);
+    for (int row = 1; row < infoForm->rowCount(); ++row)
+        infoForm->setRowVisible(row, info.on());
+    infoNote->setText(!info.on()
+                          ? say("曲名、リハーサルマーク、進み具合などを、画面の隅に小さく表示します。"
+                                "曲名は「タイトル」、リハーサルマークの名前は「出力」の「タイトルと概要欄"
+                                "」で変えられます。",
+                                "Shows the title, the rehearsal mark, the progress and more in a "
+                                "corner. The title is that of the tab \"Title\", and the marks can be "
+                                "renamed in the window for the description.")
+                      : info.mark && data && data->music.marks.isEmpty()
+                          ? say("この曲にはリハーサルマークがないため、区間の名前は表示されません。",
+                                "The piece has no rehearsal marks, so no part is named.")
+                          : QString());
+    infoForm->setRowVisible(infoNote, !infoNote->text().isEmpty());
 }
 
 void Editor::refreshVideo() {

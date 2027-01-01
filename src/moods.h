@@ -148,6 +148,7 @@ inline const QString antique("Zen Antique"), old("Zen Old Mincho"), rounded("LIN
 QList<Group> newer(); // pale ones first, then the dark ones
 constexpr int paleOfNewer = 4;
 
+QList<Templates::Look> shows();    // the notes move, only for videos
 QList<Templates::Look> uprights(); // the layouts for Shorts
 QString uprightOf(const Mood &);   // the key of the one that goes with a mood
 } // namespace Moods

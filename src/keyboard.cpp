@@ -98,16 +98,18 @@ Keyboard::Keyboard(const Piano &p, const QList<Note> &n, Ground &ground)
     makePuffs();
 }
 
-// The hands are neighbours on the colour wheel, or the two hues of glows that go together.
+// Both hands have the same colour, or they are neighbours on the colour wheel, or the two hues
+// of glows that go together.
 void Keyboard::mixColours(double turn) {
     keyTurn = turn;
     paints.clear();
     lights.clear();
-    int hands = 1;
+    int count = 1;
     for (const auto &note : notes)
-        hands = qMax(hands, note.hand + 1);
+        count = qMax(count, note.hand + 1);
     const bool white = piano.keys && glowOf(piano.colour, accent).chroma < .012;
-    for (int hand = 0; hand < hands; ++hand) {
+    for (int i = 0; i < count; ++i) {
+        const int hand = piano.hands ? i : 0;
         auto tint = glowOf(piano.colour, accent, hand);
         if (white)
             tint = {.82, .05, hueOfGrey - 32. * (hand % 3)};
@@ -413,8 +415,8 @@ void Keyboard::motes(double time) {
     }
 }
 
-void Keyboard::paint(QImage &image, const Ground &ground, const Sheet &score, int ms, int scoreMs,
-                     double turn) {
+void Keyboard::paint(QImage &image, const QImage &behind, const Tone &tone, const Sheet &score, int ms,
+                     int scoreMs, double turn) {
     if (turn != keyTurn)
         mixColours(turn);
     const auto sounding = around(scoreMs - piano.shift);
@@ -460,7 +462,7 @@ void Keyboard::paint(QImage &image, const Ground &ground, const Sheet &score, in
         for (int y = first; y < last; ++y) {
             auto out = reinterpret_cast<QRgb *>(pixels + y * image.bytesPerLine());
             if (y < top) // the score is printed again on top of the light
-                std::memcpy(out, ground.image.constScanLine(y), size_t(width) * sizeof(QRgb));
+                std::memcpy(out, behind.constScanLine(y), size_t(width) * sizeof(QRgb));
             if (piano.smoke) {
                 const double at = qMax(0., (y - from) / 2. - .25);
                 const int upper = int(at), lower = qMin(upper + 1, (to - from) / 2);
@@ -502,5 +504,5 @@ void Keyboard::paint(QImage &image, const Ground &ground, const Sheet &score, in
         }
     };
     inParts(from, to, rows);
-    print(image, score, ground.tone, from, top);
+    print(image, score, tone, from, top);
 }

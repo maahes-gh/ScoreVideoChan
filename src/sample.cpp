@@ -1,6 +1,7 @@
 // Shows a template with an invented score instead of a real one, so that it can be
 // chosen by its looks before any score is open. The program draws it as usual.
 #include "upright.h"
+#include "visual.h"
 #include <QSvgRenderer>
 
 namespace {
@@ -102,7 +103,9 @@ QImage Templates::sample(Kind kind, const Look &look, QSize size) {
         edit.ending = {};
         // Whoever draws many of them reads the score only once.
         thread_local Renderer renderer(*example());
-        image = renderer.frame(arrange(*example(), edit), edit.flow.on ? 3000 : 1200, 640);
+        image = edit.printed()
+                    ? renderer.frame(arrange(*example(), edit), edit.flow.waits() ? 3000 : 1200, 640)
+                    : showVisual(edit.visual, edit.piano, edit.backdrop, {640, 360}, 1700);
     } else if (kind == Uprights) {
         edit.fade = 0;
         edit.intro = 0;
@@ -110,7 +113,7 @@ QImage Templates::sample(Kind kind, const Look &look, QSize size) {
         edit.shorts.title = say("曲名 Title", "Song title");
         edit.shorts.subtitle = say("作曲者 Composer", "Composer");
         thread_local Upright upright(*example());
-        image = upright.frame(arrange(*example(), edit), edit.shorts, edit.flow.on ? 3000 : 1200);
+        image = upright.frame(arrange(*example(), edit), edit.shorts, edit.flow.waits() ? 3000 : 1200);
     } else {
         edit.cover.title = say("曲名 Title", "Song title");
         edit.cover.subtitle = say("作曲者 Composer", "Composer");

@@ -23,6 +23,7 @@ Edit restyled(const Edit &edit, Edit look) {
     look.cover = edit.cover;
     look.fps = edit.fps;
     look.extent = edit.extent;
+    look.info = edit.info;
     look.shorts = edit.shorts;
     look.caption = edit.caption;
     return look;
@@ -256,7 +257,9 @@ std::optional<Look> partner(Kind kind, const Look &video) {
     if (video.key == chosen(Video))
         if (const auto look = find(kind, chosen(kind)))
             return look;
-    return find(kind, kind == Uprights && video.preset ? video.upright : video.key);
+    if (kind == Uprights && video.preset)
+        return find(kind, video.upright);
+    return find(kind, video.cover.isEmpty() ? video.key : video.cover);
 }
 
 bool plain(Kind kind, const Edit &edit) {
@@ -271,9 +274,11 @@ bool plain(Kind kind, const Edit &edit) {
     return std::ranges::any_of(all, [&](const Look &look) { return fits(kind, edit, look); });
 }
 
-Edit fresh() {
+Edit fresh(bool printed) {
     Edit edit;
-    const auto video = find(Video, chosen(Video));
+    auto video = find(Video, chosen(Video));
+    if (!printed && !(video && video->edit.visual.on()))
+        video = find(Video, standardNotes);
     if (video)
         edit = apply(Video, edit, *video);
     for (const auto kind : {Thumbnails, Uprights})

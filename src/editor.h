@@ -57,6 +57,8 @@ class Editor : public QWidget {
     void buildPlacement();
     void buildBackdrop();
     void buildPiano();
+    void buildVisual();
+    void buildInfo();
     void buildTransition();
     void buildTitle();
     void buildWords();
@@ -74,6 +76,7 @@ class Editor : public QWidget {
     void addForm();                                                // for a page without sections
     Section *addSection(const QString &title, const QString &key); // what follows goes there
     void showPage(const QString &shape);
+    void offerPage(const QString &shape, bool); // hides its tab if there is nothing to be set
     void addSetting(const QString &label, QWidget *input, const Usual &);
     // The value of the template on a right click. "copy" takes it from the second one.
     using Offer = std::function<std::optional<Back>()>;
@@ -99,7 +102,13 @@ class Editor : public QWidget {
                   const QString &back, const std::function<void(const QString &, const void *where)> &);
     void showWords(const QList<QPair<QLineEdit *, QString>> &);
     FontBox *addFont(const QString &, QFontDatabase::WritingSystem, const Place<QString> &);
+    // A button that opens a list with pictures
+    void addGallery(const QString &label, QPushButton *, const QStringList &names, const Place<int> &);
     void addDesigns(QPushButton *, const QList<Design> &, const Place<int> &);
+    void openGallery(TileList *&, const QPushButton *, const QString &name, const QList<Choice> &,
+                     int now);
+    void openVisuals();
+    void openInfos();
     void applyTheme();
 
     // Settings, files and background work
@@ -205,6 +214,7 @@ class Editor : public QWidget {
     void showDesigns(TileList *&, const QPushButton *, const QList<Design> &, Edit look,
                      const Place<int> &, const std::function<Clip(const Plan &)> &);
     void forgetImages();
+    Edit firstLook() const;
     Edit unedited() const; // as if the score had just been opened, but with the thumbnail
     bool usual() const;    // it is like that now
     void reset();
@@ -224,6 +234,8 @@ class Editor : public QWidget {
     void refreshTransition();
     void refreshBackdrop();
     void refreshPiano();
+    void refreshVisual();
+    void refreshInfo();
     void refreshVideo();
     void chooseRange(const Extent &, bool dragging);
     void setFull(bool);
@@ -338,7 +350,29 @@ class Editor : public QWidget {
               *lightKeysBox =
                   new CheckBox(say("調で光の色を変える", "Keys change the colour of the light"));
     QLabel *lightNote = new QLabel;
-    QCheckBox *solidBox = new CheckBox(say("立体的にする", "Solid keys"));
+    QCheckBox *solidBox = new CheckBox(say("立体的にする", "Solid keys")),
+              *handsBox = new CheckBox(say("両手で色を分ける", "A colour for each hand"));
+    // The notes as moving shapes
+    QPushButton *visualButton = new MenuButton;
+    TileList *visualList = nullptr;
+    QFormLayout *visualForm = nullptr;
+    QComboBox *visualPlace, *visualColour, *visualFinish;
+    SpinBox *visualShare, *visualLead, *visualWidth, *visualRound, *visualGlow, *visualTrace,
+        *visualLines;
+    QCheckBox *visualHands = new CheckBox(say("両手で色を分ける", "A colour for each hand"));
+    QLabel *visualNote = new QLabel;
+    // What is told about the piece while it sounds
+    QPushButton *infoButton = new MenuButton;
+    TileList *infoList = nullptr;
+    QFormLayout *infoForm = nullptr;
+    QComboBox *infoPlace, *infoColour;
+    SpinBox *infoSize;
+    QCheckBox *infoTitle = new CheckBox(say("曲名", "Title")),
+              *infoMark = new CheckBox(say("リハーサルマーク", "Rehearsal mark")),
+              *infoProgress = new CheckBox(say("進み具合のバー", "Progress bar")),
+              *infoTime = new CheckBox(say("経過時間と長さ", "Time and length")),
+              *infoMeasure = new CheckBox(say("小節番号", "Measure number"));
+    QLabel *infoNote = new QLabel;
     SpinBox *shift, *tall, *barLight, *beam, *sparks, *smoke;
     QCheckBox *markBox =
         new CheckBox(recommended(say("リハーサルマークを1段目に置く", "Rehearsal marks start a screen")));

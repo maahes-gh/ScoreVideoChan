@@ -11,7 +11,7 @@ static QStringList partNames() {
 CaptionDialog::CaptionDialog(QWidget *parent, Data d, const Plan &p, const Caption &c,
                              const CaptionStyle &s)
     : QDialog(parent), data(d), plan(p), caption(factsOf(*d, c)), look(s) {
-    setWindowTitle(say("概要欄", "Description"));
+    setWindowTitle(say("タイトルと概要欄", "Title and description"));
     auto row = new QHBoxLayout(this);
     row->setContentsMargins(24, 20, 24, 20);
     row->setSpacing(24);
@@ -25,6 +25,7 @@ CaptionDialog::CaptionDialog(QWidget *parent, Data d, const Plan &p, const Capti
     auto fields = new QVBoxLayout(panel);
     fields->setContentsMargins(0, 0, 12, 0);
     fields->setSpacing(4);
+    addHeading(fields);
     addFacts(fields);
     addChapters(fields);
     addWords(fields);
@@ -61,6 +62,53 @@ QPlainTextEdit *CaptionDialog::addLines(QFormLayout *form, const QString &name, 
     });
     form->addRow(input);
     return input;
+}
+
+// The names come from the facts below, so there is only a form to be chosen.
+void CaptionDialog::addHeading(QVBoxLayout *layout) {
+    auto section = new Section(say("動画のタイトル", "Title of the video"), "caption-heading");
+    layout->addWidget(section);
+    auto form = section->form;
+    forms->setAccessibleName(say("形", "Form"));
+    forms->letShrink();
+    forms->addItems(headingsOf(*data, caption, look));
+    forms->setCurrentIndex(qBound(0, look.form, forms->count() - 1));
+    connect(forms, &QComboBox::activated, this, [this](int n) {
+        look.form = n;
+        caption.heading.clear();
+        refresh();
+    });
+    const Usual first{[this] { return forms->itemText(0); }, [this] { return look.form == 0; },
+                      [this] {
+                          look.form = 0;
+                          refresh();
+                      }};
+    auto label = new FieldLabel(say("形", "Form"), {});
+    label->setBuddy(forms);
+    form->addRow(label, forms);
+    offerUsual(forms, first);
+    auto kind = new ComboBox;
+    kind->setEditable(true);
+    kind->setInsertPolicy(QComboBox::NoInsert);
+    kind->setCompleter(nullptr);
+    kind->addItems(
+        english ? QStringList{"Piano score", "Sheet music", "Piano arrangement", "Piano tutorial",
+                              "Piano MIDI"}
+                : QStringList{"ピアノ楽譜", "楽譜動画", "楽譜付き", "ピアノアレンジ", "ピアノMIDI"});
+    kind->setCurrentIndex(-1);
+    kind->setEditText(look.kind);
+    kind->lineEdit()->setPlaceholderText(say("なし", "None"));
+    kind->setToolTip(
+        say("動画の種類を表す言葉です。次の曲でも同じものを使います。空にすると付きません。",
+            "Tells what kind of video it is. The next piece gets the same. Leave it empty to "
+            "have none."));
+    connect(kind, &QComboBox::editTextChanged, this, [this](const QString &words) {
+        look.kind = words;
+        refresh();
+    });
+    auto other = new FieldLabel(say("種類", "Kind"), {});
+    other->setBuddy(kind);
+    form->addRow(other, kind);
 }
 
 void CaptionDialog::addFacts(QVBoxLayout *layout) {
@@ -119,11 +167,15 @@ void CaptionDialog::addChapters(QVBoxLayout *layout) {
     auto form = section->form;
     addSwitch(form, say("タイムスタンプを載せる", "Time stamps"), &CaptionStyle::chapters);
     if (data->music.marks.isEmpty()) {
-        auto hint = new QLabel(
-            say("この楽譜にはリハーサルマークがありません。\nMuseScoreで付けてから開き直すと、ここに並び"
-                "ます。",
-                "This score has no rehearsal marks.\nAdd them in MuseScore and open it again to see them "
-                "here."));
+        auto hint =
+            new QLabel(!data->printed() ? say("このMIDIには、区間の名前になるマーカーがありません。",
+                                              "This MIDI file has no markers that would name its parts.")
+                                        : say("この楽譜にはリハーサルマークがありません。\nMuseScoreで付"
+                                              "けてから開き直すと、ここに並び"
+                                              "ます。",
+                                              "This score has no rehearsal marks.\nAdd them in MuseScore "
+                                              "and open it again to see them "
+                                              "here."));
         hint->setObjectName("field");
         hint->setWordWrap(true);
         form->addRow(hint);
@@ -183,6 +235,40 @@ void CaptionDialog::addChapters(QVBoxLayout *layout) {
 QVBoxLayout *CaptionDialog::buildResult() {
     auto layout = new QVBoxLayout;
     layout->setSpacing(10);
+    const Usual made{[this] { return forms->currentText(); },
+                     [this] { return caption.heading.isEmpty(); },
+                     [this] {
+                         caption.heading.clear();
+                         refresh();
+                     },
+                     say("自動で作ったタイトルに戻す", "Use the title that was made"), true};
+    headingLabel = new FieldLabel(say("タイトル", "Title"), made.now);
+    headingLabel->setBuddy(heading);
+    heading->setToolTip(say("曲の情報から作ったタイトルです。ここで書き換えることもできます。",
+                            "Made from the facts about the piece. It can be changed here."));
+    offerUsual(headingLabel, made);
+    offerUsual(heading, made);
+    connect(heading, &QLineEdit::textEdited, this, [this](const QString &words) {
+        caption.heading = words.trimmed() == forms->currentText() ? QString() : words;
+        refresh();
+    });
+    connect(heading, &QLineEdit::editingFinished, this, &CaptionDialog::refresh);
+    auto line = new QHBoxLayout;
+    line->setSpacing(10);
+    line->addWidget(headingLabel);
+    line->addWidget(heading, 1);
+    auto copy = new QPushButton(say("コピー", "Copy"));
+    copy->setAutoDefault(false);
+    copy->setAccessibleName(say("タイトルをコピー", "Copy the title"));
+    connect(copy, &QPushButton::clicked, this, [this] {
+        QApplication::clipboard()->setText(headingOf(*data, caption, look));
+        length->setText(say("タイトルをコピーしました。", "The title was copied."));
+    });
+    line->addWidget(copy);
+    layout->addLayout(line);
+    length->setObjectName("field");
+    layout->addWidget(length);
+    layout->addSpacing(6);
     text->setReadOnly(true);
     text->setAccessibleName(say("できあがった概要欄", "The finished description"));
     layout->addWidget(text, 1);
@@ -202,10 +288,11 @@ QVBoxLayout *CaptionDialog::buildResult() {
     };
     add(say("閉じる", "Close"), [this] { accept(); });
     add(say("ファイルに保存", "Save as file"), [this] {
-        if (const auto told = save(text->toPlainText()); !told.isEmpty())
+        const auto both = headingOf(*data, caption, look) + "\n\n" + text->toPlainText();
+        if (const auto told = save(both); !told.isEmpty())
             count->setText(told);
     });
-    setPrimary(add(say("コピー", "Copy"),
+    setPrimary(add(say("概要欄をコピー", "Copy description"),
                    [this] {
                        QApplication::clipboard()->setText(text->toPlainText());
                        count->setText(say("コピーしました。動画の説明欄に貼り付けてください。",
@@ -217,6 +304,29 @@ QVBoxLayout *CaptionDialog::buildResult() {
 
 void CaptionDialog::refresh() {
     constexpr int most = 5000; // what YouTube takes
+    const auto titles = headingsOf(*data, caption, look);
+    auto list = static_cast<QListView *>(forms->view());
+    for (int i = 0; i < titles.size(); ++i) {
+        forms->setItemText(i, titles[i]);
+        // Without all the names, some forms are the same.
+        list->setRowHidden(i, titles.indexOf(titles[i]) < i);
+    }
+    forms->setCurrentIndex(qBound(0, look.form, int(titles.size()) - 1));
+    // Whoever has just emptied it is about to write something else.
+    heading->setPlaceholderText(forms->currentText());
+    if (!heading->hasFocus() || (caption.heading.isEmpty() && !heading->text().isEmpty()))
+        if (const auto now = caption.heading.isEmpty() ? forms->currentText() : caption.heading;
+            heading->text() != now) {
+            heading->setText(now);
+            heading->setCursorPosition(0);
+        }
+    headingLabel->check();
+    const int letters = int(headingOf(*data, caption, look).size());
+    length->setText(letters > longestHeading ? say("%1文字。YouTubeのタイトルに入るのは%2文字までです。",
+                                                   "%1 characters. YouTube takes up to %2 for a title.")
+                                                   .arg(letters)
+                                                   .arg(longestHeading)
+                                             : say("%1文字", "%1 characters").arg(letters));
     const auto words = captionOf(*data, plan, caption, look);
     if (words != text->toPlainText()) {
         const int place = text->verticalScrollBar()->value();

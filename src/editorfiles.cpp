@@ -24,9 +24,11 @@ void Editor::openWaiting() { open(std::exchange(waiting, {})); }
 
 void Editor::chooseScore() {
     open(QFileDialog::getOpenFileName(
-        this, say("楽譜かプロジェクトを開く", "Open a score or project"), lastFolder("scoreFolder"),
-        say("楽譜とプロジェクト (*.mscz *.mscx *.msczchan *.svchan *.svc.json)",
-            "Scores and projects (*.mscz *.mscx *.msczchan *.svchan *.svc.json)")));
+        this, say("楽譜、MIDI、プロジェクトを開く", "Open a score, a MIDI file or a project"),
+        lastFolder("scoreFolder"),
+        say("楽譜、MIDI、プロジェクト (*.mscz *.mscx *.msczchan *.mid *.midi *.svchan *.svc.json)",
+            "Scores, MIDI files and projects (*.mscz *.mscx *.msczchan *.mid *.midi *.svchan "
+            "*.svc.json)")));
 }
 
 void chooseLanguage(const QSettings &settings) {
@@ -382,6 +384,8 @@ static QString stageText(Progress::Stage stage) {
         return say("楽譜を読み込んでいます…", "Reading the score…");
     case Progress::Parsing:
         return say("画面の割り付けを調べています…", "Finding the systems…");
+    case Progress::Joining:
+        return say("横スクロール用に楽譜を1行につないでいます…", "Joining the score to a single line…");
     case Progress::Audio:
         return say("楽譜の音源で音声を作っています…", "Making the audio with the sounds of the score…");
     case Progress::BasicAudio:
@@ -555,7 +559,8 @@ bool Editor::locate(QString &file, const QString &title, const QString &filter) 
 bool Editor::locateFiles(Project &opened) {
     auto &e = opened.edit;
     if (!locate(opened.source, say("移動した楽譜を選ぶ", "Find the moved score"),
-                say("楽譜 (*.mscz *.msczchan *.mscx)", "Scores (*.mscz *.msczchan *.mscx)")))
+                say("楽譜とMIDI (*.mscz *.msczchan *.mscx *.mid *.midi)",
+                    "Scores and MIDI files (*.mscz *.msczchan *.mscx *.mid *.midi)")))
         return false;
     // Several parts of the piece may use the same one. It is asked for only once.
     const auto find = [this, known = std::make_shared<QHash<QString, QString>>()](
@@ -720,7 +725,7 @@ void Editor::open(QString file) {
                     remembered.prepend(result->hash);
                 settings.setValue("basicScores", remembered.mid(0, 64));
             }
-            auto e = isProject ? opened.edit : Templates::fresh();
+            auto e = isProject ? opened.edit : Templates::fresh(result->printed());
             if (!isProject) {
                 dropMissing(e);
                 // As in the last video
@@ -814,9 +819,9 @@ void Editor::offerExports() {
     add("picture", say("サムネイル", "Thumbnail"),
         say("動画に付ける画像です。", "The picture that goes with the video"),
         [this] { makeThumbnail(); });
-    add("text", say("概要欄", "Description"),
-        say("曲の情報とチャプターを、動画の説明文にします。",
-            "Facts about the piece and its chapters, as a text for the video"),
+    add("text", say("タイトルと概要欄", "Title and description"),
+        say("動画のタイトルと、曲の情報やチャプターを並べた説明文を作ります。",
+            "A title for the video, and a text with facts about the piece and its chapters"),
         [this] { makeCaption(); });
     if (exports->hiddenPercent() >= 0) {
         menu->addSeparator();
@@ -943,6 +948,7 @@ void Editor::makeCaption() {
         return;
     player.pause();
     settings.beginGroup("caption");
+    const char *kind = data->printed() ? "kind" : "kindOfMidi";
     CaptionStyle style;
     const std::initializer_list<std::pair<const char *, bool CaptionStyle::*>> switches{
         {"facts", &CaptionStyle::facts},
@@ -952,6 +958,8 @@ void Editor::makeCaption() {
     for (const auto &[key, member] : switches)
         style.*member = settings.value(key, style.*member).toBool();
     style.footer = settings.value("footer").toString();
+    style.form = settings.value("form").toInt();
+    style.kind = settings.value(kind, CaptionStyle::usualKind(data->printed())).toString();
     settings.endGroup();
     CaptionDialog dialog(this, data, cut(plan, edit.extent, data->music), edit.caption, style);
     dialog.save = [this](const QString &text) { return saveCaption(text); };
@@ -960,6 +968,8 @@ void Editor::makeCaption() {
     for (const auto &[key, member] : switches)
         settings.setValue(key, dialog.style().*member);
     settings.setValue("footer", dialog.style().footer);
+    settings.setValue("form", dialog.style().form);
+    settings.setValue(kind, dialog.style().kind);
     settings.endGroup();
     auto caption = dialog.result();
     if (!caption.named) { // the facts still come from the score
@@ -1045,6 +1055,8 @@ void Editor::applyTemplate(Edit next, const Templates::Look &look) {
         if (free)
             next = both;
     }
+    if (!data->printed() && !next.visual.on()) // or there would be nothing to be seen
+        next.visual = edit.look(at).visual;
     const auto missing = dropMissing(next, partOf(edit, at));
     canvas->dress();
     apply(whole(next));

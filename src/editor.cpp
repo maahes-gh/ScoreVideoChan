@@ -136,7 +136,7 @@ void Editor::buildHeader(QVBoxLayout *layout) {
     row->addSpacing(6);
     exportButton = new MenuButton;
     exportButton->setText(say("出力", "Export"));
-    exportButton->setToolTip(say("動画、サムネイル、概要欄を作ります。(Ctrl+E)",
+    exportButton->setToolTip(say("動画、サムネイル、タイトルと概要欄を作ります。(Ctrl+E)",
                                  "Make the video, its thumbnail and its description (Ctrl+E)"));
     exportButton->setShortcut(Qt::CTRL | Qt::Key_E);
     row->addWidget(exportButton);
@@ -441,8 +441,8 @@ void Editor::dropEvent(QDropEvent *e) {
             templates->receive(file);
         else if (data && audioTypes.contains(type))
             replaceAudio(file, false);
-        else if (data && midiTypes.contains(type))
-            useMidi(file);
+        else if (data && data->printed() && midiTypes.contains(type))
+            useMidi(file); // for the keyboard
         else if (data && imageTypes.contains(type) && iconChoice->isVisible())
             chooseIcon(file);
         else
@@ -763,9 +763,18 @@ void Editor::forgetImages() {
     apply(next, false);
 }
 
+// The template that the piece has at first
+Edit Editor::firstLook() const {
+    if (data && !data->printed())
+        if (const auto look = Templates::find(Templates::Video, Templates::standardNotes))
+            return look->edit;
+    Edit look;
+    look.origin = Templates::standard;
+    return look;
+}
+
 Edit Editor::unedited() const {
-    Edit result;
-    result.origin = Templates::standard;
+    auto result = firstLook();
     result.opening.maker = edit.opening.maker;
     result.opening.icon = edit.opening.icon;
     result.opening.shape = edit.opening.shape;
@@ -778,17 +787,10 @@ Edit Editor::unedited() const {
     return result;
 }
 
-// The template that every score has at first
-static Edit standardLook() {
-    Edit look;
-    look.origin = Templates::standard;
-    return look;
-}
-
 bool Editor::usual() const {
     if (const int at = act()) {
         const auto now = worn(at);
-        auto first = restyled(now, standardLook());
+        auto first = restyled(now, firstLook());
         first.origin = now.origin;
         return Appearance(first) == Appearance(now);
     }
@@ -800,10 +802,12 @@ bool Editor::usual() const {
 void Editor::reset() {
     if (const int at = act()) { // the title and all else belong to the whole piece
         canvas->blend();
-        apply(whole(restyled(worn(at), standardLook())));
+        apply(whole(restyled(worn(at), firstLook())));
         return;
     }
-    const auto all = unedited(), look = restyled(edit, standardLook());
+    const auto all = unedited();
+    auto look = restyled(edit, firstLook());
+    look.info = all.info;
     if (look == all) { // nothing but settings, and they can be brought back
         apply(all);
         return;
@@ -880,6 +884,8 @@ void Editor::refresh() {
         refreshTransition();
         refreshBackdrop();
         refreshPiano();
+        refreshVisual();
+        refreshInfo();
         actNote->hide();
         zoom->setValue(edit.base.zoom);
         motion->setValue(edit.motion);
@@ -907,6 +913,8 @@ void Editor::refresh() {
     refreshTransition();
     refreshBackdrop();
     refreshPiano();
+    refreshVisual();
+    refreshInfo();
     refreshTitle();
     refreshEnding();
     refreshVideo();
@@ -915,7 +923,7 @@ void Editor::refresh() {
     motion->setValue(now.motion);
     offset->setValue(now.offsets.value(first));
     offset->setEnabled(i > 0 && plan.scenes[i].act == plan.scenes[i - 1].act);
-    const bool screens = !exporting && i >= 0 && !now.flow.on;
+    const bool screens = !exporting && i >= 0 && plan.scenes[i].count && !now.flow.on;
     splitButton->setEnabled(screens && plan.scenes[i].count > 1);
     joinButton->setEnabled(screens && i + 1 < plan.scenes.size());
     autoButton->setEnabled(screens && !(automaticAround(*data, plan, i) == edit));

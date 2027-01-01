@@ -1,13 +1,17 @@
 #include "caption.h"
 #include "ending.h"
 #include "finale.h"
+#include "info.h"
+#include "line.h"
 #include "parts.h"
 #include "passage.h"
 #include "upright.h"
+#include "visual.h"
 #include <private/qzipreader_p.h>
 #include <private/qzipwriter_p.h>
 #include <condition_variable>
 #include <filesystem>
+#include <future>
 #include <mutex>
 #include <thread>
 
@@ -131,17 +135,38 @@ static QByteArray unpack(QZipReader &from, const QZipReader::FileInfo &info) {
                                     : from.fileData(QString::fromLocal8Bit(info.filePath.toUtf8()));
 }
 
-// The notation itself, or nothing
-static QByteArray notationOf(const QString &score) {
+// The notation itself, or nothing. Within another file it has a name.
+struct Notation {
+    QByteArray content;
+    QString name = {};
+};
+static Notation notationOf(const QString &score) {
     if (score.endsWith(".mscx", Qt::CaseInsensitive)) {
         QFile file(score);
-        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        return {file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray()};
     }
     QZipReader from(score);
     for (const auto &info : from.fileInfoList()) // single parts are in folders
         if (info.isFile && info.filePath.endsWith(".mscx") && !info.filePath.contains('/'))
-            return unpack(from, info);
+            return {unpack(from, info), info.filePath};
     return {};
+}
+
+// Copies a score with another content of one of its files.
+static void copyScore(QZipReader &from, const QString &copy, const QString &name,
+                      const QByteArray &content) {
+    QZipWriter to(copy);
+    for (const auto &info : from.fileInfoList()) {
+        if (!info.isFile)
+            continue;
+        const auto data = unpack(from, info);
+        if (data.size() != info.size)
+            throw say("音声を作る準備に失敗しました。", "Preparing the audio failed.");
+        to.addFile(info.filePath, info.filePath == name ? content : data);
+    }
+    to.close();
+    if (from.status() != QZipReader::NoError || to.status() != QZipWriter::NoError)
+        throw say("音声を作る準備に失敗しました。", "Preparing the audio failed.");
 }
 
 QString withoutEffects(const QString &score, const QString &copy) {
@@ -153,18 +178,7 @@ QString withoutEffects(const QString &score, const QString &copy) {
     const auto clean = stripEffects(sound.object(), removed).toObject();
     if (!removed)
         return score;
-    QZipWriter to(copy);
-    for (const auto &info : from.fileInfoList()) {
-        if (!info.isFile)
-            continue;
-        const auto data = unpack(from, info);
-        if (data.size() != info.size)
-            throw say("音声を作る準備に失敗しました。", "Preparing the audio failed.");
-        to.addFile(info.filePath, info.filePath == settings ? QJsonDocument(clean).toJson() : data);
-    }
-    to.close();
-    if (from.status() != QZipReader::NoError || to.status() != QZipWriter::NoError)
-        throw say("音声を作る準備に失敗しました。", "Preparing the audio failed.");
+    copyScore(from, copy, settings, QJsonDocument(clean).toJson());
     return copy;
 }
 
@@ -173,39 +187,52 @@ namespace {
 class Import {
   public:
     Import(Assets &assets, const Tools &t, Progress &p) : a(assets), tools(t), prog(p) {}
+    ~Import();
     void readNotation();
     void makeAudio();
+    void startLine(); // while the audio is being made
+    void takeLine();
+    void readNotes(); // of a MIDI file
 
   private:
     QString file(const QString &type) const { return dir.filePath("score." + type); }
-    QString write(const QString &type, const QByteArray &) const;
-    void run(const QStringList &) const;
+    QString write(const QString &name, const QByteArray &) const;
+    void run(const QStringList &, Progress &) const;
     void convert(const QStringList &args, const QStringList &outputs) const;
     void exportNotation() const;
     void render(bool basic);
+    std::shared_ptr<const Unbroken> makeLine();
 
     Assets &a;
     const Tools &tools;
     Progress &prog;
     const QDir dir{a.temp.path()};
+    Progress aside; // of the line
+    std::future<std::shared_ptr<const Unbroken>> line;
 };
 
-QString Import::write(const QString &type, const QByteArray &bytes) const {
-    QFile f(file(type));
+Import::~Import() {
+    aside.cancel = true;
+    if (line.valid())
+        line.wait();
+}
+
+QString Import::write(const QString &name, const QByteArray &bytes) const {
+    QFile f(dir.filePath(name));
     if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size())
         throw say("楽譜を読み込む準備に失敗しました。", "Preparing to read the score failed.");
     return f.fileName();
 }
 
-void Import::run(const QStringList &args) const {
-    prog.check();
+void Import::run(const QStringList &args, Progress &job) const {
+    job.check();
     QProcess proc;
     proc.setWorkingDirectory(dir.path());
     start(proc, tools.engine, args);
     if (!proc.waitForStarted())
         throw say("楽譜作成ソフトを起動できません。「設定」で指定した場所を確認してください。",
                   "The notation program could not be started. Check its location in Settings.");
-    finish(proc, prog, 1800000);
+    finish(proc, job, 1800000);
 }
 
 void Import::convert(const QStringList &args, const QStringList &outputs) const {
@@ -215,7 +242,7 @@ void Import::convert(const QStringList &args, const QStringList &outputs) const 
         single.append(QJsonObject{{"in", a.source}, {"out", file(output)}});
     }
     const auto start = [&](const QJsonArray &jobs) {
-        run(args + QStringList{"-j", write("json", QJsonDocument(jobs).toJson())});
+        run(args + QStringList{"-j", write("score.json", QJsonDocument(jobs).toJson())}, prog);
     };
     // Reading the score once is faster, but up to 4.4 MuseScore Studio skips a
     // list of files without an error.
@@ -227,17 +254,21 @@ void Import::convert(const QStringList &args, const QStringList &outputs) const 
                   "The notation program did not write any files.");
 }
 
+// The distance between systems that keeps the marks of each apart from those of the others.
+constexpr char wideApart[] = "<minSystemDistance>40</minSystemDistance>"
+                             "<maxSystemDistance>40</maxSystemDistance>"
+                             "<minSystemSpread>40</minSystemSpread>"
+                             "<maxSystemSpread>40</maxSystemSpread>";
+static QByteArray styleWith(const QByteArray &settings) {
+    return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<museScore version=\"4.70\"><Style>" + settings +
+           "</Style></museScore>";
+}
+
 void Import::exportNotation() const {
     // Only the distance between systems is widened. Measures, line breaks and
     // the source file stay as they are, but marks no longer reach into the
     // neighbouring system, which makes it possible to cut the page cleanly.
-    const auto style = write("mss", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-                                    "<museScore version=\"4.70\"><Style>"
-                                    "<minSystemDistance>40</minSystemDistance>"
-                                    "<maxSystemDistance>40</maxSystemDistance>"
-                                    "<minSystemSpread>40</minSystemSpread>"
-                                    "<maxSystemSpread>40</maxSystemSpread>"
-                                    "</Style></museScore>");
+    const auto style = write("score.mss", styleWith(wideApart));
     try {
         // The MusicXML file is only used for what the score says beside its notes, the
         // MIDI file only for the piano, and the places of the notes only for a score that runs.
@@ -274,7 +305,7 @@ void Import::readNotation() {
     a.credits = readCredits(file("musicxml"));
     const auto numbers = readNumbers(file("musicxml"));
     readPages(a, pages.values(), file("mpos"), numbers);
-    readMusic(a.music, file("musicxml"), int(numbers.size()), notationOf(a.source));
+    readMusic(a.music, file("musicxml"), int(numbers.size()), notationOf(a.source).content);
     // One that is hidden is not on the page, but its system still begins a section.
     for (const auto &mark : a.music.marks)
         if (const int at = a.music.bars[a.music.barAt(mark.ms)].index; at < a.measures.size())
@@ -284,6 +315,94 @@ void Import::readNotation() {
         a.notes = readMidi(file("mid"));
     } catch (const QString &) { // everything but the piano works without it
     }
+}
+
+// Lets the notation program write a copy without line breaks onto a page that is as wide as it
+// allows. A longer score goes on below, and its systems are joined as those of the pages are.
+std::shared_ptr<const Unbroken> Import::makeLine() {
+    const auto notation = notationOf(a.source);
+    const auto content = withoutBreaks(notation.content);
+    const QString copy = "line." + QFileInfo(a.source).suffix();
+    if (notation.name.isEmpty()) {
+        write(copy, content);
+    } else {
+        QZipReader from(a.source);
+        copyScore(from, dir.filePath(copy), notation.name, content);
+    }
+    const auto style = write("line.mss", styleWith(QByteArray(wideApart) +
+                                                   "<pageWidth>833</pageWidth>"
+                                                   "<pagePrintableWidth>832</pagePrintableWidth>"
+                                                   "<pageHeight>40</pageHeight>"
+                                                   "<pageEvenLeftMargin>0.5</pageEvenLeftMargin>"
+                                                   "<pageOddLeftMargin>0.5</pageOddLeftMargin>"
+                                                   "<enableVerticalSpread>0</enableVerticalSpread>"
+                                                   "<lastSystemFillLimit>1</lastSystemFillLimit>"));
+    QJsonArray outputs;
+    for (const auto type : {"svg", "mpos", "spos"})
+        outputs.append(dir.filePath(QString("line.") + type));
+    const QJsonArray jobs{QJsonObject{{"in", dir.filePath(copy)}, {"out", outputs}}};
+    run({"-S", style, "-r", "100", "-j", write("line.json", QJsonDocument(jobs).toJson())}, aside);
+    QStringList pages;
+    while (QFile::exists(dir.filePath(QString("line-%1.svg").arg(pages.size() + 1))))
+        pages.append(dir.filePath(QString("line-%1.svg").arg(pages.size() + 1)));
+    if (pages.isEmpty())
+        throw badScore("line");
+    return readLine(a, pages, dir.filePath("line.mpos"), dir.filePath("line.spos"));
+}
+
+void Import::startLine() {
+    if (a.systems.size() > 1) // otherwise there is nothing to join
+        line = std::async(std::launch::async, [this] { return makeLine(); });
+}
+
+// Without it, a score that runs is put together from the systems of the pages.
+void Import::takeLine() {
+    if (!line.valid())
+        return;
+    constexpr int patience = 180000; // ms after everything else is ready
+    prog.stage = Progress::Joining;
+    QElapsedTimer waited;
+    waited.start();
+    while (line.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready) {
+        prog.check();
+        if (waited.hasExpired(patience))
+            aside.cancel = true;
+    }
+    try {
+        a.line = line.get();
+    } catch (const QString &) {
+    } catch (const std::exception &) { // no memory left
+    }
+}
+
+void Import::readNotes() {
+    prog.percent = 8;
+    prog.stage = Progress::Parsing;
+    auto midi = readMidiFile(a.source);
+    if (midi.notes.isEmpty())
+        throw say("このMIDIには、鍵盤で鳴らせる音がありません。\n",
+                  "This MIDI file has no notes for the keyboard.\n") +
+            a.source;
+    a.notes = midi.notes;
+    a.music = midi.music;
+    a.credits = midi.credits;
+    a.beats = midi.beats;
+    prog.percent = 30;
+    prog.stage = Progress::Audio;
+    a.audio = file("wav");
+    a.basicAudio = true;
+    try {
+        run({"--sound-profile", "MuseScore Basic", "-o", a.audio, write("score.mid", midi.exact)}, prog);
+    } catch (const QString &error) {
+        prog.check();
+        throw say("MIDIから音声を作れませんでした。「設定」の楽譜作成ソフトを確認してください。\n",
+                  "The audio could not be made from the MIDI file. Check the notation program in "
+                  "Settings.\n") +
+            error;
+    }
+    readWav(a);
+    if (a.beats.last() >= a.duration || midi.end > a.duration + 1000)
+        throw say("作った音声が曲の途中で終わっています。", "The audio ends before the last measure.");
 }
 
 void Import::render(bool basic) {
@@ -298,7 +417,7 @@ void Import::render(bool basic) {
         args << "--sound-profile" << "MuseScore Basic";
         score = withoutEffects(score, file("basic." + QFileInfo(score).suffix()));
     }
-    run(args << "-o" << a.audio << score);
+    run(args << "-o" << a.audio << score, prog);
     readWav(a);
     if (a.beats.last() >= a.duration)
         throw say("作った音声が曲の途中で終わっています。", "The audio ends before the last measure.");
@@ -339,17 +458,26 @@ void Import::makeAudio() {
 Data importFile(const QString &name, const Tools &tools, Progress &prog) {
     auto a = std::make_shared<Assets>();
     QFileInfo src(name);
-    if (!QStringList{"msczchan", "mscz", "mscx"}.contains(src.suffix().toLower()))
-        throw say("対応していないファイル形式です。.mscz、.mscx、.msczchanのどれかを開いてください。",
-                  "This file type is not supported. Open a .mscz, .mscx or .msczchan file.");
+    const auto type = src.suffix().toLower();
+    const bool midi = midiTypes.contains(type);
+    if (!midi && !QStringList{"msczchan", "mscz", "mscx"}.contains(type))
+        throw say(
+            "対応していないファイル形式です。.mscz、.mscx、.msczchan、.midのどれかを開いてください。",
+            "This file type is not supported. Open a .mscz, .mscx, .msczchan or .mid file.");
     a->source = src.absoluteFilePath();
     a->hash = digest(a->source);
     if (!a->temp.isValid())
         throw say("作業用のフォルダーを作れません。ディスクの空き容量を確認してください。",
                   "A temporary folder could not be created. Check the free disk space.");
     Import import(*a, tools, prog);
-    import.readNotation();
-    import.makeAudio();
+    if (midi) {
+        import.readNotes();
+    } else {
+        import.readNotation();
+        import.startLine();
+        import.makeAudio();
+        import.takeLine();
+    }
     if (a->hash != digest(a->source))
         throw say("読み込んでいるあいだに楽譜が変更されました。もう一度開いてください。",
                   "The score was changed while it was being read. Please open it again.");
@@ -620,7 +748,8 @@ static QJsonObject encodeCaption(const Caption &c) {
         without.append(mark);
     return {{"named", c.named},       {"title", c.title},       {"subtitle", c.subtitle},
             {"composer", c.composer}, {"arranger", c.arranger}, {"lyricist", c.lyricist},
-            {"comment", c.comment},   {"chapters", names},      {"without", without}};
+            {"heading", c.heading},   {"comment", c.comment},   {"chapters", names},
+            {"without", without}};
 }
 
 static QString relativeTo(const QDir &dir, const QString &file) {
@@ -667,9 +796,9 @@ static void encodeLook(QJsonObject &obj, const Appearance &e, const QDir &dir) {
     obj["poses"] = encodeMap(e.poses);
     obj["motionMs"] = e.motion;
     if (const auto &f = e.flow; !(f == Flow{}))
-        obj["flow"] =
-            QJsonObject{{"on", f.on},     {"ahead", f.ahead}, {"light", f.light}, {"place", f.place},
-                        {"tint", f.tint}, {"past", f.past},   {"lines", f.lines}, {"edges", f.edges}};
+        obj["flow"] = QJsonObject{{"on", f.on},       {"ahead", f.ahead}, {"light", f.light},
+                                  {"place", f.place}, {"tint", f.tint},   {"past", f.past},
+                                  {"lines", f.lines}, {"edges", f.edges}, {"grows", f.grows}};
     if (const auto &b = e.backdrop; !(b == Backdrop{}))
         obj["backdrop"] = QJsonObject{{"mesh", b.mesh}, {"picture", imageName(dir, b.picture)},
                                       {"blur", b.blur}, {"strength", b.strength},
@@ -682,7 +811,12 @@ static void encodeLook(QJsonObject &obj, const Appearance &e, const QDir &dir) {
                                    {"beams", p.beam},        {"sparks", p.sparks},
                                    {"smoke", p.smoke},       {"taller", p.taller},
                                    {"brighter", p.brighter}, {"keys", p.keys},
-                                   {"solid", p.solid}};
+                                   {"solid", p.solid},       {"hands", p.hands}};
+    if (const auto &v = e.visual; !(v == Visual{}))
+        obj["visual"] =
+            QJsonObject{{"kind", v.kind},   {"place", v.place},  {"share", v.share}, {"lead", v.lead},
+                        {"width", v.width}, {"round", v.round},  {"glow", v.glow},   {"trace", v.trace},
+                        {"lines", v.lines}, {"finish", v.finish}};
     if (!e.origin.isEmpty())
         obj["template"] = e.origin;
 }
@@ -713,6 +847,10 @@ QJsonObject encodeEdit(const Edit &e, const QDir &dir) {
     }
     if (!acts.isEmpty())
         obj["acts"] = acts;
+    if (const auto &i = e.info; !(i == Info{}))
+        obj["info"] = QJsonObject{{"look", i.look},         {"place", i.place}, {"size", i.size},
+                                  {"colour", i.colour},     {"title", i.title}, {"mark", i.mark},
+                                  {"progress", i.progress}, {"time", i.time},   {"measure", i.measure}};
     if (const auto &o = e.opening; !(o == Opening{}))
         obj["opening"] = QJsonObject{{"design", o.design},
                                      {"motion", o.motion},
@@ -869,7 +1007,36 @@ static Piano decodePiano(const QJsonObject &obj) {
             obj["taller"].toBool(),
             obj["brighter"].toBool(),
             obj["keys"].toBool(),
-            obj["solid"].toBool()};
+            obj["solid"].toBool(),
+            obj["hands"].toBool(true)}; // as it always was before version 0.9.0
+}
+
+static Visual decodeVisual(const QJsonObject &obj) {
+    const auto within = [&](const char *name, Range range) {
+        return num(obj[name], range.low, range.high);
+    };
+    return {num(obj["kind"], 0, int(visuals().size()) - 1),
+            num(obj["place"], Visual::Below, Visual::Alone),
+            within("share", Visual::shares),
+            within("lead", Visual::leads),
+            within("width", Visual::widths),
+            within("round", {0, 100}),
+            within("glow", {0, 100}),
+            within("trace", {0, 100}),
+            within("lines", {0, 100}),
+            num(obj["finish"], 0, int(finishes().size()) - 1)};
+}
+
+static Info decodeInfo(const QJsonObject &obj) {
+    return {num(obj["look"], 0, int(infos().size()) - 1),
+            num(obj["place"], Info::UpperLeft, Info::LowerRight),
+            num(obj["size"], Info::sizes.low, Info::sizes.high),
+            num(obj["colour"], 0, Piano::colours - 1),
+            obj["title"].toBool(),
+            obj["mark"].toBool(),
+            obj["progress"].toBool(),
+            obj["time"].toBool(),
+            obj["measure"].toBool()};
 }
 
 static Opening decodeOpening(const QJsonObject &obj) {
@@ -973,6 +1140,7 @@ static Caption decodeCaption(const QJsonObject &obj) {
                              {&c.composer, "composer"},
                              {&c.arranger, "arranger"},
                              {&c.lyricist, "lyricist"},
+                             {&c.heading, "heading"},
                              {&c.comment, "comment"}})
         *text = obj[key].toString();
     const auto names = obj["chapters"].toObject();
@@ -1030,7 +1198,8 @@ static void decodeLook(const QJsonObject &obj, Appearance &e, const QDir &dir) {
         e.flow = {flow["on"].toBool(),        num(flow["ahead"], 0, 100),
                   num(flow["light"], 0, 100), num(flow["place"], Flow::places.low, Flow::places.high),
                   part("tint", 0, 100),       part("past", 100, 100),
-                  part("lines", 100, 100),    part("edges", 0, Flow::widest)};
+                  part("lines", 100, 100),    part("edges", 0, Flow::widest),
+                  flow["grows"].toBool()};
     }
     if (const auto backdrop = obj["backdrop"].toObject(); !backdrop.isEmpty()) {
         e.backdrop = decodeBackdrop(backdrop);
@@ -1040,6 +1209,8 @@ static void decodeLook(const QJsonObject &obj, Appearance &e, const QDir &dir) {
         e.piano = decodePiano(piano);
         e.piano.midi = absoluteFrom(dir, e.piano.midi);
     }
+    if (const auto visual = obj["visual"].toObject(); !visual.isEmpty())
+        e.visual = decodeVisual(visual);
     e.origin = obj["template"].toString();
 }
 
@@ -1077,6 +1248,8 @@ Edit decodeEdit(const QJsonObject &obj, const QDir &dir) {
             throw badProject();
         e.acts.append(act);
     }
+    if (const auto info = obj["info"].toObject(); !info.isEmpty())
+        e.info = decodeInfo(info);
     if (const auto opening = obj["opening"].toObject(); !opening.isEmpty()) {
         e.opening = decodeOpening(opening);
         e.opening.icon = imageFrom(dir, Gallery::Icons, e.opening.icon);

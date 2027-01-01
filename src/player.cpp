@@ -123,8 +123,9 @@ void Player::tick() {
     const auto &edit = plan.edit;
     const auto &look = edit.look(plan.act(pos));
     ran((!edit.keys.empty() && poseAt(plan, pos) != poseAt(plan, before)) || look.piano.on ||
-        look.flow.on || look.backdrop.moving() || plan.change(before) || plan.change(pos) ||
-        (pos < plan.intro && edit.opening.moves()) || pos >= plan.musicEnd());
+        look.flow.waits() || look.visual.on() || edit.info.on() || look.backdrop.moving() ||
+        plan.change(before) || plan.change(pos) || (pos < plan.intro && edit.opening.moves()) ||
+        pos >= plan.musicEnd());
 }
 
 void Player::toggle() {

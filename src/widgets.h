@@ -25,7 +25,6 @@ QPushButton *iconButton(const QString &shape, const QString &tip);
 inline const QStringList imageTypes{"png", "jpg", "jpeg"};
 inline const QStringList audioTypes{"wav", "flac", "mp3", "m4a",  "aac",
                                     "ogg", "opus", "wma", "aiff", "aif"};
-inline const QStringList midiTypes{"mid", "midi"};
 // Filters for file dialogs.
 QString typeFilter(const QString &name, const QStringList &types);
 QString audioFilter();

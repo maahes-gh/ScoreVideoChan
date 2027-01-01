@@ -206,6 +206,46 @@ QImage readFigure(const QString &path) {
     return image.copy(QRect(QPoint(left, top), QPoint(right, bottom)));
 }
 
+// The busiest seconds of a piece without a score as bars, in the same way.
+static QImage slantedNotes(const QList<Note> &notes, QSize size, double angle) {
+    QImage layer(size, QImage::Format_ARGB32_Premultiplied);
+    layer.fill(Qt::transparent);
+    constexpr int shown = 9000; // ms
+    qsizetype first = 0, most = 0;
+    int low = Note::highest, high = Note::lowest;
+    for (qsizetype begin = 0, end = 0; begin < notes.size(); ++begin) {
+        while (end < notes.size() && notes[end].ms < notes[begin].ms + shown)
+            ++end;
+        if (end - begin > most) {
+            most = end - begin;
+            first = begin;
+        }
+    }
+    for (auto i = first; i < first + most; ++i) {
+        low = qMin(low, notes[i].key);
+        high = qMax(high, notes[i].key);
+    }
+    const double turn = angle * std::numbers::pi / 180;
+    const double width = size.width() * std::cos(turn) + size.height() * std::sin(turn);
+    const double height = size.height() * std::cos(turn) + size.width() * std::sin(turn);
+    const double row = qMin(height / 24, height * .8 / qMax(1, high - low + 1));
+    QPainter painter(&layer);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(Qt::black);
+    painter.translate(size.width() / 2., size.height() / 2.);
+    painter.rotate(-angle);
+    for (const auto &note : notes) {
+        const double left = (note.ms - notes[first].ms) * width / shown - width / 2;
+        const double length = qMax(row, (note.end - note.ms) * width / shown - row * .25);
+        if (left + length < -width / 2 || left > width / 2)
+            continue;
+        const double y = ((low + high) / 2. - note.key) * row;
+        painter.drawRoundedRect(QRectF(left, y - row * .36, length, row * .72), row * .3, row * .3);
+    }
+    return layer;
+}
+
 // The systems from first on, slanted, as black ink on a transparent layer.
 QImage Renderer::slanted(int first, QSize size, double angle) {
     // The pages are white, so the darkness is taken as the ink afterwards.
@@ -213,7 +253,7 @@ QImage Renderer::slanted(int first, QSize size, double angle) {
     layer.fill(Qt::white);
     const int all = int(data.systems.size());
     if (!all)
-        return {};
+        return slantedNotes(data.notes, size, angle);
     constexpr double gap = 1.5; // in staff spaces
     const double turn = angle * std::numbers::pi / 180;
     const double width = size.width() * std::cos(turn) + size.height() * std::sin(turn);

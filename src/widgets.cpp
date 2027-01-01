@@ -107,6 +107,12 @@ QIcon lineIcon(const QString &name, const QColor &normal, const QColor &disabled
                   "<path d='M9.2 13.5V19M14.8 13.5V19' stroke='C' stroke-width='1.5'/>"
                   "<path d='M9.2 5.8v7M14.8 5.8v7' stroke='C' stroke-width='3.2' "
                   "stroke-linecap='butt'/>"},
+        {"visual", "<path d='M5.5 4.5v6M9.8 4.5v10M14.1 7.5v7M18.4 4.5v4' stroke='C' stroke-width='2.6'/>"
+                   "<path d='M3.5 19h17' stroke='C' stroke-width='1.8'/>"},
+        {"info", "<path d='M3.5 5h17v14h-17z' fill='none' stroke='C' stroke-width='1.8'/>"
+                 "<path d='M7 9.3h5' stroke='C' stroke-width='1.8'/>"
+                 "<path d='M7 13h10' stroke='C' stroke-width='1.4' stroke-opacity='.45'/>"
+                 "<path d='M7 13h4' stroke='C' stroke-width='2.2'/>"},
         {"wipe", "<path d='M3.5 6h12v12h-12z' fill='C' stroke='C' stroke-width='1.6'/>"
                  "<path d='M15.5 6h5v12h-5' fill='none' stroke='C' stroke-width='1.8'/>"}};
     QIcon icon;
@@ -658,10 +664,10 @@ void Canvas::paintEmpty(QPainter &painter) const {
         target().adjusted(0, 44, 0, 44), Qt::AlignCenter,
         called.goal() > 0
             ? say("離すと開きます", "Release it to open it")
-            : say("楽譜をここにドロップするか、クリックして選ぶ\n\n.msczchan     .mscz     "
-                  ".mscx     .svchan",
-                  "Drop a score here or click to choose one\n\n.msczchan     .mscz     .mscx  "
-                  "   .svchan"));
+            : say("楽譜やMIDIをここにドロップするか、クリックして選ぶ\n\n.msczchan     .mscz     "
+                  ".mscx     .mid     .svchan",
+                  "Drop a score or a MIDI file here, or click to choose one\n\n.msczchan     .mscz     "
+                  ".mscx     .mid     .svchan"));
 }
 
 // The surfaces lean a little. Behind the second one the new picture appears, and it moves

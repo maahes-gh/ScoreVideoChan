@@ -5,8 +5,10 @@
 #include "flow.h"
 #include "layout.h"
 #include "parts.h"
+#include "info.h"
+#include "reading.h"
 
-static QByteArray readSmall(QString name) {
+QByteArray readSmall(const QString &name) {
     QFile f(name);
     if (!f.open(QIODevice::ReadOnly) || f.size() > 64000000)
         throw say("楽譜の変換結果を読み込めません。%1", "The converted score could not be read. %1")
@@ -106,12 +108,12 @@ static QPointF startOf(const QDomElement &e) {
     return {start[0], start[1]};
 }
 
-// Reads the measures and the playing order. Returns the staves of every system.
 // A physical system may occur several times in the playing order.
-static QVector<QRectF> readPositions(Assets &a, const QString &file, int pages, QList<int> numbers) {
+Positions readPositions(Engraving &a, const QString &file, int pages, QList<int> numbers) {
     QXmlStreamReader xml(readSmall(file));
     QHash<int, int> ids, places; // the system and the measure of an element
-    QVector<QRectF> staves;
+    Positions result;
+    auto &[staves, runs, beats, bars] = result;
     QList<int> measures; // the system of every measure
     while (!xml.atEnd()) {
         xml.readNext();
@@ -144,17 +146,17 @@ static QVector<QRectF> readPositions(Assets &a, const QString &file, int pages, 
             a.measures.append({measures.last(), box.left(), box.right()});
         } else if (xml.name() == u"event") {
             int id = int(number("elid")), ms = int(number("position"));
-            if (!ids.contains(id) || (!a.beats.empty() && ms < a.beats.last()))
+            if (!ids.contains(id) || (!beats.empty() && ms < beats.last()))
                 throw badScore("playing order");
-            a.beats.append(ms);
-            a.music.bars.append({ms, places[id], 0});
-            if (!a.runs.empty() && a.runs.last().ms == ms)
-                a.runs.last().system = ids[id];
-            else if (a.runs.empty() || a.runs.last().system != ids[id])
-                a.runs.append(Run{ids[id], a.runs.empty() ? 0 : ms});
+            beats.append(ms);
+            bars.append({ms, places[id], 0});
+            if (!runs.empty() && runs.last().ms == ms)
+                runs.last().system = ids[id];
+            else if (runs.empty() || runs.last().system != ids[id])
+                runs.append(Run{ids[id], runs.empty() ? 0 : ms});
         }
     }
-    if (xml.hasError() || a.runs.empty())
+    if (xml.hasError() || runs.empty())
         throw badScore("measure positions");
     a.firstStaff = staves.first().top();
     if (numbers.size() != measures.size()) {
@@ -164,12 +166,12 @@ static QVector<QRectF> readPositions(Assets &a, const QString &file, int pages, 
     for (int i = 0; i < measures.size(); ++i)
         if (auto &first = a.systems[measures[i]].measure; !first)
             first = numbers[i];
-    for (auto &bar : a.music.bars)
+    for (auto &bar : bars)
         bar.number = numbers[bar.index];
-    return staves;
+    return result;
 }
 
-static QPointF startOfLine(const QString &points) {
+QPointF startOfLine(const QString &points) {
     static const QRegularExpression between("[,\\s]+");
     const auto parts = points.split(between, Qt::SkipEmptyParts);
     return parts.size() < 2 ? QPointF() : QPointF(parts[0].toDouble(), parts[1].toDouble());
@@ -192,7 +194,7 @@ static double firstLine(const QByteArray &svg) {
 
 // Up to 4.6, MuseScore Studio draws 360 units per inch instead of 1200. The
 // resolution that is asked for makes the positions fit to the finer pages only.
-static void fitPositions(Assets &a, QVector<QRectF> &staves, const QByteArray &firstPage) {
+void fitPositions(Engraving &a, QVector<QRectF> &staves, const QByteArray &firstPage) {
     constexpr double coarse = 360. / 1200;
     const double line = firstLine(firstPage), top = staves.first().top();
     if (line <= 0 || line > top * (1 + coarse) / 2)
@@ -207,7 +209,7 @@ static void fitPositions(Assets &a, QVector<QRectF> &staves, const QByteArray &f
     }
 }
 
-void readSteps(Assets &a, const QString &file) {
+void readSteps(Engraving &a, const QString &file) {
     a.steps.clear();
     QFile f(file);
     if (!f.open(QIODevice::ReadOnly) || f.size() > 64000000)
@@ -314,7 +316,7 @@ static QList<QLineF> joinSpanners(const QList<Named> &named, double unit) {
     return links;
 }
 
-static Drawn::Kind kindOf(const QString &cls) {
+Drawn::Kind kindOf(const QString &cls) {
     static const QHash<QString, Drawn::Kind> kinds{{"", Drawn::Fixed},
                                                    {"StaffLines", Drawn::Fixed},
                                                    {"BarLine", Drawn::Fixed},
@@ -483,7 +485,11 @@ static void readPage(Assets &a, int p, QDomDocument &doc, const QVector<QRectF> 
 void readPages(Assets &a, const QStringList &files, const QString &positions, QList<int> numbers) {
     if (files.empty() || files.size() > 500)
         throw badScore("page count");
-    auto staves = readPositions(a, positions, int(files.size()), numbers);
+    auto found = readPositions(a, positions, int(files.size()), numbers);
+    a.runs = found.runs;
+    a.beats = found.beats;
+    a.music.bars = found.bars;
+    auto &staves = found.staves;
     qint64 total = 0;
     QList<QByteArray> contents;
     for (const auto &file : files) {
@@ -500,17 +506,17 @@ void readPages(Assets &a, const QStringList &files, const QString &positions, QL
     a.pages.detach();
     a.systems.detach();
     QVector<QString> errors(files.size());
-    const auto found = errors.data();
-    each(int(files.size()), 8, [&, found](int p) {
+    const auto failed = errors.data();
+    each(int(files.size()), 8, [&, failed](int p) {
         try {
             QDomDocument doc;
             if (!doc.setContent(contents.at(p)))
                 throw badScore("SVG");
             readPage(a, p, doc, staves);
         } catch (const QString &error) {
-            found[p] = error;
+            failed[p] = error;
         } catch (const std::exception &) { // no memory left
-            found[p] = badScore("memory");
+            failed[p] = badScore("memory");
         }
     });
     for (const auto &error : errors)
@@ -542,7 +548,7 @@ Plan Plan::part(int act) const {
     if (edit.acts.isEmpty())
         return result;
     result.edit = partOf(edit, act);
-    result.stage = result.edit.stage();
+    result.measure();
     return result;
 }
 
@@ -675,9 +681,23 @@ static int firstRun(const Assets &a, const Edit &e, int act) {
 }
 
 // Fills the runs from first on, up to the end, with the screens of an act.
+void Plan::measure() {
+    top = 0;
+    stage = edit.stage();
+    const int rows = qMin(rowsOf(edit.info), stage / 2);
+    (edit.info.below() ? stage : top) += edit.info.below() ? -rows : rows;
+}
+
 static void arrange(Plan &p, const Assets &a, int act, int first, int end, int from, int to) {
     const auto &e = p.edit.look(act);
-    const double w = 1920 - 2 * e.margin, h = e.stage() - 2 * e.margin;
+    if (!a.printed() || !e.printed()) { // one screen on which only the notes move
+        p.scenes.append(Scene{0, 0, from, 1, 0, act});
+        return;
+    }
+    const auto rows = p.part(act);
+    // What is told in a corner may stand in the margin.
+    const double w = 1920 - 2 * e.margin;
+    const double h = rows.stage - rows.top - 2 * e.margin + (rows.edit.info.on() ? e.margin / 2. : 0);
     if (e.flow.on) { // the screens only tell which system the music is in
         const double scale = Ribbon::usualScale(Ribbon::roomOf(a), h);
         for (int i = first; i < end; ++i)
@@ -747,11 +767,22 @@ static void arrange(Plan &p, const Assets &a, int act, int first, int end, int f
     }
 }
 
+// Without a score there is nothing to be seen but the notes.
+void suitNotes(Appearance &look) {
+    look.flow.on = look.flow.grows = false;
+    look.visual.place = Visual::Alone;
+    if (!look.visual.on())
+        look.visual.kind = Visual::usual;
+}
+
 Plan arrange(const Assets &a, const Edit &e) {
     Plan p;
     p.edit = e;
     if (!e.acts.isEmpty())
         tidyActs(p.edit, a.duration);
+    if (!a.printed())
+        for (int act = 0; act <= p.edit.acts.size(); ++act)
+            suitNotes(p.edit.look(act));
     p.cut =
         e.boundary < 0
             ? (a.headerEnd > 0 ? a.headerEnd + qMin(65. * a.unit, (a.firstStaff - a.headerEnd) * .3) : 0)
@@ -763,7 +794,7 @@ Plan arrange(const Assets &a, const Edit &e) {
         p.duration = p.intro + qMax(a.duration, e.audioEnd - e.audioStart);
     if (e.ending.on())
         p.duration += p.outro = e.ending.lasts;
-    p.stage = p.edit.stage();
+    p.measure();
     p.to = p.duration;
     // A system that sounds while the appearance changes is shown by both.
     const auto &acts = p.edit.acts;

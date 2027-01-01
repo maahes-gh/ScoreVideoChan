@@ -13,6 +13,9 @@ Caption factsOf(const Assets &a, const Caption &caption) {
     return facts;
 }
 
+// YouTube refuses these two.
+static QString allowed(QString text) { return text.replace('<', "＜").replace('>', "＞"); }
+
 QString stampOf(int seconds) {
     const auto two = [](int n) { return QString("%1").arg(n, 2, 10, QChar('0')); };
     const int hours = seconds / 3600, minutes = seconds / 60 % 60;
@@ -137,6 +140,37 @@ QString captionOf(const Assets &a, const Plan &plan, const Caption &caption, con
             block(lines.join('\n'));
     }
     block(style.footer);
-    // YouTube refuses these two.
-    return blocks.join("\n\n").replace('<', "＜").replace('>', "＞");
+    return allowed(blocks.join("\n\n"));
+}
+
+QStringList headingsOf(const Assets &a, const Caption &caption, const CaptionStyle &style) {
+    const auto facts = factsOf(a, caption);
+    const auto title = facts.title.trimmed().isEmpty() ? titleOf(a) : facts.title.simplified();
+    const auto by = facts.composer.simplified(), arranger = facts.arranger.simplified();
+    const auto kind = style.kind.simplified();
+    const auto join = [](const QStringList &parts, const QString &between) {
+        auto some = parts;
+        some.removeAll({});
+        return some.join(between);
+    };
+    const auto within = [](const QString &before, const QString &text, const QString &after) {
+        return text.isEmpty() ? QString() : before + text + after;
+    };
+    const auto label = within("【", kind, "】"), arranged = within("(", arranger, say("編曲)", " arr.)"));
+    const auto whole =
+        facts.subtitle.simplified().isEmpty() ? title : title + " " + facts.subtitle.simplified();
+    return {allowed(join({title, by}, " / ") + label),
+            allowed(title + label),
+            allowed(label + join({title, by}, " / ")),
+            allowed(join({title, by}, " - ") + within(" (", kind, ")")),
+            allowed(join({title, arranged}, " ") + label),
+            allowed(join({whole, by}, " / ") + label),
+            allowed(join({kind, join({title, by}, " / ")}, " | "))};
+}
+
+QString headingOf(const Assets &a, const Caption &caption, const CaptionStyle &style) {
+    if (!caption.heading.trimmed().isEmpty())
+        return allowed(caption.heading.simplified());
+    const auto all = headingsOf(a, caption, style);
+    return all[qBound(0, style.form, int(all.size()) - 1)];
 }

@@ -59,7 +59,7 @@ struct Glow {
 };
 extern const std::array<Glow, Piano::colours> glows;
 namespace Glows {
-enum { White = 1, Orange = 3, PaleOrange = 10, Beside = Piano::colours - 1 };
+enum { White = 1, Gold = 2, Orange = 3, PaleOrange = 10, Beside = Piano::colours - 1 };
 }
 // The colour of a light with this index for the accent of a background. The hands have hues
 // of their own, and the first one is the most important.
@@ -72,9 +72,10 @@ class Keyboard {
     // Paints the keys at rest onto the ground, and a shade above them that lets
     // light be seen on a pale one.
     Keyboard(const Piano &, const QList<Note> &, Ground &);
-    // Paints one moment onto the ground with the printed score. The colour of the light
-    // is turned by some degrees.
-    void paint(QImage &, const Ground &, const Sheet &score, int ms, int scoreMs, double turn = 0);
+    // Paints one moment onto a picture, which shows the score in front of the one behind it:
+    // the light falls between them. Its colour is turned by some degrees.
+    void paint(QImage &, const QImage &behind, const Tone &, const Sheet &score, int ms, int scoreMs,
+               double turn = 0);
 
   private:
     void mixColours(double turn);

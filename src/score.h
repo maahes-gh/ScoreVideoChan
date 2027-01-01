@@ -30,6 +30,7 @@ struct Progress {
         Preparing,
         Notation,
         Parsing,
+        Joining,
         Audio,
         BasicAudio,
         Encoding,
@@ -87,7 +88,8 @@ struct System {
     int density = 0;        // how much there is to play, see busiest()
     QImage mask;            // set only when marks of another system share the rectangle
     QRectF maskArea;
-    QRectF staves; // without what is above and below them
+    QRectF staves;        // without what is above and below them
+    bool follows = false; // goes on with the line of the one before it, see Unbroken
 };
 // Title and composer as written in the score.
 struct Credits {
@@ -113,30 +115,43 @@ struct Note {
     int loud; // 1-127
     int hand; // number of the staff or track, 0 is the upper one
 };
+// The pages of a score and the places of everything on them.
+struct Engraving {
+    QList<Page> pages;
+    QList<System> systems;
+    QList<Measure> measures;
+    QList<Step> steps; // empty if the notation program did not write them
+    double firstStaff = 0;
+    double unit = 1; // of the pages, compared with those of MuseScore Studio 4.7
+};
+// The same score without any line breaks, for a video in which it runs: an octave line or a
+// slur goes on where a page would begin it again. Each of its systems is only a part of the
+// line, because one picture of all of it would be too large. See line.h.
+struct Unbroken : Engraving {
+    QList<Music::Bar> bars;
+};
 class Ribbon;
-struct Assets {
+struct Assets : Engraving {
     QTemporaryDir temp;
     QString source, audio, hash;
     Credits credits;
     Music music;
     bool basicAudio = false;
-    QList<Page> pages;
-    QList<System> systems;
-    QList<Run> runs;
+    QList<Run> runs; // empty if there are only notes from a MIDI file
     QList<int> beats;
-    QList<Measure> measures;
-    QList<Step> steps; // empty if the notation program did not write them
     int duration = 0;
-    double headerEnd = 0, firstStaff = 0;
-    double unit = 1; // of the pages, compared with those of MuseScore Studio 4.7
+    double headerEnd = 0;
+    std::shared_ptr<const Unbroken> line; // null if it could not be made
     QImage titleMask;
     QRectF titleArea;
     QHash<QString, QString> sounds;    // chosen audio file -> decoded WAV in temp
     QList<Note> notes;                 // of the score, empty if it could not be converted
     QHash<QString, QList<Note>> midis; // chosen MIDI file -> its notes
-    // The score as one line, made when it is needed for the first time, see flow.h.
+    bool printed() const { return !systems.isEmpty(); } // there is a score to be seen
+    // What draws the notes one by one, as one line and on their pages. Made when it is needed
+    // for the first time, see flow.h.
     mutable std::mutex ribbonGuard;
-    mutable std::shared_ptr<Ribbon> ribbon;
+    mutable std::array<std::shared_ptr<Ribbon>, 2> ribbons;
 };
 struct Pose {
     int zoom = 100, x = 0, y = 0;
@@ -194,6 +209,8 @@ struct Flow {
     int lines = 60; // how clear the staves are, so that the notes stand out
     int edges = 8;  // over which part of the width the score fades out at both ends
     static constexpr int widest = 30;
+    bool grows = false; // the notes appear like this, but on screens that stand still
+    bool waits() const { return on || grows; } // so that every moment looks different
     bool operator==(const Flow &) const = default;
 };
 // What lies behind the score in the video.
@@ -227,8 +244,39 @@ struct Piano {
     bool taller = false, brighter = false; // the light of louder notes
     bool keys = false;  // a new key turns the colour of the light as it does the background
     bool solid = false; // the keys have a height, and those that sound shine on the others
+    bool hands = false; // each of them has a colour of its own
     int rows() const { return 1080 * height / 100; } // of a picture with 1080
     bool operator==(const Piano &) const = default;
+};
+// The notes as shapes that move above the keys, see visual.h.
+struct Visual {
+    static constexpr Range shares{20, 75}, leads{1000, 8000}, widths{30, 130};
+    static constexpr int usual = 2;      // for a piece without a score
+    int kind = 0;                        // index in visuals(), 0 leaves it out
+    enum Place { Below, Behind, Alone }; // seen from the score, which is left out if it is alone
+    int place = Below;
+    int share = 45;  // of the height above the keys, in percent, if it is below the score
+    int lead = 3000; // ms that a note needs for its way
+    int width = 80;  // percent of a key
+    int round = 60;  // of the corners
+    int glow = 50, trace = 50, lines = 30; // percent, the light, the sparks and the lines behind
+    int finish = 0; // index in finishes(), of what the bars are made, 0 goes with the kind
+    bool on() const { return kind > 0; }
+    bool operator==(const Visual &) const = default;
+};
+// What a corner of the picture tells about the piece, see info.h.
+struct Info {
+    static constexpr Range sizes{60, 180};
+    int look = 0; // index in infos(), 0 leaves it out
+    enum Place { UpperLeft, UpperRight, LowerLeft, LowerRight };
+    int place = UpperLeft;
+    int size = 100;
+    int colour = 0; // see glows
+    bool title = true, mark = true, progress = true, time = false, measure = false;
+    bool on() const { return look > 0; }
+    bool below() const { return place >= LowerLeft; }
+    bool right() const { return place == UpperRight || place == LowerRight; }
+    bool operator==(const Info &) const = default;
 };
 // The title at the start of the video, either as it is printed in the score or in one of
 // the designs of the program, see opening.h.
@@ -315,6 +363,7 @@ struct Shorts : Wording {
 struct Caption {
     bool named = false; // the facts were entered; otherwise the score gives them
     QString title, subtitle, composer, arranger, lyricist;
+    QString heading; // the title of the video if it was written by hand
     QString comment;
     QMap<int, QString> names;
     QSet<int> without; // marks that are no chapters
@@ -342,10 +391,17 @@ struct Appearance : Crossing {
     Flow flow;
     Backdrop backdrop;
     Piano piano;
+    Visual visual;
     QString origin; // the key of the template that it comes from, may be empty
     // Black on white
-    bool plain() const { return backdrop.blank() && !backdrop.moving() && !piano.on; }
-    int stage() const { return 1080 - (piano.on ? piano.rows() : 0); } // the height above the piano
+    bool plain() const { return backdrop.blank() && !backdrop.moving() && !piano.on && !visual.on(); }
+    bool printed() const { return !visual.on() || visual.place != Visual::Alone; } // shows the score
+    int floor() const { return 1080 - (piano.on ? piano.rows() : 0); }             // where the keys begin
+    // The height for the score, above the moving notes and the piano
+    int stage() const {
+        return visual.on() && visual.place == Visual::Below ? floor() * (100 - visual.share) / 100
+                                                            : floor();
+    }
     bool operator==(const Appearance &) const = default;
 };
 // From some time on, the piece looks different. The keys of the piano follow the same notes
@@ -369,6 +425,7 @@ struct Edit : Appearance {
     int audioStart = 0, audioEnd = 0;
     bool fadeIn = true;  // also at the very start of the video, from blank
     bool fadeOut = true; // also from the last screen to blank
+    Info info;
     Opening opening;
     Ending ending;
     Cover cover;
@@ -383,6 +440,7 @@ struct Edit : Appearance {
     Appearance &look(int act) {
         return act < 1 || act > acts.size() ? static_cast<Appearance &>(*this) : acts[act - 1];
     }
+    bool plain() const { return Appearance::plain() && !info.on(); }
     bool operator==(const Edit &) const = default;
 };
 // The settings for one act as if the whole piece looked like it, and back again.
@@ -423,7 +481,9 @@ struct Plan {
     int intro = 0, outro = 0; // the title and the end card
     int duration = 0, scoreDuration = 0;
     double cut = 0;
-    int stage = 1080;             // height of the part for the score, above the piano
+    int top = 0, stage = 1080; // the rows for the score, above the moving notes and the piano
+    double middle() const { return (top + stage) / 2.; }
+    void measure();               // finds these rows for the settings
     int from = 0, to = 0;         // the part that is shown, everything unless it was cut
     int index(int videoMs) const; // of the scene, Change::Title or Change::Closing
     Change change(int videoMs) const;
@@ -454,13 +514,26 @@ QList<int> readNumbers(const QString &);
 Credits readCredits(const QString &);
 // Reads a MIDI file, in the order of time.
 QList<Note> readMidi(const QString &);
+// Everything that a MIDI file tells if there is no score.
+struct Midi {
+    QList<Note> notes; // for the piano
+    Music music;
+    Credits credits;
+    QList<int> beats; // the first of every measure
+    int end = 0;      // ms, of its last note
+    // The same notes, with those of the drums, as notation programs read them without moving
+    // them onto a grid. Notes ring for as long as the pedal is held.
+    QByteArray exact;
+};
+Midi readMidiFile(const QString &);
 // By how many ms the other notes have to be later to go with the score.
 int matchNotes(const QList<Note> &score, const QList<Note> &other);
 void readPages(Assets &, const QStringList &, const QString &positions, QList<int> numbers = {});
 // Reads where every note is. Leaves the steps empty if the file does not fit to the pages.
-void readSteps(Assets &, const QString &file);
+void readSteps(Engraving &, const QString &file);
 QString titleOf(const Assets &); // or the name of the file if the score has none
 Plan arrange(const Assets &, const Edit &);
+void suitNotes(Appearance &); // for a piece that has only notes from a MIDI file
 // Without the end card, which is of no use in a Short: YouTube lays nothing over it.
 Plan upToMusic(Plan);
 // Leaves only a part, with the fades at its ends.
@@ -491,6 +564,7 @@ struct Sheet {
 };
 struct Ground;
 class Keyboard;
+class Visualizer;
 class TitleCard;
 // What the music does to the ground: more or less light, degrees on the colour wheel, and
 // a trace of colour for a grey one.
@@ -525,6 +599,7 @@ class Renderer {
         // What lies behind it, and both together.
         std::unique_ptr<Ground> bare, ground;
         std::unique_ptr<Keyboard> keyboard;
+        std::unique_ptr<Visualizer> visual;
         QList<Note> played;
         QImage stage, rest; // rest is the ground before the music changes it
         Mood mood;
@@ -536,7 +611,7 @@ class Renderer {
     double titleCut = -1;
     std::array<QImage, 2> blanks; // of white paper and of nothing
     std::unique_ptr<TitleCard> card;
-    std::shared_ptr<Ribbon> ribbon; // of a score that runs
+    std::array<std::shared_ptr<Ribbon>, 2> ribbons; // of a score whose notes wait, by its kind
     // One moment of one act: the time, the screen, the transition within the act, and the time
     // for the score, which stands still while it is on its way out.
     struct Moment {
@@ -547,10 +622,17 @@ class Renderer {
     QSvgRenderer *page(int);
     void region(QPainter &, int page, QRectF source, QRectF target, const QImage &mask, QRectF maskArea);
     void drawTitle(QPainter &, const Plan &);
+    // Where a system is on a screen, in pixels of a picture that is 1920 wide
+    struct Placed {
+        int run;
+        QPointF at;
+        double factor;
+    };
+    QList<Placed> placed(const Plan &, int idx, int ms) const;
     void drawScene(QPainter &, const Plan &, int, int);
     QImage part(Layer, QSize, const Plan &, int, int);
     Sheet designed(QSize, const Plan &, int idx, int ms); // the title or the end card
-    Sheet running(QSize, const Plan &, int idx, int ms);
+    Sheet waiting(QSize, const Plan &, int idx, int ms);  // for the music, see Ribbon
     Sheet scene(QSize, const Plan &, int, int);
     const Sheet &keep(Screen &, QSize, const Plan &, int, int);
     void blend(Sheet &next, Sheet previous, const Plan &, const Change &, int ms);
@@ -558,6 +640,8 @@ class Renderer {
     bool drawSheet(QSize, const Plan &, const Moment &); // tells whether it is another one
     bool prepareGround(QSize, const Edit &);
     bool follow(const Plan &, int scoreMs); // the music, tells whether the ground is another one
+    static double shareOf(const Moment &);  // of what moves with the music
+    void addInfo(QImage &, const Plan &, const Moment &);
     void enter(int act);
     QImage draw(QSize, const Plan &, const Moment &, bool empty = false); // or without the score
     QImage cross(QSize, const Plan &, const Change &, int ms);
@@ -574,7 +658,8 @@ class Renderer {
 // Returns a copy of the score without VST effects, or the score itself if it
 // has none. Only the sound settings differ; the notation is taken over as it is.
 QString withoutEffects(const QString &score, const QString &copy);
-Data importFile(const QString &, const Tools &, Progress &);
+inline const QStringList midiTypes{"mid", "midi"};
+Data importFile(const QString &, const Tools &, Progress &); // a score or a MIDI file
 // Moves a finished video into place, replacing an older one. If that one is in
 // use, the video gets a new name instead. Returns the final path.
 QString placeVideo(const QString &made, const QString &dest);
@@ -645,6 +730,7 @@ struct Look {
     bool preset = false;  // comes with the program
     QString group = {};   // heading in the list of presets
     QString upright = {}; // the key of the layout for Shorts that goes with a video
+    QString cover = {};   // that of its thumbnail, if it is another one
 };
 QString nameOf(Kind);            // in files
 QList<Look> presets(Kind);       // the first one has the usual settings
@@ -659,6 +745,7 @@ Edit only(Kind, const Edit &);
 bool fits(Kind, const Edit &, const Look &);
 QString match(Kind, const Edit &);                  // the key of a template that fits, or nothing
 inline const QString standard = "preset/standard";  // has the usual settings
+inline const QString standardNotes = "preset/bars"; // for a piece that has only notes
 bool contains(Kind, const QString &name);           // also finds the others
 void save(Kind, const QString &name, const Edit &); // replaces one with the same name
 void remove(Kind, const QString &name);
@@ -667,7 +754,7 @@ std::optional<Look> find(Kind, const QString &key);
 // empty until the user chooses one.
 QString chosen(Kind);
 void choose(Kind, const QString &key);
-Edit fresh(); // the settings of such a score
+Edit fresh(bool printed = true); // the settings of such a score, or of one from a MIDI file
 // The thumbnail or the Short that goes with a template for the video. The user's choice
 // belongs to the user's choice.
 std::optional<Look> partner(Kind, const Look &video);

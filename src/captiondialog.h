@@ -14,6 +14,7 @@ class CaptionDialog : public QDialog {
     std::function<QString(const QString &)> save;
 
   private:
+    void addHeading(QVBoxLayout *);
     void addFacts(QVBoxLayout *);
     void addWords(QVBoxLayout *);
     void addChapters(QVBoxLayout *);
@@ -29,7 +30,10 @@ class CaptionDialog : public QDialog {
     Caption caption;
     CaptionStyle look;
     QPlainTextEdit *text = new QPlainTextEdit;
-    QLabel *count = new QLabel, *note = new QLabel;
+    QLineEdit *heading = new QLineEdit;
+    FieldLabel *headingLabel = nullptr;
+    ComboBox *forms = new ComboBox;
+    QLabel *count = new QLabel, *note = new QLabel, *length = new QLabel;
     struct Row { // of a chapter
         int mark;
         CheckBox *used;
