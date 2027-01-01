@@ -4,9 +4,10 @@
 #include <charconv>
 
 namespace {
-constexpr double widest = 100; // spaces in one part of the line
-constexpr double beyond = 4;   // spaces by which its neighbours reach into it
-constexpr double apart = 15;   // spaces from the staves, where the score ends
+constexpr double widest = 100;  // spaces in one part of the line
+constexpr double beyond = 4;    // spaces by which its neighbours reach into it
+constexpr double apart = 15;    // spaces from the staves, where the score ends
+constexpr double stretched = 2; // times as wide as on the pages, which no spacing of its own is
 
 // One element of a page as it is written there
 struct Element {
@@ -123,9 +124,62 @@ Drawing readDrawing(const QByteArray &svg) {
         throw badScore("SVG");
     return result;
 }
+
+// A frame ends its system, which then is drawn as wide as the paper. Only a break between
+// sections stays of it, in a frame that stands beside the music.
+QByteArray withoutFrames(QByteArray notation) {
+    for (const QByteArray name : {"VBox", "TBox", "FBox"}) {
+        const QByteArray open = "<" + name, close = "</" + name + ">";
+        QByteArray result;
+        qsizetype done = 0;
+        for (qsizetype at = 0; (at = notation.indexOf(open, at)) >= 0; at = done) {
+            auto end = notation.indexOf(close, at);
+            for (auto inner = at; end >= 0; end = notation.indexOf(close, end + 1))
+                if (inner = notation.indexOf(open, inner + 1); inner < 0 || inner > end)
+                    break;
+            if (end < 0)
+                break;
+            result += QByteArrayView(notation).sliced(done, at - done);
+            done = end + close.size();
+            const auto frame = QByteArrayView(notation).sliced(at, done - at);
+            if (const auto section = frame.indexOf("<subtype>section<"); section >= 0) {
+                const auto from = frame.first(section).lastIndexOf("<LayoutBreak>");
+                const auto to = frame.indexOf("</LayoutBreak>", section);
+                if (from >= 0 && to >= 0)
+                    result += "<HBox><width>0</width>" + frame.sliced(from, to - from).toByteArray() +
+                              "</LayoutBreak></HBox>";
+            }
+        }
+        notation = result + notation.sliced(done);
+    }
+    return notation;
+}
+
+// Whether a system of the line has been drawn wider than its music needs, which would also
+// make it run faster.
+bool isStretched(const Engraving &line, const QList<Music::Bar> &bars, const Assets &pages) {
+    const auto widthOf = [](const Engraving &e, int measure) {
+        const auto &m = e.measures[measure];
+        return (m.right - m.left) / e.systems[m.system].space;
+    };
+    QList<double> here(line.systems.size()), there(line.systems.size());
+    for (const auto &bar : bars) {
+        const auto same = std::ranges::lower_bound(pages.music.bars, bar.ms - 1, {}, &Music::Bar::ms);
+        if (same == pages.music.bars.end() || same->ms > bar.ms + 1)
+            continue;
+        const int system = line.measures[bar.index].system;
+        here[system] += widthOf(line, bar.index);
+        there[system] += widthOf(pages, same->index);
+    }
+    for (int i = 0; i < here.size(); ++i)
+        if (here[i] > stretched * there[i] && there[i] > 0)
+            return true;
+    return false;
+}
 } // namespace
 
-QByteArray withoutBreaks(const QByteArray &notation) {
+QByteArray withoutBreaks(const QByteArray &original) {
+    const auto notation = withoutFrames(original);
     QByteArray result;
     result.reserve(notation.size());
     qsizetype done = 0;
@@ -220,6 +274,8 @@ std::shared_ptr<const Unbroken> readLine(const Assets &a, const QStringList &pag
     for (const auto &bar : std::as_const(line->bars))
         if (bar.index >= line->measures.size())
             throw badScore("line");
+    if (isStretched(*line, line->bars, a))
+        throw badScore("line");
 
     // Every part gets the elements that can be seen in it, each with a name.
     line->pages.resize(line->systems.size());

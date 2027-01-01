@@ -3764,6 +3764,15 @@ static void checkLine() {
           "<Staff><Measure/><LayoutBreak><subtype>section</subtype></LayoutBreak></Staff><End/>"
           "<LayoutBreak><subtype>line<");
     CHECK(withoutBreaks({}).isEmpty() && withoutBreaks("<LayoutBreak>") == "<LayoutBreak>");
+    // A frame between measures would end the line there. What it says about playing stays.
+    CHECK(withoutBreaks("<VBox><Text/></VBox><Measure/><TBox><VBox></VBox><TBox></TBox></TBox><Measure/>"
+                        "<HBox><VBox></VBox></HBox>") == "<Measure/><Measure/><HBox></HBox>");
+    CHECK(withoutBreaks(
+              "<Measure/><VBox><LayoutBreak><subtype>page</subtype></LayoutBreak><LayoutBreak>"
+              "<subtype>section</subtype><pause>2</pause></LayoutBreak><Text/></VBox><Measure/>") ==
+          "<Measure/><HBox><width>0</width><LayoutBreak><subtype>section</subtype><pause>2</pause>"
+          "</LayoutBreak></HBox><Measure/>");
+    CHECK(withoutBreaks("<Measure/><VBox><Text/>") == "<Measure/><VBox><Text/>");
 
     // One staff with 24 measures, two notes in each, and an octave line above all of them
     QTemporaryDir dir;
@@ -3837,11 +3846,19 @@ static void checkLine() {
     CHECK(fails([&] { readLine(a, {dir.filePath("none.svg")}, mpos, spos); }));
     CHECK(fails([&] { readLine(a, {page}, dir.filePath("none.mpos"), spos); }));
     CHECK(fails([&] { readLine(a, {write("bad.svg", svg)}, mpos, spos); }));
-    // The video runs along it: always forwards, without the place where a page would end.
     a.duration = measures * 1000;
     a.line = line;
     for (int i = 0; i < measures; ++i)
         a.music.bars.append({i * 1000, i, i + 1});
+    // So is a line that is much wider than the same measures on the pages.
+    a.systems.append({.space = 6});
+    for (const auto &[width, fits] : {QPair{wide * .4, false}, {wide * .6, true}, {wide * 3., true}}) {
+        a.measures.clear();
+        for (int i = 0; i < measures; ++i)
+            a.measures.append({0, i * width, (i + 1) * width});
+        CHECK(fails([&] { readLine(a, {page}, mpos, spos); }) != fits);
+    }
+    // The video runs along it: always forwards, without the place where a page would end.
     const auto ribbon = Ribbon::of(a);
     double before = -1;
     for (int ms = 0; ms < a.duration; ms += 500) {
