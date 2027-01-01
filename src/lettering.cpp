@@ -130,10 +130,11 @@ Text setText(const QString &words, const Fonts &fonts, int usual, int zoom, int 
     return text;
 }
 
-QImage textLayer(const std::array<Text, 2> &texts, const QColor &ink, QSize size) {
+QImage textLayer(const std::array<Text, 2> &texts, const QColor &ink, QSize size, double fine) {
     auto layer = emptyLayer(size);
     QPainter painter(&layer);
     painter.setRenderHint(QPainter::Antialiasing);
+    painter.scale(fine, fine);
     painter.setPen(ink);
     for (const auto &text : texts) {
         if (text.lines.empty())
@@ -169,13 +170,13 @@ QList<QTextLayout::FormatRange> Fonts::parts(const QString &text) const {
     return result;
 }
 
-void paintText(QPainter &painter, const QImage &text, const QColor &paper, double halo) {
+void paintText(QPainter &painter, const QImage &text, const QColor &paper, double halo, double fine) {
     // A tight and a wide glow lift the letters from the notes.
     painter.setOpacity(halo);
     for (double radius : {26., 9.}) {
-        const auto glow = shadowOf(text, paper, radius);
+        const auto glow = shadowOf(text, paper, radius * fine);
         painter.drawImage(0, 0, glow);
-        painter.drawImage(0, 2, glow);
+        painter.drawImage(QPointF(0, 2 * fine), glow);
     }
     painter.setOpacity(1);
     painter.drawImage(0, 0, text);

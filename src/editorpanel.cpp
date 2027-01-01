@@ -1,5 +1,6 @@
 // The settings beside the preview: one page for each part of the video.
 #include "editor.h"
+#include "tempo.h"
 #include "exportdialog.h"
 #include "passage.h"
 #include "opening.h"
@@ -7,6 +8,8 @@
 #include "stage.h"
 #include "visual.h"
 #include <algorithm>
+#include <cstring>
+#include <numeric>
 
 // ---------------------------------------------------------------- Pages
 
@@ -92,6 +95,7 @@ void Editor::showPage(const QString &shape) {
     if (last && last != open.first) // from the side where its tab is
         enterRows(open.second, {0, last->y() < open.first->y() ? 18 : -18});
     settings.setValue("page", open.first->shape);
+    inspect();
     scroll->verticalScrollBar()->setValue(0);
 }
 
@@ -362,6 +366,14 @@ void Editor::buildBackdrop() {
     addSwitch(keysBox, [](Edit &e) -> bool & { return e.backdrop.keys; });
     sway = addField(say("変化の強さ", "Change"), {0, 100}, 5, "%",
                     [](Edit &e) -> int & { return e.backdrop.sway; });
+    soundsBox->setToolTip(say("音が鳴ると背景が明るくなり、ゆっくり戻ります。\n"
+                              "低い音と強い音ほど大きく変わります。",
+                              "The background gets lighter as notes sound and slowly goes back.\n"
+                              "Low and loud notes count most."));
+    form->addRow(soundsBox);
+    addSwitch(soundsBox, [](Edit &e) -> bool & { return e.backdrop.sounds; });
+    breath = addField(say("揺れの強さ", "Sway"), {0, 100}, 5, "%",
+                      [](Edit &e) -> int & { return e.backdrop.breath; });
     musicNote->setObjectName("hint");
     musicNote->setWordWrap(true);
     form->addRow(musicNote);
@@ -484,6 +496,15 @@ void Editor::buildVisual() {
         visualFinish->setItemData(i, say(finishes()[i].about, finishes()[i].aboutInEnglish),
                                   Qt::ToolTipRole);
     visualFinish->setToolTip(say("帯が何でできて見えるかです。", "What the bars look to be made of."));
+    visualPattern = add(say("模様の強さ", "Texture"), Visual::surfaces, 10, "%", &Visual::pattern);
+    visualPattern->setToolTip(say("帯の表面に見える筋や流れの濃さです。0%で無地になります。",
+                                  "How clearly the grain and the flow on the bars can be seen. "
+                                  "They are plain at 0%."));
+    visualGloss = add(say("つや", "Gloss"), Visual::surfaces, 10, "%", &Visual::gloss);
+    visualGloss->setToolTip(say("帯に映る光の強さです。", "How strongly the bars reflect the light."));
+    visualClear = add(say("背景の透け方", "Transparency"), {0, 100}, 5, "%", &Visual::clear);
+    visualClear->setToolTip(say("大きくすると図形が薄くなり、後ろの背景が見えます。",
+                                "More makes the shapes fainter and shows the background behind them."));
     visualLead = add(say("流れる時間", "Travel time"), Visual::leads, 250, " ms", &Visual::lead);
     visualLead->setToolTip(
         say("音が画面を通り抜けるまでの時間です。短くすると速く流れ、帯が長くなります。",
@@ -534,7 +555,18 @@ void Editor::buildInfo() {
 void Editor::openVisuals() {
     const auto part = partOf(edit, act());
     QList<Choice> choices;
-    for (int i = data->printed() ? 0 : 1; i < visuals().size(); ++i) {
+    // Those of one group follow each other, whenever they were added.
+    QList<int> order(visuals().size());
+    std::iota(order.begin(), order.end(), 0);
+    std::ranges::stable_sort(order, {}, [](int i) {
+        const auto alike = [&](const VisualKind &kind) {
+            return !std::strcmp(kind.group, visuals()[i].group);
+        };
+        return std::ranges::find_if(visuals(), alike) - visuals().begin();
+    });
+    for (const int i : order) {
+        if (!i && !data->printed())
+            continue;
         const auto &kind = visuals()[i];
         auto visual = part.visual;
         visual.kind = i;
@@ -734,12 +766,7 @@ void Editor::buildAudio() {
         addButton(row, say("自動で合わせる", "Align"), [this] { replaceAudio(edit.audioPath, true); });
     audioReset = addButton(
         row, say("元の音声に戻す", "Restore"),
-        [this] {
-            change([](Edit &e) {
-                e.audioPath.clear();
-                e.audioStart = e.audioEnd = 0;
-            });
-        },
+        [this] { change([this](Edit &e) { dropAudio(e, plan.intro); }); },
         say("楽譜から作った音声に戻します。", "Goes back to the audio made from the score."));
     audioNote->setWordWrap(true);
     form->addRow(audioNote);
@@ -753,6 +780,25 @@ void Editor::buildAudio() {
             "す。マイナスにすると、音が遅れて鳴り始めます。",
             "The position in the audio file that is heard when the score starts.\nA larger "
             "value makes the sound earlier, a negative one makes it start later."));
+    audioTempo->setToolTip(
+        say("音源のテンポが楽譜と違うとき、小節ごとに楽譜と鍵盤の動きを音源へ合わせます。\n音源の音は変わ"
+            "りません。オフにすると、開始位置だけを合わせます。",
+            "If the tempo of the audio is not that of the score, the score and the keys follow the "
+            "audio from measure to measure.\nThe audio stays as it is. Without this, only the start "
+            "is aligned."));
+    connect(audioTempo, &QCheckBox::toggled, this, [this](bool on) {
+        if (updating || edit.audioPath.isEmpty())
+            return;
+        if (on) {
+            const QSignalBlocker quiet(audioTempo);
+            audioTempo->setChecked(false); // until it is found
+            replaceAudio(edit.audioPath, true);
+        } else {
+            audioNote->clear(); // it told how the measures were aligned
+            change([this](Edit &e) { e = retimed(e, {}, plan.intro); });
+        }
+    });
+    form->addRow(audioTempo);
     // Where the sound ends follows from the start and the length of the piece.
     addSetting(say("開始位置", "Start"), audioStart,
                {[] { return QString(); }, [this] { return edit.audioPath.isEmpty(); },
@@ -767,13 +813,9 @@ void Editor::buildAudio() {
 // What the export needs to know, beside the preview.
 void Editor::buildVideo() {
     addForm();
-    rate = rateBox(edit.fps);
-    connect(rate, &QComboBox::activated, this, [this](int n) {
-        settings.setValue("fps", n ? 60 : 30);
-        change([n](Edit &e) { e.fps = n ? 60 : 30; });
-    });
-    addSetting(say("フレームレート", "Frame rate"), rate,
-               {[] { return QString("30 fps"); }, [this] { return edit.fps == 30; }, {}});
+    for (const auto &row : boxes.rows)
+        addSetting(row.name, row.box, row.usual);
+    boxes.changed = [this] { setMake(boxes.now()); };
     videoNote->setObjectName("hint");
     videoNote->setWordWrap(true);
     form->addRow(videoNote);
@@ -792,6 +834,8 @@ void Editor::buildVideo() {
     videoPlace->setToolTip(say("最初の場所は「設定」で選べます。",
                                "The folder that is offered first can be chosen in the settings."));
     exportNow = addButton(addRow(), say("通常動画を出力", "Export video"), [this] { startVideo(); });
+    form->addRow(concerns);
+    concerns->go = [this](int ms) { player.seek(ms); };
 }
 
 // The preview shows the end that was moved.
@@ -960,7 +1004,8 @@ void Editor::refreshSound() {
                               : say("楽譜から作った音声", "Audio made from the score"));
     audioName->setToolTip(edit.audioPath);
     audioStart->setValue(edit.audioStart / 1000.);
-    for (QWidget *w : std::initializer_list<QWidget *>{audioStart, audioAlign, audioReset})
+    audioTempo->setChecked(!edit.timing.isEmpty());
+    for (QWidget *w : std::initializer_list<QWidget *>{audioStart, audioTempo, audioAlign, audioReset})
         w->setEnabled(custom);
     audioNote->setVisible(custom && !audioNote->text().isEmpty());
 }
@@ -1025,7 +1070,10 @@ void Editor::refreshBackdrop() {
     dynamicsBox->setChecked(drop.dynamics);
     keysBox->setChecked(drop.keys);
     sway->setValue(drop.sway);
-    sway->setEnabled(drop.moving());
+    sway->setEnabled(drop.dynamics || drop.keys);
+    soundsBox->setChecked(drop.sounds);
+    breath->setValue(drop.breath);
+    breath->setEnabled(drop.sounds);
     // Tells why nothing happens.
     QStringList missing;
     if (drop.dynamics && data->music.loudness.isEmpty())
@@ -1090,12 +1138,20 @@ void Editor::refreshVisual() {
     visualGlow->setValue(visual.glow);
     visualTrace->setValue(visual.trace);
     visualLines->setValue(visual.lines);
+    visualPattern->setValue(visual.pattern);
+    visualGloss->setValue(visual.gloss);
+    visualClear->setValue(visual.clear);
     for (int row = 1; row < visualForm->rowCount(); ++row)
         visualForm->setRowVisible(row, visual.on());
     visualForm->setRowVisible(visualPlace, visual.on() && printed);
     visualForm->setRowVisible(visualShare, visual.on() && printed && visual.place == Visual::Below);
     visualFinish->setCurrentIndex(visual.finish);
-    visualForm->setRowVisible(visualFinish, kind.uses & VisualKind::Surface);
+    const bool surface = kind.uses & VisualKind::Surface;
+    visualForm->setRowVisible(visualFinish, surface);
+    visualForm->setRowVisible(visualPattern, surface);
+    // What goes with the kind depends on the ground, which may not be known yet.
+    visualForm->setRowVisible(visualGloss, surface && finishes()[visual.finish].glossy);
+    visualForm->setRowVisible(visualClear, surface || kind.uses & VisualKind::Clear);
     visualForm->setRowVisible(visualLead, kind.uses & VisualKind::Lead);
     visualForm->setRowVisible(visualWidth, kind.uses & VisualKind::Width);
     visualForm->setRowVisible(visualRound, kind.uses & VisualKind::Round);
@@ -1153,10 +1209,9 @@ void Editor::refreshVideo() {
     }
     rangeBox->set(edit.extent);
     timeline->setRange({shown.from, shown.to});
-    rate->setCurrentIndex(edit.fps == 60);
+    boxes.show(make());
     videoPlace->set(video.file.isEmpty() ? Target{newFile(".mp4")} : video);
-    videoNote->setText(say("1920×1080、%1 fps、長さ %2", "1920×1080, %1 fps, %2 long")
-                           .arg(edit.fps)
-                           .arg(timeText(shown.to - shown.from, false)));
+    videoNote->setText(
+        say("動画の長さ %1", "The video is %1 long").arg(timeText(shown.to - shown.from, false)));
     exportNow->setEnabled(!exports->running());
 }

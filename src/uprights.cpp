@@ -17,6 +17,7 @@ struct Shape {
     int video = 100;
     int strength = 100; // of the enlarged video
     Sides sides = Middle;
+    bool score = true; // in front of moving notes
 };
 struct Layout {
     const char *id;
@@ -219,7 +220,45 @@ QList<Family> families() {
            {.decor = Decors::Stripe, .corner = 25, .shadow = 25, .place = Shorts::Below, .video = 92},
            Finales::Band,
            say("動画の下に、淡い色のラベルを貼ったように文字を置きます。",
-               "The texts lie on a pale label below the video.")}}}};
+               "The texts lie on a pale label below the video.")}}},
+        {say("縦長のビジュアライザー", "Visualizer in full height"),
+         {{"cascade",
+           say("音の滝", "Cascade"),
+           old,
+           slender,
+           {.frame = Rims::Line, .corner = 20, .shadow = 20, .behind = Shorts::Tall, .video = 92},
+           Finales::Centred,
+           say("楽譜の下から、鍵盤まで音符が流れ落ちます。鍵盤は使う音域だけを大きく見せます。",
+               "Notes fall from below the score to large keys that cover only the range in use.")},
+          {"skyline",
+           say("スカイライン", "Skyline"),
+           clear,
+           geometric,
+           {.decor = Decors::Rule,
+            .corner = 12,
+            .shadow = 30,
+            .behind = Shorts::Tall,
+            .video = 92,
+            .sides = Lefts},
+           Finales::Left,
+           say("文字を左上にそろえ、楽譜と音符を縦に並べます。",
+               "Texts at the upper left, with the score and the notes below.")},
+          {"tower",
+           say("鍵盤だけ", "Keys only"),
+           clear,
+           slender,
+           {.shadow = 0, .behind = Shorts::Tall, .title = 100, .score = false},
+           Finales::Glow,
+           say("楽譜を出さず、音符と鍵盤だけを画面いっぱいに見せます。",
+               "Without the score: only the notes and the keys.")},
+          {"fountain",
+           say("まるい枠", "Round strip"),
+           rounded,
+           rounded,
+           {.frame = Rims::White, .corner = 70, .shadow = 30, .behind = Shorts::Tall, .video = 90},
+           Finales::Circle,
+           say("楽譜を角の丸いカードにして、音符の手前に置きます。",
+               "The score is a card with round corners in front of the notes.")}}}};
 }
 
 Shorts settingsOf(const Layout &layout) {
@@ -233,6 +272,7 @@ Shorts settingsOf(const Layout &layout) {
     s.shadow = shape.shadow;
     s.behind = shape.behind;
     s.place = shape.place;
+    s.score = shape.score;
     s.video.zoom = shape.video;
     s.strength = shape.strength;
     s.titlePose.zoom = shape.title;

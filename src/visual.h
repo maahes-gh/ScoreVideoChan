@@ -8,25 +8,38 @@ struct VisualKind {
     const char *group, *groupInEnglish;
     const char *about, *aboutInEnglish;
     // Which of the settings say something about it
-    enum Uses { Width = 1, Round = 2, Lead = 4, Surface = 8 };
+    enum Uses { Width = 1, Round = 2, Lead = 4, Surface = 8, Clear = 16 };
     int uses;
 };
 // The first one is none. Projects store the index, so new ones go to the end.
 const QList<VisualKind> &visuals();
-
-// The place of a key across a picture that is 1920 wide.
-struct KeyPlace {
-    double middle, width;
-    bool black;
+namespace Visuals {
+enum {
+    None,
+    Falling,
+    Glowing,
+    Outlined,
+    Rising,
+    Roll,
+    Ripples,
+    Stars,
+    Constellation,
+    Fireworks,
+    Circle,
+    Mirrored,
+    Petals,
+    Ribbons
 };
-const std::array<KeyPlace, 88> &keyPlaces();
+}
+// What its bars are made of: the chosen one, or what goes with the kind and the ground
+Finish::Kind finishOf(const Visual &, bool dark);
 
 // Everything follows from the time alone, so every frame can be drawn by itself.
 class Visualizer {
   public:
-    // It fills the rows from top to bottom, counted in a picture with 1080.
+    // It fills the rows of the room from top to bottom.
     Visualizer(const Visual &, const Piano &, const QList<Note> &, const Music &, const Ground &, int top,
-               int bottom);
+               int bottom, const Room & = {});
     // Paints one moment. The colours are turned by some degrees, and a share below 1 lets
     // everything fade.
     void paint(QImage &, int ms, double turn, double share);
@@ -35,6 +48,7 @@ class Visualizer {
     struct Paints { // of one hand
         QColor base, black, bright;
         QColor light;
+        QColor pale; // where the light falls on it
     };
     struct Moment { // of one note
         int index;
@@ -61,6 +75,12 @@ class Visualizer {
     void constellation(double ms);
     void fireworks(double ms);
     void wheel(double ms);
+    void water(double ms);
+    void reflect(QImage &, const QImage &before, double seconds) const;
+    void petals(double ms);
+    void scatter(); // paints them
+    void ribbons(double ms);
+    const KeyPlace &placeOf(const Note &note) const { return places[size_t(note.key - Note::lowest)]; }
     double lengthOf(double seconds) const; // of a bar
     double heightOf(int key) const;        // where a pitch is between the edges
     QColor lineColour(double strength) const;
@@ -72,16 +92,33 @@ class Visualizer {
     QList<int> ends; // for every note, the latest end of all up to it
     const QColor accent;
     const Tone tone;
-    const double unit; // pixels of the picture in one of 1920
+    const Room room;
+    const std::array<KeyPlace, 88> places;
+    const double unit; // pixels of the picture in one of the room
     const double top, bottom;
-    const std::unique_ptr<BarPainter> works;            // for the bars and the sparks
+    const double edge;                       // where the bars arrive, above the water if there is some
+    const std::unique_ptr<BarPainter> works; // for the bars and the sparks
     int lowest = Note::lowest, highest = Note::highest; // of the notes
     double keyTurn = 0;
     QList<Paints> paints; // by hand
     QHash<quint64, QImage> spots;
+    struct Thread { // what a ribbon follows: a pitch at a time
+        double ms, key, loud, end;
+        double slope = 0; // of the curve, in keys for a ms
+    };
+    QList<QPair<int, QList<Thread>>> threads; // with their hand
+    struct Petal {
+        QPointF at;
+        double size, angle, turned;
+        int hand;
+        double clear;
+        bool round = false; // no petal, but what is in the middle of them
+    };
+    QList<Petal> loose; // during paint()
+    void makeThreads();
     QPainter *painter = nullptr; // during paint()
     const struct Rows *canvas = nullptr;
-    int columns = 0;
+    int columns = 0, upper = 0, lower = 0; // of the picture, and its rows from the top to the bottom
 };
 
 // A small example for a list. It repeats after some time.

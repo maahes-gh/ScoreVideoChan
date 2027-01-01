@@ -1,5 +1,6 @@
 #pragma once
 #include "finale.h"
+#include "setting.h"
 
 // What can be around the video of a Short and behind its texts. Projects store the index,
 // so new ones go to the end.
@@ -21,7 +22,8 @@ class Upright {
     // The parts are those of a thumbnail, with the video instead of the character.
     using Spots = Thumbnail::Spots;
 
-    explicit Upright(const Assets &);
+    // Everything is laid out in the usual size and drawn with more pixels, 2 for 4K.
+    explicit Upright(const Assets &, int fine = 1);
     ~Upright();
     QImage frame(const Plan &, const Shorts &, int ms);
     const Spots &spots() const { return found; } // in the last picture
@@ -39,16 +41,25 @@ class Upright {
     // What lies around the video while it shows one act
     struct Around {
         int act = -1;
-        QImage ground, under, texts;
+        QRectF place; // of the video
+        QImage ground, under, shapes, texts;
         Spots spots{};
         QList<QRectF> lines; // of the title
         qint64 source = 0;   // of the ground
         Shorts used, written, decorated;
+        QRectF writtenAt, decoratedAt;
         Backdrop usedBehind;
         QColor usedPaper;
         Light writtenIn{}, decoratedIn{};
+        std::unique_ptr<Setting> setting; // of the moving notes if they have the whole height
     };
-    QImage compose(const QImage &video, const Plan &, int act, const Shorts &);
+    // What is seen at one moment
+    struct Now {
+        int ms, index;
+        Change change;
+    };
+    QImage compose(const QImage &video, const Plan &, int act, const Shorts &, const Now &);
+    QImage flow(const Plan &, const Shorts &, const Now &);
     Light lightOf(const Plan &, int act, const Shorts &) const;
     void prepareTexts(const Shorts &, const Light &);
     void prepareGround(const QImage &video, const Backdrop &, const Shorts &, const QColor &paper);
@@ -59,6 +70,8 @@ class Upright {
     const QImage &poster(const Plan &);
 
     const Assets &data;
+    const int fine;
+    const QSize size = Shorts::size * fine;
     Renderer renderer;
     std::unique_ptr<TitleCard::Store> store;
     std::array<Around, 2> arounds; // of now and of the act before or behind it

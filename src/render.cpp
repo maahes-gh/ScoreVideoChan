@@ -3,7 +3,7 @@
 #include "flow.h"
 #include "info.h"
 #include "passage.h"
-#include "visual.h"
+#include "setting.h"
 #include <QImageReader>
 #include "pace.h"
 
@@ -93,7 +93,10 @@ static QList<TitleBlock> findTitle(const QImage &ink, const QRectF &area) {
     return blocks;
 }
 
-Renderer::Renderer(const Assets &a) : data(a) {}
+Renderer::Renderer(const Assets &a) : data(a) {
+    for (auto &each : sceneries)
+        each.setting = std::make_unique<Setting>();
+}
 Renderer::~Renderer() = default;
 
 QSvgRenderer *Renderer::page(int n) {
@@ -207,7 +210,7 @@ void Renderer::drawTitle(QPainter &painter, const Plan &p) {
     }
 }
 
-QList<Renderer::Placed> Renderer::placed(const Plan &p, int idx, int ms) const {
+QList<Placed> placed(const Assets &data, const Plan &p, int idx, int ms) {
     const Scene s = p.scenes[idx];
     QList<Placed> result;
     if (!s.count)
@@ -235,7 +238,7 @@ QList<Renderer::Placed> Renderer::placed(const Plan &p, int idx, int ms) const {
 }
 
 void Renderer::drawScene(QPainter &painter, const Plan &p, int idx, int ms) {
-    for (const auto &[run, at, factor] : placed(p, idx, ms)) {
+    for (const auto &[run, at, factor] : placed(data, p, idx, ms)) {
         const auto &sys = data.systems[data.runs[run].system];
         region(painter, sys.page, sys.bounds, QRectF(at, sys.bounds.size() * factor), sys.mask,
                sys.maskArea);
@@ -273,7 +276,7 @@ Sheet Renderer::designed(QSize size, const Plan &p, int idx, int ms) {
     if (!card)
         card = std::make_unique<TitleCard>();
     static const auto paper = groundOf(Backdrop{}, {16, 9});
-    const auto &behind = p.edit.plain() ? paper : *on->bare;
+    const auto &behind = p.edit.plain() ? paper : *on->setting->bare;
     Sheet result{part(Notes, size, p, Change::Blank, ms), {}};
     if (!p.edit.plain())
         result.pictures = part(Pictures, size, p, Change::Blank, ms);
@@ -301,11 +304,11 @@ Sheet Renderer::waiting(QSize size, const Plan &p, int idx, int ms) {
     result.notes.fill(Qt::white);
     if (!plain)
         result.pictures = emptyLayer(size);
-    const bool dark = !plain && on->bare->tone.dark;
+    const bool dark = !plain && on->setting->bare->tone.dark;
     // The light has the colour of that of the keys.
-    auto tint = plain ? Tint{.82, .1, 268} : tintOf(on->bare->accent);
+    auto tint = plain ? Tint{.82, .1, 268} : tintOf(on->setting->bare->accent);
     if (p.edit.piano.on && p.edit.piano.colour)
-        tint = glowOf(p.edit.piano.colour, on->bare->accent);
+        tint = glowOf(p.edit.piano.colour, on->setting->bare->accent);
     // The notes themselves need more contrast than what lies around them.
     const auto ink = colourOf(dark ? Tint{.87, qMin(tint.chroma, .085), tint.hue}
                                    : Tint{.55, qBound(.08, tint.chroma * 1.5, .12), tint.hue});
@@ -325,7 +328,7 @@ Sheet Renderer::waiting(QSize size, const Plan &p, int idx, int ms) {
         return result;
     }
     QList<Ribbon::Placed> systems;
-    for (const auto &[run, at, factor] : placed(p, idx, ms))
+    for (const auto &[run, at, factor] : placed(data, p, idx, ms))
         systems.append({run, at * pixels});
     ribbon->draw(result, view, p.edit.flow, systems, ms - p.intro);
     return result;
@@ -414,7 +417,7 @@ void Renderer::blend(Sheet &next, Sheet previous, const Plan &plan, const Change
     }
     if (next.pictures.isNull())
         next.pictures = emptyLayer(size);
-    passage.drawSheets(next.pictures, on->ground->mean, on->ground->accent);
+    passage.drawSheets(next.pictures, on->setting->ground->mean, on->setting->ground->accent);
 }
 
 bool Renderer::drawSheet(QSize size, const Plan &plan, const Moment &now) {
@@ -446,46 +449,6 @@ static int topOfVisual(const Edit &edit) {
     return edit.visual.place == Visual::Below ? edit.stage() : edit.info.below() ? 0 : rowsOf(edit.info);
 }
 
-bool Renderer::prepareGround(QSize size, const Edit &edit) {
-    auto &bare = on->bare, &ground = on->ground;
-    const auto &before = on->groundEdit;
-    const bool same = bare && bare->image.size() == size && before.backdrop == edit.backdrop;
-    const auto &notes = edit.piano.midi.isEmpty() ? data.notes : data.midis[edit.piano.midi];
-    if (same && before.piano == edit.piano && before.visual == edit.visual &&
-        topOfVisual(before) == topOfVisual(edit) && on->played.isSharedWith(notes))
-        return false;
-    if (!same)
-        bare = std::make_unique<Ground>(groundOf(edit.backdrop, size));
-    ground = std::make_unique<Ground>(*bare);
-    on->keyboard.reset();
-    on->visual.reset();
-    // Both follow the key, so they begin with the same colour.
-    if (edit.piano.keys && edit.backdrop.keys && greyness(ground->mean) > .5)
-        ground->accent = colourOf(Tint{.82, .1, hueOfGrey});
-    if (edit.piano.on)
-        on->keyboard = std::make_unique<Keyboard>(edit.piano, notes, *ground);
-    if (edit.visual.on())
-        on->visual = std::make_unique<Visualizer>(edit.visual, edit.piano, notes, data.music, *ground,
-                                                  topOfVisual(edit), edit.floor());
-    on->played = notes;
-    on->groundEdit = edit;
-    on->rest = ground->image;
-    on->mood = {};
-    return true;
-}
-
-bool Renderer::follow(const Plan &plan, int ms) {
-    const auto &drop = plan.edit.backdrop;
-    auto &ground = *on->ground;
-    const auto now = drop.moving() ? moodOf(data.music, drop, ground.tone.dark, ms) : Mood{};
-    if (now == on->mood)
-        return false;
-    on->mood = now;
-    ground.image = on->rest;
-    ::follow(ground.image, ground.mean, now, qRound(plan.edit.floor() * ground.image.height() / 1080.));
-    return true;
-}
-
 // Goes on with what is kept for an act, or takes the place of the one that was not used last.
 void Renderer::enter(int act) {
     if (on->act != act)
@@ -496,7 +459,7 @@ void Renderer::enter(int act) {
 const Ground *Renderer::behind(int act) const {
     for (const auto &each : sceneries)
         if (each.act == act)
-            return each.bare.get();
+            return each.setting->bare.get();
     return nullptr;
 }
 
@@ -508,33 +471,34 @@ QImage Renderer::draw(QSize size, const Plan &plan, const Moment &now, bool empt
         return empty ? blank() : on->sheet.notes;
     }
     const int ms = now.ms - plan.intro;
-    const bool prepared = prepareGround(size, plan.edit), turned = drawSheet(size, plan, now);
-    const bool moved = follow(plan, ms);
-    const auto &ground = *on->ground;
+    auto &setting = *on->setting;
+    const bool prepared = setting.prepare(data, size, plan.edit, topOfVisual(plan.edit)),
+               turned = drawSheet(size, plan, now);
+    const bool moved = setting.follow(data.music, ms);
+    const auto &ground = *on->setting->ground;
     if (prepared || moved || turned || on->stage.isNull()) {
         on->stage = ground.image;
         print(on->stage, on->sheet, ground.tone, 0, size.height());
     }
     auto behind = ground.image, image = empty ? behind : on->stage;
     const double turn = plan.edit.piano.keys ? turnAt(data.music, ms) : 0;
-    if (const double share = on->visual ? shareOf(now) : 0; share > 0) {
+    if (const double share = setting.visual ? shareOf(now.ms, now.index, now.change) : 0; share > 0) {
         // Behind the score it is fainter, so that the notes can be read.
-        on->visual->paint(behind, ms, turn,
-                          plan.edit.visual.place == Visual::Behind ? share * .6 : share);
+        setting.visual->paint(behind, ms, turn,
+                              plan.edit.visual.place == Visual::Behind ? share * .6 : share);
         image = behind;
         if (!empty && data.printed())
             print(image, on->sheet, ground.tone, 0, size.height());
     }
-    if (on->keyboard)
-        on->keyboard->paint(image, behind, ground.tone, empty ? Sheet{blank(), {}} : on->sheet, now.ms,
-                            ms, turn);
+    if (setting.keyboard)
+        setting.keyboard->paint(image, behind, ground.tone, empty ? Sheet{blank(), {}} : on->sheet,
+                                now.ms, ms, turn);
     addInfo(image, plan, now);
     return image;
 }
 
 // The title and the end card have the picture for themselves, and the last screen fades.
-double Renderer::shareOf(const Moment &now) {
-    const auto &[ms, index, change, scoreMs] = now;
+double Renderer::shareOf(int ms, int index, const Change &change) {
     if (!change)
         return index >= 0;
     const double part = Pace::calm(double(ms - change.start) / change.length);
@@ -543,13 +507,13 @@ double Renderer::shareOf(const Moment &now) {
 
 void Renderer::addInfo(QImage &image, const Plan &plan, const Moment &now) {
     const auto &info = plan.edit.info;
-    const double share = info.on() ? shareOf(now) : 0;
+    const double share = info.on() ? shareOf(now.ms, now.index, now.change) : 0;
     if (share <= 0)
         return;
     QPainter painter(&image);
     painter.scale(image.width() / 1920., image.width() / 1920.);
-    paint(painter, info, tell(data, plan, now.ms), on->ground->tone, on->ground->accent, 0,
-          plan.edit.stage(), share);
+    paint(painter, info, tell(data, plan, now.ms), on->setting->ground->tone, on->setting->ground->accent,
+          0, plan.edit.stage(), share);
 }
 
 // From one act into another. What leaves goes on for as long as it can be seen: its keyboard
@@ -574,12 +538,12 @@ QImage Renderer::cross(QSize size, const Plan &plan, const Change &change, int m
         pictures[i] =
             draw(size, sides[i], {ms, indexes[i], {}, leaves ? change.start - 1 : ms}, passage.floats());
         sheets[i] = on->sheet;
-        tones[i] = sides[i].edit.plain() ? white.tone : on->ground->tone;
+        tones[i] = sides[i].edit.plain() ? white.tone : on->setting->ground->tone;
     }
     auto &image = pictures[1];
     passage.drawWhole(image, pictures[0]);
     if (passage.sheets()) {
-        const auto &ground = sides[1].edit.plain() ? white : *on->ground;
+        const auto &ground = sides[1].edit.plain() ? white : *on->setting->ground;
         passage.drawSheets(image, ground.mean, ground.accent);
     }
     if (!passage.floats())

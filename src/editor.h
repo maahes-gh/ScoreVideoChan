@@ -1,4 +1,5 @@
 #pragma once
+#include "exportdialog.h"
 #include "exports.h"
 #include "extentbox.h"
 #include "fullscreen.h"
@@ -113,6 +114,8 @@ class Editor : public QWidget {
 
     // Settings, files and background work
     Tools tools(bool chan) const;
+    Make make() const; // how videos are written
+    void setMake(const Make &);
     void setup();
     void setup(Preferences);
     void setDark(bool);
@@ -188,6 +191,9 @@ class Editor : public QWidget {
     void tryEntrance();
     int snapped(int ms, bool free) const; // of the music, to frames and measures
     void addKey();
+    void follow(const Timing &);
+    void inspect(); // what may be wrong with the video
+    std::function<QList<Concern>()> inspection(const Make &) const;
     void remember();
     void history(bool back);
     void changePose(Pose, bool record = true);
@@ -300,21 +306,25 @@ class Editor : public QWidget {
     QHash<QPushButton *, QString> shapes; // of the buttons with an icon
     SpinBox *intro, *boundary, *titleZoom, *margin, *offset, *zoom, *dx, *dy, *motion;
     SecondsBox *audioStart = new SecondsBox;
+    ConcernList *concerns = new ConcernList;
+    std::pair<std::weak_ptr<Assets>, Edit> inspected; // what they were found in
+    CheckBox *audioTempo = new CheckBox(say("テンポの揺れに合わせる", "Follow its tempo"));
     QFormLayout *scoreForm = nullptr;
     QComboBox *view = new ComboBox, *count, *mode, *noteColour, *lightColour;
     // Of a score that runs
     SpinBox *flowPlace, *ahead, *flowPast, *flowTint, *flowLight, *flowLines, *flowEdges;
     QLabel *flowNote = new QLabel, *wipeNote = new QLabel;
-    SpinBox *blur, *strength, *sway;
+    SpinBox *blur, *strength, *sway, *breath;
     QCheckBox *dynamicsBox = new CheckBox(say("強弱記号で明るさを変える", "Dynamics change the light")),
-              *keysBox = new CheckBox(say("調で色を変える", "Keys change the colour"));
+              *keysBox = new CheckBox(say("調で色を変える", "Keys change the colour")),
+              *soundsBox = new CheckBox(say("音に合わせて明るさを揺らす", "The sound moves the light"));
     QLabel *musicNote = new QLabel;
     // The title
     QPushButton *designButton = new MenuButton, *iconChoice = new QPushButton,
                 *iconRemove = new QPushButton;
     TileList *designList = nullptr;
     // The export
-    ComboBox *rate;
+    MakeBoxes boxes{Film::hd, {}};
     ExtentBox *rangeBox = nullptr;
     QVBoxLayout *rangeRow = new QVBoxLayout;
     QLabel *videoNote = new QLabel;
@@ -358,7 +368,7 @@ class Editor : public QWidget {
     QFormLayout *visualForm = nullptr;
     QComboBox *visualPlace, *visualColour, *visualFinish;
     SpinBox *visualShare, *visualLead, *visualWidth, *visualRound, *visualGlow, *visualTrace,
-        *visualLines;
+        *visualLines, *visualPattern, *visualGloss, *visualClear;
     QCheckBox *visualHands = new CheckBox(say("両手で色を分ける", "A colour for each hand"));
     QLabel *visualNote = new QLabel;
     // What is told about the piece while it sounds

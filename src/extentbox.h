@@ -21,7 +21,8 @@ class ExtentBox : public QWidget {
     std::function<void()> changed, released; // an end that was dragged
     void set(const Extent &);
     void setTail(int ms); // the card that follows the part in any case, 0 if there is none
-    void set(int start, int end) { set(nearest(start, end)); } // in ms of the video
+    void set(int start, int end) { set(nearest(start, end)); }     // in ms of the video
+    void pick(int start, int end) { choose(nearest(start, end)); } // as if it was done by hand
     const Extent &extent() const { return now; }
     Plan part() const { return cut(whole, now, data->music); }
     int length() const { // in ms

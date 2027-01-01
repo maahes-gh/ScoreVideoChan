@@ -18,14 +18,15 @@ The app is available in English and Japanese. The [Japanese README](README.md) i
 - Makes videos from a MIDI file alone, without a score.
 - Shows the score in three ways: one screen after another, as one unbroken line that scrolls with the music, or on screens that stand still while the notes appear as they sound.
 - Splits the score into screens and times the changes for you. Rehearsal marks start a new screen, so the screens follow the sections of the piece.
-- Has 10 visualizers that turn the notes into moving shapes, such as falling bars, ripples and fireworks. Use them with the score or instead of it.
-- Has 168 templates to choose from by their previews. 72 of them have a dark background.
+- Has 13 visualizers that turn the notes into moving shapes, such as falling bars, ripples and cherry blossoms. Use them with the score or instead of it.
+- Has 172 templates to choose from by their previews. 75 of them have a dark background.
 - Changes to another template on the way. Divide the piece by measures, by time or at rehearsal marks, and a transition leads from one look to the next.
 - Shows an 88-key keyboard below the score and lights up the sounding keys. The keys can be flat or solid, and louder notes can give taller and brighter light.
 - Shows the title, the rehearsal mark, the progress, the time and the measure in a corner of the picture, if you like.
 - Opens the video with an animated title and closes it with an end card: words of thanks and frames for other videos.
-- Lets you replace the audio with a file from your DAW. The start is aligned for you, even if the file begins with silence.
-- Exports the whole piece or only a part, chosen by measures or by time. A Shorts video can end with a card that leads to the full video.
+- Lets you replace the audio with a file from your DAW. The start is aligned for you, even if the file begins with silence. If its tempo is not that of the score, the score follows the audio from measure to measure.
+- Exports the whole piece or only a part, chosen by measures or by time, in Full HD or 4K. Before it starts, the app points out what may be wrong, such as notes that are cut off or words that cover the score.
+- Suggests lively parts of the piece for a Shorts video, and can fill its whole height with moving notes. A card at the end leads to the full video.
 
 Your scores and videos are never uploaded. The app goes online only to check for updates and to download FFmpeg.
 
@@ -81,16 +82,16 @@ A template sets the background, keyboard, transition, title, end card, margin an
 |---|---|
 | Light backgrounds | Simple 6, Pale colours 12, Scenes 12, Seasons 12, Moods 18, Lines and space 10, Light and air 8, Everyday 8 |
 | Dark backgrounds | Dark colours 12, Dark mode 12, Night scenes 12, Stage and lamps 12, Deep colours 10 |
-| Both | Scrolling 8, Notes appear 4, Visualizer 12 |
+| Both | Scrolling 8, Notes appear 4, Visualizer 16 |
 
 <details>
-<summary>Show all 168 video templates</summary>
+<summary>Show all 172 video templates</summary>
 
-![Previews of the 168 video templates in 16 groups](assets/templates-all.webp)
+![Previews of the 172 video templates in 16 groups](assets/templates-all.webp)
 
 </details>
 
-The six templates in "Simple" show only the score. The other 162 add a keyboard with soft light. All but "Standard" also add an end card. Choosing a video template also changes the thumbnail to the one of the same name and the Shorts video to a layout that suits it. A thumbnail or Shorts video that you have adjusted yourself stays as it is.
+The six templates in "Simple" show only the score. The other 166 add a keyboard with soft light. All but "Standard" also add an end card. Choosing a video template also changes the thumbnail to the one of the same name and the Shorts video to a layout that suits it. A thumbnail or Shorts video that you have adjusted yourself stays as it is.
 
 The "…" menu next to the template holds the rest:
 
@@ -167,7 +168,7 @@ The default is white paper. You can choose one of 196 gradients (118 light, 78 d
 
 </details>
 
-### Following dynamics and keys
+### Following dynamics, keys and sound
 
 ![Two screens of one piece. At mp the background is a little darker and the light is low. At ff the background is bright and the beams are tall](assets/effects.webp)
 
@@ -175,6 +176,7 @@ The default is white paper. You can choose one of 196 gradients (118 light, 78 d
 |---|---|---|
 | Background | Dynamics change the light | Darker at p, brighter at f |
 | Background | Keys change the colour | The colour shifts when the piece changes key. Keys close on the circle of fifths have similar colours |
+| Background | The sound moves the light | Low and loud notes make it brighter, and it slowly returns. "Sway" sets how much |
 | Piano | Velocity sets the height | Louder notes give taller beams and sparks |
 | Piano | Velocity sets the brightness | Louder notes give brighter light |
 | Piano | Keys change the colour of the light | The light shifts when the piece changes key |
@@ -195,14 +197,14 @@ The keys follow the MIDI made from the score. To use a MIDI file from your DAW i
 
 ### Visualizer
 
-![Nine visualizers in motion above the keys: falling, outlined and rising bars, a piano roll, ripples, stars and beams, a constellation, fireworks and the circle of fifths](assets/visualizers.gif)
+![Twelve visualizers in motion above the keys: falling, outlined and rising bars, a piano roll, ripples, stars and beams, a constellation, fireworks, the circle of fifths, bars over water, cherry blossoms and ribbons](assets/visualizers.gif)
 
 A visualizer shows the notes as shapes that move above the keys. Choose one under "Kind" in the "Visualizer" tab. The previews move when you point at them.
 
 | Group | Kinds |
 |---|---|
-| Bars | Falling bars, Glowing bars, Outlined bars, Rising bars, Piano roll |
-| Light and shapes | Ripples, Stars and beams, Constellation, Fireworks, Circle of fifths |
+| Bars | Falling bars, Glowing bars, Outlined bars, Rising bars, Piano roll, Bars over water |
+| Light and shapes | Ripples, Stars and beams, Constellation, Fireworks, Circle of fifths, Cherry blossoms, Ribbons |
 
 ![Close-up of the five surfaces in motion, from left to right: satin, light, glass, metal and water colour. Light runs up a bar and sparks fly where it meets the keys](assets/surfaces.gif)
 
@@ -217,11 +219,13 @@ For bars, "Surface" decides what they look to be made of.
 | Metal | Finely brushed, with reflections that glide along |
 | Water colour | Like paint on paper, darker at its edges and a little uneven |
 
+"Texture" and "Gloss" set how clearly the surface shows. At 0% of "Texture" the bars are plain. "Sparks" sets how many fly where a bar meets the keys.
+
 ![The score in the upper half and golden bars that fall onto the keys in the lower half](assets/score-visualizer.gif)
 
 With a score, "Place" decides where it goes. "Below the score" divides the picture, and "Height" sets how. "Behind the score" keeps it faint, so that the notes stay readable. "Instead of the score" gives it the whole picture.
 
-A shorter "Travel time" makes the bars faster and longer. "Width", "Corners", "Glow", "Sparks" and "Guide lines" change the look further. The colours are shared with the "Piano" tab.
+A shorter "Travel time" makes the bars faster and longer. More "Transparency" makes the shapes fainter and shows the background behind them. "Width", "Corners", "Glow", "Sparks" and "Guide lines" change the look further. The colours are shared with the "Piano" tab.
 
 ### Transitions
 
@@ -272,17 +276,33 @@ It can show the title, the rehearsal mark, a progress bar, the time and the meas
 
 ### Replacing the audio
 
-In the "Audio" tab, press "Replace" and choose a WAV, FLAC, MP3 or similar file. The app compares its loudness with the audio made from the score and aligns the two. Change "Start" if it is still off. The tempo is not changed, so audio at another tempo drifts apart, and the app tells you when it notices.
+In the "Audio" tab, press "Replace" and choose a WAV, FLAC, MP3 or similar file. The app compares its loudness with the audio made from the score and aligns the two. Change "Start" if it is still off.
+
+If the tempo is not that of the score, or changes on the way, "Follow its tempo" is checked for you. The app finds every measure in the audio, and the screens, the notes and the keys follow it. The audio itself stays as it is. Without the check mark, only the start is aligned.
+
+Long rests and passages that hardly change give few clues, so a small offset may remain there. Play the video to check it. If the audio does not match the score at all, for example because of other repeats, the app tells you.
 
 ## Exporting
 
 ### Video
 
-![The Video tab with the frame rate, range and folder. Measures 43 to 60 are chosen, and the rest of the timeline is dimmed](assets/export.webp)
+![The Video tab with the resolution, frame rate, compression, range and folder, and a note that the range ends while notes are still sounding. Measures 43 to 56 are chosen, and the rest of the timeline is dimmed](assets/export.webp)
 
-Videos are MP4 files of 1920×1080 at 30 or 60 fps. The "Video" tab holds the settings, so you can see the preview while you choose the range. Drag the round handles of the bar, or enter measures or times. "Choose a section" lists the title, the end card and the sections between rehearsal marks, even marks that are hidden in the score. The title and the end card are named below the bar, in a stronger colour when the range includes them. A range of measures includes neither.
+Videos are 16:9 MP4 files. The "Video" tab holds the settings, so you can see the preview while you choose.
+
+| Setting | Choices |
+|---|---|
+| Resolution | Full HD (1920×1080) or 4K (3840×2160). 4K keeps lines and letters crisp, takes about three times as long and gives a larger file |
+| Frame rate | 30 or 60 fps. 60 fps looks smoother and takes about twice as long |
+| Compression | CPU or graphics card. Where the graphics card cannot do this, the CPU takes over by itself |
+
+Drawing the pictures takes as long as before with a graphics card. In a test with a video of 8 seconds, the export became about a tenth shorter in 4K and hardly changed in Full HD.
+
+For the range, drag the round handles of the bar, or enter measures or times. "Choose a section" lists the title, the end card and the sections between rehearsal marks, even marks that are hidden in the score. The title and the end card are named below the bar, in a stronger colour when the range includes them. A range of measures includes neither.
 
 Press "Export video" to start. The progress appears at the bottom right. You can work on the thumbnail, the title and the description in the meantime, and export a video and a Shorts video at once.
+
+Below the settings, and again before the export starts, the app lists what may be wrong: notes that are cut off at the ends of the range, audio that ends too early or starts late, song info that covers the score, a score that leaves the picture or is hidden by the keys, and a background picture that is too small. Press one with a time to see that place. You can export all the same.
 
 Files go to the folder of the score at first. To use another one every time, set "Folder for exports" in "Settings".
 
@@ -290,22 +310,30 @@ Files go to the folder of the score at first. To use another one every time, set
 
 ![The Shorts window. The usual video sits in the middle of a pale blue picture, with the title above and the composer below](assets/shorts.webp)
 
-Shorts videos are 1080×1920. The usual video sits in the middle, with the title and a subtitle around it. Drag the words and the video in the preview to move them.
+Shorts videos are 1080×1920, or 2160×3840 in 4K. The usual video sits in the middle, with the title and a subtitle around it. Drag the words and the video in the preview to move them.
 
 ![Previews of six Shorts templates with different fonts, frames and decorations](assets/shorts-templates.webp)
 
-23 templates set the fonts, the places of the words, the frame and the decoration. The colours follow from the background of the video.
+27 templates set the fonts, the places of the words, the frame and the decoration. The colours follow from the background of the video.
 
 <details>
-<summary>Show all 23 Shorts templates</summary>
+<summary>Show all 27 Shorts templates</summary>
 
-![Previews of the 23 Shorts templates: the standard one, 8 with serifs, 8 with sans serifs and 6 with rounded letters](assets/shorts-templates-all.webp)
+![Previews of the 27 Shorts templates: the standard one, 8 with serifs, 8 with sans serifs, 6 with rounded letters and 4 with a visualizer in full height](assets/shorts-templates-all.webp)
 
 </details>
 
 Under "Background", "Kind" chooses what lies behind the video: an enlarged and blurred copy of it, or only its background without the notes and the keys.
 
 [YouTube treats square or vertical videos of up to three minutes as Shorts](https://support.google.com/youtube/answer/15424877?hl=en). Choose a section of a longer piece in "Part to export". An end card for the Short appears at the right of the bar, because it always follows the part you chose.
+
+"Lively parts" offers up to three parts of 15 to 60 seconds, found by how many notes there are, how loud they are, and the rehearsal marks. The best one is at the left. Point at one to see why it was chosen.
+
+#### Visualizer in full height
+
+![Four Shorts in motion. Below the title and a narrow strip of the score, golden and blue bars, bars over water and cherry blossoms move through the whole picture down to the keys](assets/shorts-tall.gif)
+
+Choose "Visualizer in full height" as the "Kind" of the "Background". The notes then move through the whole picture, and the keyboard shows only the range of the exported part, with larger keys. The look follows the "Visualizer" and "Piano" tabs of the editing window. Uncheck "With the score" to leave out the strip. Four templates use this layout: "Cascade", "Skyline", "Keys only" and "Round strip".
 
 ### End card for Shorts
 

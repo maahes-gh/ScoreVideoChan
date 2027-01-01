@@ -552,6 +552,18 @@ Plan Plan::part(int act) const {
     return result;
 }
 
+Plan Plan::scoreOnly() const {
+    auto result = *this;
+    for (int act = 0; act <= edit.acts.size(); ++act) {
+        auto &look = result.edit.look(act);
+        look.piano.on = false;
+        look.visual.kind = 0;
+    }
+    result.edit.info.look = 0;
+    result.measure();
+    return result;
+}
+
 bool Plan::crosses(const Change &change) const {
     return change.from >= 0 && change.to >= 0 && scenes[change.from].act != scenes[change.to].act;
 }
@@ -905,8 +917,24 @@ Plan cut(Plan p, const Extent &part, const Music &music) {
     return p;
 }
 
-Plan cut(const Plan &plan, const Shorts &shorts, const Music &music) {
-    auto p = cut(upToMusic(plan), shorts.extent, music);
+// The usual video may show nothing but the moving notes. The strip with the score needs its screens,
+// high enough for a system of a piano piece that is as wide as the strip.
+static Plan withScore(const Plan &plan, const Assets &a) {
+    constexpr int share = 35;
+    auto edit = plan.edit;
+    bool lacks = false;
+    for (int act = 0; act <= edit.acts.size(); ++act)
+        if (auto &look = edit.look(act); !look.printed()) {
+            look.visual.place = Visual::Below;
+            look.visual.share = share;
+            lacks = true;
+        }
+    return lacks ? arrange(a, edit) : plan;
+}
+
+Plan cut(const Plan &plan, const Shorts &shorts, const Assets &a) {
+    const bool strip = shorts.tall() && shorts.score && a.printed();
+    auto p = cut(upToMusic(strip ? withScore(plan, a) : plan), shorts.extent, a.music);
     if (!shorts.finale.on())
         return p;
     while (p.scenes.size() > 1 && p.sceneStart(int(p.scenes.size()) - 1) >= p.to)

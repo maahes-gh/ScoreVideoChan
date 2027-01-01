@@ -13,6 +13,7 @@ class Exports : public QWidget {
         Plan plan;
         std::optional<Shorts> shorts;
         QString ffmpeg, dest;
+        bool card = false; // see Film
     };
     explicit Exports(QWidget *window);
     ~Exports() override;

@@ -1,5 +1,4 @@
-// The keys of the piano below the score, flat or with a height. Lengths are in pixels of a
-// picture that is 1920 wide.
+// The keys of the piano below the score, flat or with a height. Lengths are in pixels of the room.
 #include "parts.h"
 #include "stage.h"
 #include <cmath>
@@ -7,8 +6,8 @@
 #include <numbers>
 
 namespace {
-constexpr double white = 1920 / 52., blackPart = .66; // width of a white key, length of a black one
-constexpr double settled = 34;                        // below the edge of the keys, see settle
+constexpr double blackPart = .66; // the length of a black key, as a part of that of a white one
+constexpr double settled = 34;    // below the edge of the keys, see settle
 // Keys with a height. The light of a note is a small lamp behind its key, so the black ones
 // throw long shadows on the white ones.
 constexpr double nosePart = .1;       // that is seen of a black key, as a part of its length
@@ -79,11 +78,11 @@ struct Ivory {
     QRectF box, front;
     QPainterPath face;
 };
-Ivory ivoryOf(double middle, double edge, double low) {
+Ivory ivoryOf(double middle, double white, double edge, double low, double high) {
     const QRectF box(middle - white / 2 + .9, edge - 8, white - 1.8, low - edge + 8);
     QPainterPath face;
     face.addRoundedRect(box, 3, 3);
-    return {box, {box.left() + .6, low - 4, box.width() - 1.2, 1084 - low}, face};
+    return {box, {box.left() + .6, low - 4, box.width() - 1.2, high + 4 - low}, face};
 }
 // The light that a key sends back: all of it from above, less from the front.
 void answerWith(QPainter &surface, const Ivory &key) {
@@ -104,12 +103,13 @@ QLinearGradient along(double from, double to, const QGradientStops &stops) {
 }
 
 // The room is darker towards its sides.
-void shadeSides(QPainter &painter, double edge, double height, int shade) {
+void shadeSides(QPainter &painter, double wide, double edge, double height, int shade) {
+    const double deep = wide * 31 / 96;
     for (const bool left : {true, false}) {
-        QLinearGradient side(left ? 0 : 1920, 0, left ? 620 : 1300, 0);
+        QLinearGradient side(left ? 0 : wide, 0, left ? deep : wide - deep, 0);
         side.setColorAt(0, QColor(0, 0, 0, shade));
         side.setColorAt(1, Qt::transparent);
-        painter.fillRect(QRectF(left ? 0 : 1300, edge, 620, height), side);
+        painter.fillRect(QRectF(left ? 0 : wide - deep, edge, deep, height), side);
     }
 }
 
@@ -119,22 +119,45 @@ QColor mixed(const QColor &a, const QColor &b, double part) {
 }
 } // namespace
 
-void Keyboard::placeKeys() {
+bool Room::black(int key) { return (0b010101001010 >> key % 12) & 1; }
+
+int Room::whites() const {
+    int count = 0;
+    for (int key = lowest; key <= highest; ++key)
+        count += !black(key);
+    return count;
+}
+
+std::array<KeyPlace, 88> Room::places() const {
     // The black ones do not sit in the middle between the white ones.
-    static const QHash<int, double> aside{{1, -.12}, {3, .12}, {6, -.15}, {8, 0}, {10, .15}};
-    const double height = piano.rows(), edge = 1080 - height, deep = height * blackPart;
-    const double low = 1080 - height * sunkLip;
-    for (int key = 0, place = 0; key < 88; ++key) {
-        const int step = (key + Note::lowest) % 12;
-        auto &k = keys[size_t(key)];
-        k.black = aside.contains(step);
-        k.width = k.black ? white * .62 : white;
-        k.middle = k.black ? (place + aside[step]) * white : (place++ + .5) * white;
+    constexpr std::array<double, 12> aside{0, -.12, 0, .12, 0, 0, -.15, 0, 0, 0, .15, 0};
+    const double each = white();
+    int place = 0; // of the next white one
+    for (int key = Note::lowest; key < lowest; ++key)
+        place -= !black(key);
+    std::array<KeyPlace, 88> all{};
+    for (int key = Note::lowest; key <= Note::highest; ++key) {
+        const bool raised = black(key);
+        all[size_t(key - Note::lowest)] =
+            raised ? KeyPlace{(place + aside[size_t(key % 12)]) * each, each * .62, true}
+                   : KeyPlace{(place + .5) * each, each, false};
+        place += !raised;
+    }
+    return all;
+}
+
+void Keyboard::placeKeys() {
+    const double height = piano.rows(), edge = room.high - height, deep = height * blackPart;
+    const double low = room.high - height * sunkLip;
+    const auto places = room.places();
+    for (size_t key = 0; key < keys.size(); ++key) {
+        auto &k = keys[key];
+        static_cast<KeyPlace &>(k) = places[key];
         QPainterPath shape;
         if (k.black)
             shape.addRoundedRect(QRectF(k.middle - k.width / 2, edge - 6, k.width, deep + 6), 2.5, 2.5);
         else if (piano.solid)
-            shape = ivoryOf(k.middle, edge, low).face;
+            shape = ivoryOf(k.middle, white, edge, low, room.high).face;
         else
             shape.addRect(QRectF(k.middle - white / 2, edge, white, height));
         k.shape = shape;
@@ -146,20 +169,20 @@ void Keyboard::placeKeys() {
 }
 
 void Keyboard::paintKeys(Ground &ground) const {
-    const double height = piano.rows(), edge = 1080 - height, deep = height * blackPart;
+    const double height = piano.rows(), edge = room.high - height, deep = height * blackPart;
     QPainter painter(&ground.image);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.scale(unit, unit);
-    painter.setClipRect(QRectF(0, edge, 1920, height));
+    painter.setClipRect(QRectF(0, edge, room.wide, height));
     const auto tinted = shadesOf(ground, piano);
     const double body = ground.tone.dark ? .86 : .985;
-    QLinearGradient ivory(0, edge, 0, 1080);
+    QLinearGradient ivory(0, edge, 0, room.high);
     ivory.setColorAt(0, tinted(body - .1));
     ivory.setColorAt(.09, tinted(body));
     ivory.setColorAt(.6, tinted(body - .01));
     ivory.setColorAt(1, tinted(body - .27));
-    painter.fillRect(QRectF(0, edge, 1920, height), ivory);
-    for (int i = 1; i < 52; ++i) {
+    painter.fillRect(QRectF(0, edge, room.wide, height), ivory);
+    for (int i = 1; i < room.whites(); ++i) {
         painter.fillRect(QRectF(i * white - .75, edge, 1.5, height), tinted(.2, 1.5));
         painter.fillRect(QRectF(i * white + .75, edge, 1.2, height), QColor(255, 255, 255, 90));
     }
@@ -191,14 +214,14 @@ void Keyboard::paintKeys(Ground &ground) const {
         painter.drawRoundedRect(
             QRectF(box.left() + 3, box.bottom() - deep * .1, key.width - 6, deep * .085), 2, 2);
     }
-    shadeSides(painter, edge, height, ground.tone.dark ? 110 : 52);
+    shadeSides(painter, room.wide, edge, height, ground.tone.dark ? 110 : 52);
 }
 
 // The keys seen from above and slightly from the front: the white ones are rounded, the
 // black ones stand on them. They are darker than flat ones, or no light could be seen.
 void Keyboard::paintSolid(Ground &ground) {
-    const double height = piano.rows(), edge = 1080 - height, deep = height * blackPart;
-    const double low = 1080 - height * lip;
+    const double height = piano.rows(), edge = room.high - height, deep = height * blackPart;
+    const double low = room.high - height * lip;
     const auto tinted = shadesOf(ground, piano);
     const bool dark = ground.tone.dark;
     const double body = dark ? .54 : .88;
@@ -208,21 +231,21 @@ void Keyboard::paintSolid(Ground &ground) {
     const auto prepare = [&](QPainter &p) {
         p.setRenderHint(QPainter::Antialiasing);
         p.scale(unit, unit);
-        p.setClipRect(QRectF(0, edge, 1920, height));
+        p.setClipRect(QRectF(0, edge, room.wide, height));
         p.setPen(Qt::NoPen);
     };
     prepare(painter);
     prepare(answer);
     const QColor none(0, 0, 0, 0), bright(255, 255, 255, dark ? 60 : 130);
-    painter.fillRect(QRectF(0, edge, 1920, height), tinted(dark ? .1 : .3, 1.5));
+    painter.fillRect(QRectF(0, edge, room.wide, height), tinted(dark ? .1 : .3, 1.5));
     const auto ivory = down(edge, low,
                             {{0, tinted(body - .16)},
                              {.2, tinted(body - .03)},
                              {.75, tinted(body)},
                              {1, tinted(body + .03)}});
-    const auto apron = down(low, 1080, {{0, tinted(body - .16)}, {1, tinted(body - .36)}});
-    for (int i = 0; i < 52; ++i) {
-        const auto key = ivoryOf((i + .5) * white, edge, low);
+    const auto apron = down(low, room.high, {{0, tinted(body - .16)}, {1, tinted(body - .36)}});
+    for (int i = 0; i < room.whites(); ++i) {
+        const auto key = ivoryOf((i + .5) * white, white, edge, low, room.high);
         const double left = key.box.left(), wide = key.box.width();
         painter.fillRect(key.front, apron);
         painter.fillPath(key.face, ivory);
@@ -242,8 +265,9 @@ void Keyboard::paintSolid(Ground &ground) {
     lower.setRenderHint(QPainter::Antialiasing);
     lower.translate(0, -first);
     lower.scale(unit, unit);
-    for (int i = 0; i < 52; ++i)
-        answerWith(lower, ivoryOf((i + .5) * white, edge, 1080 - height * sunkLip));
+    for (int i = 0; i < room.whites(); ++i)
+        answerWith(lower,
+                   ivoryOf((i + .5) * white, white, edge, room.high - height * sunkLip, room.high));
     answer.begin(&surface);
     prepare(answer);
     for (const auto &key : keys) {
@@ -276,7 +300,7 @@ void Keyboard::paintSolid(Ground &ground) {
         answer.fillRect(face, QColor(0, 46, 0));
         answer.fillPath(nose, QColor(0, 110, 0));
     }
-    shadeSides(painter, edge, height, dark ? 90 : 52);
+    shadeSides(painter, room.wide, edge, height, dark ? 90 : 52);
 }
 
 // How much light of a key arrives in every cell of the white ones around it.
@@ -284,7 +308,7 @@ const QVector<float> &Keyboard::raysOf(int which) {
     auto &cells = rays[size_t(which)];
     if (!cells.isEmpty())
         return cells;
-    const double edge = 1080 - piano.rows(), end = edge + piano.rows() * blackPart;
+    const double edge = room.high - piano.rows(), end = edge + piano.rows() * blackPart;
     const double middle = keys[size_t(which)].middle, left = std::floor(middle / cell) * cell - across;
     const int rows = piano.rows() / cell + 1;
     constexpr int columns = 2 * across / cell;
@@ -334,7 +358,7 @@ const QVector<float> &Keyboard::raysOf(int which) {
 void Keyboard::sink(const std::array<Held, 88> &held) {
     for (size_t i = 0; i < keys.size(); ++i) {
         const bool now = held[i].level > .5;
-        if (keys[i].black || now == sunk[i])
+        if (keys[i].black || now == sunk[i] || !room.shows(int(i) + Note::lowest))
             continue;
         sunk[i] = now;
         const auto &rows = ends[now];
@@ -348,9 +372,9 @@ void Keyboard::sink(const std::array<Held, 88> &held) {
 
 // The light of the keys that sound falls on the others.
 void Keyboard::illuminate(const QList<Sounding> &sounding) {
-    const int columns = 1920 / cell, rows = piano.rows() / cell + 1;
+    const int columns = qCeil(room.wide / cell), rows = piano.rows() / cell + 1;
     constexpr int wide = 2 * across / cell;
-    const double edge = 1080 - piano.rows();
+    const double edge = room.high - piano.rows();
     const double much = 2.1 * qMax(.4, qMax(piano.bar, piano.beam) / 60.);
     struct Lamp {
         const float *rays;
@@ -487,7 +511,7 @@ void Keyboard::press(QImage &image, const std::array<Held, 88> &held) const {
     painter.scale(unit, unit);
     painter.setPen(Qt::NoPen);
     const double edge = top / unit, height = piano.rows();
-    painter.setClipRect(QRectF(0, edge, 1920, 1080 - edge));
+    painter.setClipRect(QRectF(0, edge, room.wide, room.high - edge));
     for (size_t i = 0; i < keys.size(); ++i) {
         if (!(held[i].level > 0))
             continue;
@@ -502,12 +526,13 @@ void Keyboard::press(QImage &image, const std::array<Held, 88> &held) const {
                                 {1, mixed(paint, Qt::black, key.black ? .3 : .22)}});
         painter.setOpacity(held[i].level);
         if (piano.solid && !key.black) { // its end covers where it was at rest
-            const double rest = 1080 - height * lip - 4;
-            painter.fillRect(QRectF(key.middle - white / 2, rest, white, 1080 - rest),
+            const double rest = room.high - height * lip - 4;
+            painter.fillRect(QRectF(key.middle - white / 2, rest, white, room.high - rest),
                              mixed(paint, Qt::black, .8));
             painter.fillRect(
-                ivoryOf(key.middle, edge, end).front,
-                down(end, 1080, {{0, mixed(paint, Qt::black, .42)}, {1, mixed(paint, Qt::black, .62)}}));
+                ivoryOf(key.middle, white, edge, end, room.high).front,
+                down(end, room.high,
+                     {{0, mixed(paint, Qt::black, .42)}, {1, mixed(paint, Qt::black, .62)}}));
         }
         painter.setBrush(fill);
         painter.drawPath(key.shape);

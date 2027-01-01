@@ -10,6 +10,7 @@ struct Finish {
     enum Kind { Automatic, Satin, Light, Glass, Metal, Wash };
     const char *japanese, *inEnglish;
     const char *about, *aboutInEnglish;
+    bool glossy = true; // it reflects
 };
 const QList<Finish> &finishes();
 
@@ -38,7 +39,12 @@ struct Spark {
 
 class BarPainter {
   public:
-    BarPainter(Finish::Kind, const Tone &, double unit, double corners, double glow);
+    struct Look { // parts of the usual strength, but the corners go from 0 to 1
+        Finish::Kind kind;
+        double corners, glow;
+        double pattern = 1, gloss = 1;
+    };
+    BarPainter(const Look &, const Tone &, double unit);
     void mixColours(const QList<Tint> &ofHands, const QList<double> &darker);
     // Paints them in their order into the rows from upper to lower, and empties both lists.
     void paint(QImage &, int upper, int lower, double seconds);
@@ -62,9 +68,9 @@ class BarPainter {
     void cast(QImage &, int upper, int lower);
     void bloom(QImage &, int upper, int lower);
 
-    const Finish::Kind kind;
+    const Look look;
     const Tone tone;
-    const double unit, corners, glow;
+    const double unit;
     const int coarse; // pixels in one of the blurred pictures
     QList<Paint> paints;
     // Blurred pictures with fewer pixels: what shines, two widths of it and a shadow

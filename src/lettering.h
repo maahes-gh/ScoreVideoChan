@@ -41,6 +41,7 @@ struct Text {
 };
 // In the usual size times zoom, or smaller until two lines of this width are enough.
 Text setText(const QString &words, const Fonts &, int usual, int zoom, int align, int width);
-QImage textLayer(const std::array<Text, 2> &, const QColor &ink, QSize);
-void paintText(QPainter &, const QImage &text, const QColor &paper, double halo);
+// With more pixels for every one that was counted with, if "fine" is more than 1
+QImage textLayer(const std::array<Text, 2> &, const QColor &ink, QSize, double fine = 1);
+void paintText(QPainter &, const QImage &text, const QColor &paper, double halo, double fine = 1);
 void addFonts(); // those that come with the program

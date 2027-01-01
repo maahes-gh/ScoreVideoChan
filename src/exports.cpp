@@ -1,4 +1,5 @@
 #include "exports.h"
+#include "film.h"
 #include <QAccessible>
 #include <QtConcurrent>
 #define WIN32_LEAN_AND_MEAN
@@ -244,7 +245,7 @@ void Exports::start(const Order &order) {
         Result result;
         try {
             result.first = exportVideo({*order.data, order.plan, order.ffmpeg, order.dest,
-                                        order.shorts ? &*order.shorts : nullptr},
+                                        order.shorts ? &*order.shorts : nullptr, order.card},
                                        *progress);
         } catch (const QString &error) {
             result.second = error;
@@ -294,6 +295,10 @@ void Exports::end(Job &job) {
             job.made == job.order.dest
                 ? shown
                 : say("%1 (元のファイルは使用中)", "%1 (the old file is in use)").arg(shown));
+        if (job.order.card && job.progress->encoder == Encoders::Processor)
+            job.rest->setText(job.rest->text() +
+                              say("\nグラフィックボードを使えないため、CPUで圧縮しました。",
+                                  "\nThe graphics card cannot do this, so the processor did it."));
         job.action->setText(say("フォルダーを開く", "Open folder"));
         connect(job.action, &QPushButton::clicked, &job, [folder = file.absolutePath()] {
             QDesktopServices::openUrl(QUrl::fromLocalFile(folder));

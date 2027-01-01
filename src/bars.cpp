@@ -22,13 +22,13 @@ const QList<Finish> &finishes() {
         {"サテン", "Satin", "なめらかな面に、細いつやが走ります。",
          "A smooth surface with a thin line of gloss."},
         {"光", "Light", "中で光が流れ、芯が白く輝きます。",
-         "Light flows inside, around a core that is almost white."},
+         "Light flows inside, around a core that is almost white.", false},
         {"ガラス", "Glass", "背景が透けて、縁で曲がって見えます。",
          "The background shows through and is bent at the edges."},
         {"金属", "Metal", "細かい磨き跡があり、映り込みが動きます。",
          "Finely brushed, with reflections that glide along."},
         {"水彩", "Water colour", "紙に染みた絵の具のような、にじみとむらがあります。",
-         "Like paint on paper, darker at its edges and a little uneven."}};
+         "Like paint on paper, darker at its edges and a little uneven.", false}};
     return all;
 }
 
@@ -235,8 +235,8 @@ struct BarPainter::Canvas {
     double seconds;
 };
 
-BarPainter::BarPainter(Finish::Kind k, const Tone &t, double u, double c, double g)
-    : kind(k), tone(t), unit(u), corners(c), glow(g), coarse(qMax(1, qRound(5 * u))) {}
+BarPainter::BarPainter(const Look &l, const Tone &t, double u)
+    : look(l), tone(t), unit(u), coarse(qMax(1, qRound(5 * u))) {}
 
 void BarPainter::mixColours(const QList<Tint> &ofHands, const QList<double> &darker) {
     struct Step {
@@ -296,7 +296,7 @@ void BarPainter::surface(const Bar &bar, const Canvas &to, int first, int last) 
         return;
     const float halfWide = (right - left) / 2, halfHigh = (bottom - top) / 2;
     const float middle = (left + right) / 2, centre = (top + bottom) / 2;
-    const float less = qMin(halfWide, halfHigh), round = float(corners) * less;
+    const float less = qMin(halfWide, halfHigh), round = float(look.corners) * less;
     constexpr bool tube = made == Finish::Light || made == Finish::Metal;
     const float bevel = qMax(.75f, tube ? less : qMin(less, (made == Finish::Glass ? 9 : 7) * u));
     const auto &paint = paints[bar.hand];
@@ -311,7 +311,7 @@ void BarPainter::surface(const Bar &bar, const Canvas &to, int first, int last) 
     // The fine parts of a texture are left out where a pixel is larger than they are.
     const float fine = clamped(u * 1.6f - .25f);
     const float aside = float(bar.seed * 37 % 251), along = float(bar.seed * 101 % 509);
-    const auto time = float(to.seconds);
+    const auto time = float(to.seconds), pattern = float(look.pattern), glossy = float(look.gloss);
     const auto &flow = flowing(), &lines = brushed(), &fibres = paper();
 
     const auto spotAt = [&](float x, float y) {
@@ -378,29 +378,31 @@ void BarPainter::surface(const Bar &bar, const Canvas &to, int first, int last) 
             const float lit = .62f * bent - .5f * spot.right - .58f * spot.down;
             // The line of gloss is clearest at the corner that is closest to the light.
             const float gloss =
-                bump(spot.right, -.52f, .22f) * (1 - qAbs(spot.down)) * (bar.flat ? .6f : fading) +
-                bump(spot.down, -.52f, .24f) * (1 - qAbs(spot.right)) *
-                    (bar.flat ? .25f + .75f * std::exp((left - column) / (70 * u)) : .8f);
+                glossy *
+                (bump(spot.right, -.52f, .22f) * (1 - qAbs(spot.down)) * (bar.flat ? .6f : fading) +
+                 bump(spot.down, -.52f, .24f) * (1 - qAbs(spot.right)) *
+                     (bar.flat ? .25f + .75f * std::exp((left - column) / (70 * u)) : .8f));
             const float gloom = bump(spot.right, .68f, .24f) + .8f * bump(spot.down, .68f, .26f);
             // What it reflects stays in the room while the bar moves through it.
-            const float room = flow.at(over * .11f + 90, down * .33f + 40) - .5f;
+            const float room = glossy * (flow.at(over * .11f + 90, down * .33f + 40) - .5f);
             const auto old = pixels[x];
             const std::array under{float(qRed(old)) / 255, float(qGreen(old)) / 255,
                                    float(qBlue(old)) / 255};
             std::array<float, 3> now;
             float shine = 0;
             if constexpr (made == Finish::Satin) {
-                const float thread = (lines.at(across * 1.2f, way * .5f) - .5f) * fine;
+                const float thread = pattern * (lines.at(across * 1.2f, way * .5f) - .5f) * fine;
                 const float shade = .2f + .56f * lit + .1f * thread + .22f * room * (1 - spot.edge) +
                                     .34f * gloss - .15f * gloom + .3f * heat;
                 const auto &c = colour(shade);
                 now = {c.part[0], c.part[1], c.part[2]};
                 shine = .1f + 1.3f * heat;
             } else if constexpr (made == Finish::Metal) {
-                const float line = (lines.at(across * 2.1f, way * .8f) - .5f) * fine;
+                const float line = pattern * (lines.at(across * 2.1f, way * .8f) - .5f) * fine;
                 const float turn = (bar.flat ? spot.down : spot.right) + .16f * line;
-                const float bands = .46f * bump(turn, -.42f, .3f) + .2f * bump(turn, .5f, .17f) -
-                                    .2f * bump(turn, .12f, .2f) - .3f * smooth(.72f, 1, qAbs(turn));
+                const float bands = glossy * (.46f * bump(turn, -.42f, .3f) +
+                                              .2f * bump(turn, .5f, .17f) - .2f * bump(turn, .12f, .2f)) -
+                                    .3f * smooth(.72f, 1, qAbs(turn));
                 const float shade = .46f + bands + .3f * line + .6f * room + .3f * heat;
                 const auto &c = colour(shade);
                 now = {c.part[0], c.part[1], c.part[2]};
@@ -409,8 +411,8 @@ void BarPainter::surface(const Bar &bar, const Canvas &to, int first, int last) 
                 // Threads of light appear where two layers of noise are equal.
                 const float one = flow.at(across * 1.25f, way * .55f + time * 46);
                 const float two = flow.at(across * .9f + 77, way * .38f - time * 29 + 133);
-                const float thread = qMax(0.f, 1 - qAbs(one - two) * 5);
-                const float cloud = (one + two) / 2 - .5f;
+                const float thread = qMax(0.f, 1 - qAbs(one - two) * 5) * qMin(1.5f, pattern);
+                const float cloud = pattern * ((one + two) / 2 - .5f);
                 const float core = 1 - spot.edge * spot.edge;
                 const float shade =
                     .24f + .5f * core * core + .46f * cloud + .16f * thread * thread * core + .3f * heat;
@@ -441,8 +443,8 @@ void BarPainter::surface(const Bar &bar, const Canvas &to, int first, int last) 
                 }
                 shine = .05f + .22f * rim + .2f * gathered + 1.2f * heat;
             } else {
-                const float wet = flow.at(across * .42f, way * .3f) - .5f;
-                const float fibre = (fibres.at(over * .9f, down * .9f) - .5f) * fine;
+                const float wet = pattern * (flow.at(across * .42f, way * .3f) - .5f);
+                const float fibre = pattern * (fibres.at(over * .9f, down * .9f) - .5f) * fine;
                 // The edge is not straight, and the paint is thickest just inside of it.
                 cover *= smooth(-.02f, .12f, 1 - spot.edge + .3f * wet + .2f * fibre);
                 const float dried = bump(spot.edge, .8f, .2f);
@@ -509,7 +511,7 @@ void BarPainter::grain(const Spark &spark, const Canvas &to, int first, int last
 
 // A soft shadow lifts them off a pale ground.
 void BarPainter::cast(QImage &image, int upper, int lower) {
-    if (tone.dark || kind == Finish::Wash)
+    if (tone.dark || look.kind == Finish::Wash)
         return;
     shadow.fill(nearlyNothing, qsizetype(wide) * high * 3);
     const double scale = unit / coarse;
@@ -525,7 +527,7 @@ void BarPainter::cast(QImage &image, int upper, int lower) {
                           (qMin(y + 1., bottom) - qMax(double(y), top)));
     }
     blur(shadow, wide, high, 5 * scale);
-    const float strength = kind == Finish::Glass ? .1f : .17f;
+    const float strength = look.kind == Finish::Glass ? .1f : .17f;
     for (qsizetype i = 0; i < shadow.size(); i += 3) { // a little blue stays in it
         const float dark = qMin(1.f, shadow[i]) * strength;
         shadow[i] = shadow[i + 1] = dark;
@@ -535,7 +537,7 @@ void BarPainter::cast(QImage &image, int upper, int lower) {
 }
 
 void BarPainter::bloom(QImage &image, int upper, int lower) {
-    if (glow <= 0)
+    if (look.glow <= 0)
         return;
     const double scale = unit / coarse;
     std::swap(narrow, source); // which is emptied anyway
@@ -544,7 +546,7 @@ void BarPainter::bloom(QImage &image, int upper, int lower) {
     blur(broad, wide, high, 26 * scale);
     // How much of the way to white, or to the paint on paper, goes each colour? That is smooth as
     // well, so the small picture is enough for it.
-    const auto power = float(glow / (coarse * coarse)); // the average of those that were added
+    const auto power = float(look.glow / (coarse * coarse)); // the average of those that were added
     const float sharp = power * (tone.dark ? .75f : .3f), soft = power * (tone.dark ? 1.5f : .8f);
     float *const all = narrow.data();
     const float *const around = broad.constData();
@@ -562,14 +564,14 @@ void BarPainter::paint(QImage &image, int upper, int lower, double seconds) {
         source.fill(nearlyNothing, qsizetype(wide) * high * 3);
         cast(image, upper, lower);
         const auto behind =
-            kind == Finish::Glass ? image.copy(0, upper, image.width(), lower - upper) : QImage();
+            look.kind == Finish::Glass ? image.copy(0, upper, image.width(), lower - upper) : QImage();
         const Canvas canvas{Rows(image),   &behind, image.width(), upper,  lower,
                             source.data(), wide,    coarse,        seconds};
         // Everyone has whole rows of the small picture, so that nobody adds to those of another.
         inParts(0, high, [&](int from, int to) {
             const int first = upper + from * coarse, last = qMin(lower, upper + to * coarse);
             for (const auto &bar : std::as_const(bars))
-                switch (kind) {
+                switch (look.kind) {
                 case Finish::Light:
                     surface<Finish::Light>(bar, canvas, first, last);
                     break;

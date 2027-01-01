@@ -18,6 +18,9 @@ double loudOf(const Note &note) { return qBound(.35, note.loud / 90., 1.3); }
 double part(double value, double from, double to) { return qBound(0., (value - from) / (to - from), 1.); }
 // How far the light of a note that was struck is still there
 double flash(double since) { return since < 0 ? 0 : std::exp(-since / .32); }
+bool across(const Visual &visual) { // from side to side instead of up or down
+    return visual.kind == Visuals::Roll || visual.kind == Visuals::Ribbons;
+}
 } // namespace
 
 const QList<VisualKind> &visuals() {
@@ -60,51 +63,47 @@ const QList<VisualKind> &visuals() {
          "12の音を五度圏の順に並べた輪です。鳴っている音が結ばれ、和音の形が見えます。",
          "The twelve notes in the order of the circle of fifths. Those that sound are joined, which "
          "shows the shape of a chord.",
-         0}};
+         0},
+        {"水面に映る帯", "Bars over water", "帯", "Bars",
+         "落ちてくる帯が水面に届き、ゆらめく姿が下に映ります。",
+         "The falling bars meet a sheet of water, where their reflections waver.",
+         Width | Round | Lead | Surface},
+        {"桜の花びら", "Cherry blossoms", "光と図形", "Light and shapes",
+         "音が鳴ると花が開き、花びらが風に乗って散ります。",
+         "A blossom opens with every note, and the wind carries its petals away.", Clear},
+        {"リボン", "Ribbons", "光と図形", "Light and shapes",
+         "細い糸を束ねたリボンが、旋律と低音の動きをなぞって流れます。",
+         "Ribbons of fine threads follow the tune and the bass.", Width | Lead | Clear}};
     return all;
 }
 
-const std::array<KeyPlace, 88> &keyPlaces() {
-    static const auto places = [] {
-        constexpr double white = 1920 / 52.;
-        // The black ones do not sit in the middle between the white ones.
-        constexpr std::array<double, 12> aside{2, -.12, 2, .12, 2, 2, -.15, 2, 0, 2, .15, 2};
-        std::array<KeyPlace, 88> all{};
-        for (int key = 0, place = 0; key < 88; ++key) {
-            const double shift = aside[size_t(key + Note::lowest) % 12];
-            const bool black = shift < 1;
-            all[size_t(key)] = black ? KeyPlace{(place + shift) * white, white * .62, true}
-                                     : KeyPlace{(place + .5) * white, white, false};
-            place += !black;
-        }
-        return all;
-    }();
-    return places;
-}
 // What goes with the movement of a kind and can be seen on its ground
-static Finish::Kind finishOf(const Visual &visual, bool dark) {
+Finish::Kind finishOf(const Visual &visual, bool dark) {
     if (visual.finish)
         return Finish::Kind(visual.finish);
     switch (visual.kind) {
-    case 2:
-    case 4:
+    case Visuals::Glowing:
+    case Visuals::Rising:
+    case Visuals::Mirrored:
         return dark ? Finish::Light : Finish::Wash;
-    case 3:
+    case Visuals::Outlined:
         return Finish::Glass;
-    case 5:
+    case Visuals::Roll:
         return dark ? Finish::Satin : Finish::Wash;
     default:
         return Finish::Satin;
     }
 }
-static const KeyPlace &placeOf(const Note &note) { return keyPlaces()[size_t(note.key - Note::lowest)]; }
 
 Visualizer::Visualizer(const Visual &v, const Piano &p, const QList<Note> &n, const Music &music,
-                       const Ground &ground, int upper, int lower)
-    : visual(v), piano(p), notes(n), bars(music.bars), accent(ground.accent), tone(ground.tone),
-      unit(ground.image.width() / 1920.), top(upper), bottom(lower),
-      works(std::make_unique<BarPainter>(finishOf(visual, tone.dark), tone, unit, visual.round / 100.,
-                                         visual.glow / 50.)) {
+                       const Ground &ground, int upper, int lower, const Room &r)
+    : visual(v), piano(p), notes(n), bars(music.bars), accent(ground.accent), tone(ground.tone), room(r),
+      places(room.places()), unit(ground.image.width() / room.wide), top(upper), bottom(lower),
+      edge(visual.kind == Visuals::Mirrored ? std::lerp(top, bottom, .74) : bottom),
+      works(std::make_unique<BarPainter>(BarPainter::Look{finishOf(visual, tone.dark),
+                                                          visual.round / 100., visual.glow / 50.,
+                                                          visual.pattern / 100., visual.gloss / 100.},
+                                         tone, unit)) {
     ends.reserve(notes.size());
     for (const auto &note : notes)
         ends.append(qMax(note.end, ends.isEmpty() ? 0 : ends.last()));
@@ -115,6 +114,8 @@ Visualizer::Visualizer(const Visual &v, const Piano &p, const QList<Note> &n, co
         lowest = low.key - spare;
         highest = high.key + spare;
     }
+    if (visual.kind == Visuals::Ribbons)
+        makeThreads();
     mixColours(0);
 }
 
@@ -128,7 +129,9 @@ void Visualizer::mixColours(double turn) {
     QList<Tint> tints;
     QList<double> shades;
     for (int i = 0; i < count; ++i) {
-        const auto tint = glowOf(piano.colour, accent, piano.hands ? i : 0);
+        auto tint = glowOf(piano.colour, accent, piano.hands ? i : 0);
+        if (visual.kind == Visuals::Petals && !piano.colour) // those of cherries, unless told otherwise
+            tint = {.82, .1, piano.hands && i % 2 ? 335. : 5.};
         const double hue = std::fmod(tint.hue + turn + 720, 360);
         // The left hand is darker as well, because to some eyes the two hues look the same.
         const double darker = piano.hands && i % 2 ? .12 : 0;
@@ -138,9 +141,9 @@ void Visualizer::mixColours(double turn) {
             return colourOf(Tint{light - darker, qMin(tint.chroma * 1.25, chroma), hue});
         };
         if (tone.dark) // light on a dark ground, colour on a pale one
-            paints.append({mix(.76, .115), mix(.64, .12), mix(.91, .07), mix(.72, .13)});
+            paints.append({mix(.76, .115), mix(.64, .12), mix(.91, .07), mix(.72, .13), mix(.95, .04)});
         else
-            paints.append({mix(.75, .105), mix(.62, .115), mix(.66, .14), mix(.8, .11)});
+            paints.append({mix(.75, .105), mix(.62, .115), mix(.66, .14), mix(.8, .11), mix(.88, .07)});
     }
     works->mixColours(tints, shades);
 }
@@ -174,12 +177,12 @@ const QImage &Visualizer::spotOf(int hand, double radius) {
     // A small one is a grain of colour where light cannot be seen.
     const bool grain = !tone.dark && radius < 7 * unit;
     const auto colour = (grain ? paints[hand].bright : paints[hand].light).rgb();
-    const double middle = side / 2., edge = std::exp(-2.1 * 2.1);
+    const double middle = side / 2., rim = std::exp(-2.1 * 2.1);
     for (int y = 0; y < side; ++y) {
         auto row = reinterpret_cast<QRgb *>(image.scanLine(y));
         for (int x = 0; x < side; ++x) {
             const double far = std::hypot(x + .5 - middle, y + .5 - middle) / wide;
-            const double value = qMax(0., std::exp(-far * far) - edge);
+            const double value = qMax(0., std::exp(-far * far) - rim);
             row[x] =
                 qPremultiply(qRgba(qRed(colour), qGreen(colour), qBlue(colour), qRound(255 * value)));
         }
@@ -212,8 +215,7 @@ void Visualizer::ring(QPointF middle, double across, double down, double line, Q
     const int red = colour.red(), green = colour.green(), blue = colour.blue();
     const double farWide = wide + half + 1, farHigh = high + half + 1;
     const double nearWide = wide - half - 1, nearHigh = high - half - 1;
-    const int first = qMax(qRound(top * unit), qFloor(y - farHigh));
-    const int last = qMin(qRound(bottom * unit) - 1, qCeil(y + farHigh));
+    const int first = qMax(upper, qFloor(y - farHigh)), last = qMin(lower - 1, qCeil(y + farHigh));
     for (int row = first; row <= last; ++row) {
         const double dy = row + .5 - y, rest = 1 - dy * dy / (farHigh * farHigh);
         if (rest <= 0)
@@ -255,8 +257,7 @@ void Visualizer::beam(double x, double wide, double tall, int hand, double power
         return;
     const auto colour = paints[hand].light;
     const int red = colour.red(), green = colour.green(), blue = colour.blue();
-    const int last = qRound(bottom * unit) - 1;
-    for (int row = qMax(qRound(top * unit), qFloor((bottom - tall) * unit)); row <= last; ++row) {
+    for (int row = qMax(upper, qFloor((bottom - tall) * unit)); row < lower; ++row) {
         const double at = qBound(0., (bottom * unit - row - .5) / (tall * unit), 1.);
         const double clear = 256 * qMin(1., power * std::pow(1 - at, 1.8));
         const double half = wide * std::lerp(.5, .16, at) * unit;
@@ -349,7 +350,7 @@ void Visualizer::contact(const Moment &moment, double x, double y, double width)
 }
 
 double Visualizer::lengthOf(double seconds) const {
-    return seconds * (bottom - top) / (visual.lead / 1000.);
+    return seconds * (edge - top) / (visual.lead / 1000.);
 }
 double Visualizer::heightOf(int key) const {
     const double margin = qMin(40., (bottom - top) * .06);
@@ -361,11 +362,11 @@ double Visualizer::heightOf(int key) const {
 void Visualizer::grid(double ms) {
     if (!visual.lines)
         return;
-    const bool across = visual.kind == 5;
-    const double near = across ? 960 : bottom, far = across ? 1920 : top;
+    const bool across = ::across(visual);
+    const double near = across ? room.wide / 2 : edge, far = across ? room.wide : top;
     const auto colour = lineColour(1);
     const int thick = qMax(1, qRound(1.2 * unit));
-    const QRect all(0, qRound(top * unit), columns, qRound(bottom * unit) - qRound(top * unit));
+    const QRect all(0, upper, columns, qMin(lower, qRound(edge * unit)) - upper);
     // A painter would be slow with lines that change on their way.
     const auto line = [&](double place, bool upright, double strength) {
         const int first = qRound(place * unit - thick / 2.);
@@ -393,22 +394,22 @@ void Visualizer::grid(double ms) {
         const int step = key % 12;
         if (step != 0 && (step != 5 || across))
             continue;
-        const auto &place = keyPlaces()[size_t(key - Note::lowest)];
+        const auto &place = places[size_t(key - Note::lowest)];
         if (!across)
             line(place.middle - place.width / 2, true, step ? .2 : .42);
         else if (key >= lowest && key <= highest)
             line((heightOf(key) + heightOf(key - 1)) / 2, false, .42);
     }
     const double lead = visual.lead;
-    const double from = visual.kind == 4 || across ? ms - lead : ms,
-                 to = visual.kind == 4 ? ms : ms + lead;
+    const double from = visual.kind == Visuals::Rising || across ? ms - lead : ms,
+                 to = visual.kind == Visuals::Rising ? ms : ms + lead;
     const auto first = std::ranges::lower_bound(bars, int(from), {}, &Music::Bar::ms);
     for (auto bar = first; bar != bars.end() && bar->ms <= to; ++bar) {
         const double away = (bar->ms - ms) / 1000.;
         if (across)
-            line(960 + away * 1920 / (2 * lead / 1000), true, .5);
+            line(room.wide / 2 + away * room.wide / (2 * lead / 1000), true, .5);
         else
-            line(bottom - lengthOf(visual.kind == 4 ? -away : away), false, .5);
+            line(edge - lengthOf(visual.kind == Visuals::Rising ? -away : away), false, .5);
     }
 }
 
@@ -416,8 +417,8 @@ void Visualizer::grid(double ms) {
 Bar Visualizer::barOf(const Moment &moment) const {
     const auto &note = notes[moment.index];
     return {.hand = note.hand,
-            .black = visual.kind != 5 && placeOf(note).black,
-            .clear = .86 + .14 * qMin(1., loudOf(note)),
+            .black = !across(visual) && placeOf(note).black,
+            .clear = (.86 + .14 * qMin(1., loudOf(note))) * (1 - .8 * visual.clear / 100),
             .since = moment.since,
             .held = moment.since < 0  ? 0.
                     : moment.over > 0 ? std::exp(-moment.over / .16)
@@ -444,21 +445,21 @@ void Visualizer::falling(double ms) {
             const double wide = place.width * visual.width / 100. * (1 + swell);
             // A gap keeps repeated notes apart. What sounds goes on a little behind the edge,
             // where its corners cannot be seen.
-            const double low = bottom + lengthOf(qMin(moment.since, .2)),
-                         high = bottom + lengthOf(moment.over) + 2.5;
+            const double low = edge + lengthOf(qMin(moment.since, .2)),
+                         high = edge + lengthOf(moment.over) + 2.5;
             if (low - high < 1)
                 continue;
             auto bar = barOf(moment);
             bar.box = {place.middle - wide / 2, high, wide, low - high};
-            bar.contact = bottom;
-            bar.tip = bottom + lengthOf(moment.since);
+            bar.contact = edge;
+            bar.tip = edge + lengthOf(moment.since);
             works->bars.append(bar);
         }
     for (const auto &moment : std::as_const(seen)) {
         const auto &place = placeOf(notes[moment.index]);
-        contact(moment, place.middle, bottom, place.width);
-        if (visual.kind != 1)
-            sparksOf(moment, place.middle, bottom);
+        contact(moment, place.middle, edge, place.width);
+        if (visual.kind != Visuals::Falling)
+            sparksOf(moment, place.middle, edge);
     }
 }
 
@@ -495,14 +496,15 @@ void Visualizer::rising(double ms) {
 
 void Visualizer::roll(double ms) {
     grid(ms);
-    const double lead = visual.lead, speed = 1920 / (2 * lead); // pixels in a ms
+    const double lead = visual.lead, speed = room.wide / (2 * lead); // pixels in a ms
+    const double now = room.wide / 2;
     const double row = (bottom - top) / (highest - lowest + 1);
     auto seen = between(ms - lead, ms + lead);
     for (auto &moment : seen) {
         const auto &note = notes[moment.index];
         moment.since = (ms - note.ms) / 1000;
         moment.over = (ms - note.end) / 1000;
-        const double left = 960 + (note.ms - ms) * speed, right = 960 + (note.end - ms) * speed - 2;
+        const double left = now + (note.ms - ms) * speed, right = now + (note.end - ms) * speed - 2;
         // A note that is struck swells for a moment.
         const double swell = moment.since < 0 ? 0 : .35 * Pace::swing(part(moment.since, 0, .5));
         const double high = qBound(3., row * visual.width / 80., 46.) * (1 + swell);
@@ -510,7 +512,7 @@ void Visualizer::roll(double ms) {
         auto bar = barOf(moment);
         bar.box = {left, y - high / 2, qMax(4., right - left), high};
         bar.flat = true;
-        bar.contact = 960;
+        bar.contact = now;
         bar.tip = left;
         bar.clear *= (.5 + .5 * part(moment.since, -.02, .05)) *
                      (moment.over > 0 ? 1 - .35 * Pace::calm(part(moment.over, 0, 1.2)) : 1);
@@ -518,8 +520,8 @@ void Visualizer::roll(double ms) {
     }
     for (const auto &moment : std::as_const(seen)) {
         const double y = heightOf(notes[moment.index].key);
-        contact(moment, 960, y, 22);
-        sparksOf(moment, 960, y);
+        contact(moment, now, y, 22);
+        sparksOf(moment, now, y);
     }
 }
 
@@ -572,7 +574,7 @@ void Visualizer::stars(double ms) {
     // Some that are always there and glimmer
     for (int i = 0; i < visual.lines * 2; ++i) {
         const double glimmers = .5 + .5 * std::sin(time * (.5 + chance(i, 1, 21)) + i);
-        spot(chance(i, 2, 21) * 1920, top + chance(i, 3, 21) * high * .85, .7 + chance(i, 4, 21), 0,
+        spot(chance(i, 2, 21) * room.wide, top + chance(i, 3, 21) * high * .85, .7 + chance(i, 4, 21), 0,
              .12 + .4 * glimmers * glimmers);
     }
     for (auto &moment : between(ms - 1000 * twinkling, ms)) {
@@ -697,8 +699,8 @@ void Visualizer::fireworks(double ms) {
 }
 
 void Visualizer::wheel(double ms) {
-    const QPointF middle(960, (top + bottom) / 2);
-    const double radius = (bottom - top) * .4;
+    const QPointF middle(room.wide / 2, (top + bottom) / 2);
+    const double radius = qMin(bottom - top, room.wide) * .4;
     const auto placed = [&](int key) {
         const double angle = (key * 7 % 12) * tau / 12;
         // Low notes lie further inside.
@@ -771,15 +773,378 @@ void Visualizer::wheel(double ms) {
     }
 }
 
+// ---------------------------------------------------------------- Water
+
+// Where a bar arrives, rings run over the water. They are flat, because it is seen from the side.
+void Visualizer::water(double ms) {
+    constexpr double lasts = 1.7;
+    falling(ms);
+    for (auto &moment : between(ms - 1000 * lasts, ms)) {
+        const auto &note = notes[moment.index];
+        const double since = (ms - note.ms) / 1000, deep = (bottom - edge) * .36;
+        for (int count = 0; count < 2; ++count) {
+            const double at = (since - count * .24) / (lasts - .24);
+            if (at <= 0 || at >= 1)
+                continue;
+            const double far = Pace::arrive(at) * (70 + 60 * loudOf(note));
+            auto colour = paints[note.hand].bright;
+            colour.setAlphaF(float((1 - at) * (1 - at) * (.6 - .25 * count)));
+            ring({placeOf(note).middle, edge + deep}, far, qMin(far * .2, deep - 2),
+                 qMax(1 / unit, 2.2 - 1.2 * at), colour);
+        }
+    }
+}
+
+// What is above the water appears in it again, upside down and shaken by waves. Waves that are
+// closer look larger, so their lengths grow with the distance from the far shore. Only what
+// was painted is added, or the background would be there twice.
+void Visualizer::reflect(QImage &image, const QImage &before, double seconds) const {
+    const int shore = qRound(edge * unit), last = upper + before.height(), width = image.width();
+    if (last - shore < 2)
+        return;
+    const double deep = (last - shore) / unit;
+    const Rows rows(image); // those above the water are only read from here on
+    inParts(shore, last, [&](int first, int end) {
+        for (int y = first; y < end; ++y) {
+            const double far = (y - shore + .5) / unit, part = far / deep;
+            const double phase = 9 * std::log1p(far / 14);
+            const double lift = (1.5 + 7 * part) * std::sin(phase * 1.3 - seconds * 1.9);
+            const double row = (shore - upper) - 1 - (far * 1.55 + lift) * unit;
+            if (row < 0 || row >= shore - upper)
+                continue;
+            const int at = int(row), down = int((row - at) * 256),
+                      below = qMin(at + 1, shore - upper - 1);
+            const std::array<const QRgb *, 2> now{rows[upper + at], rows[upper + below]};
+            const std::array was{reinterpret_cast<const QRgb *>(before.constScanLine(at)),
+                                 reinterpret_cast<const QRgb *>(before.constScanLine(below))};
+            const int share = qRound(256 * (.14 + .56 * std::pow(1 - part, 1.4)));
+            const double sway = (1.5 + 9 * part) * unit * 256;
+            // Two waves along the row, each turned on by a small step
+            struct Wave {
+                double sine, cosine, turn, more;
+                Wave(double start, double step)
+                    : sine(std::sin(start)), cosine(std::cos(start)), turn(std::cos(step)),
+                      more(std::sin(step)) {}
+                double next() {
+                    const double value = sine;
+                    sine = value * turn + cosine * more;
+                    cosine = cosine * turn - value * more;
+                    return value;
+                }
+            } slow(phase - seconds * 1.6, .0042 / unit), quick(phase * 2.3 + seconds * 2.2, -.011 / unit);
+            auto out = rows[y];
+            for (int x = 0; x < width; ++x) {
+                const int place = qBound(0, x * 256 + int(sway * (slow.next() + .45 * quick.next())),
+                                         (width - 1) * 256 - 1);
+                const int column = place >> 8, right = place & 255;
+                // The same four pixels with and without what was painted
+                const std::array fresh{now[0][column], now[0][column + 1], now[1][column],
+                                       now[1][column + 1]};
+                const std::array old{was[0][column], was[0][column + 1], was[1][column],
+                                     was[1][column + 1]};
+                if (fresh == old)
+                    continue;
+                const auto added = [&](int bits) {
+                    const auto change = [&](size_t i) {
+                        return int(fresh[i] >> bits & 255) - int(old[i] >> bits & 255);
+                    };
+                    const int above = change(0) * (256 - right) + change(1) * right,
+                              under = change(2) * (256 - right) + change(3) * right;
+                    return ((above * (256 - down) + under * down) >> 16) * share >> 8;
+                };
+                const auto own = out[x];
+                out[x] =
+                    qRgb(qBound(0, qRed(own) + added(16), 255), qBound(0, qGreen(own) + added(8), 255),
+                         qBound(0, qBlue(own) + added(0), 255));
+            }
+        }
+    });
+    // The far shore is a thin line that fades towards both sides.
+    const auto line = lineColour(1.6);
+    for (int y = shore; y < qMin(last, shore + qMax(1, qRound(1.5 * unit))); ++y)
+        for (int x = 0; x < width; ++x) {
+            const double side = 1 - std::abs(2. * x / width - 1);
+            const int now = int(256 * line.alphaF() * Pace::calm(qMin(1., side * 2.5)));
+            const auto old = rows[y][x];
+            const auto mix = [now](int a, int b) { return a + ((b - a) * now >> 8); };
+            rows[y][x] = qRgb(mix(qRed(old), line.red()), mix(qGreen(old), line.green()),
+                              mix(qBlue(old), line.blue()));
+        }
+}
+
+// ---------------------------------------------------------------- Petals
+
+// Petals have the notch of a cherry blossom, and what is in the middle of one is round. Smooth
+// shapes take long, so several processors share the picture. Each has some rows of it.
+void Visualizer::scatter() {
+    static const auto shape = [] {
+        QPainterPath path;
+        path.cubicTo(-.46, -.2, -.5, -.76, -.15, -1);
+        path.lineTo(0, -.86);
+        path.lineTo(.15, -1);
+        path.cubicTo(.5, -.76, .46, -.2, 0, 0);
+        return path;
+    }();
+    QList<QBrush> brushes; // of the hands, for petals and for middles
+    for (const auto &paint : std::as_const(paints)) {
+        QLinearGradient shades(0, 0, 0, -1); // deeper where it grew
+        shades.setColorAt(0, paint.bright);
+        shades.setColorAt(.45, paint.base);
+        shades.setColorAt(1, paint.pale);
+        brushes << shades << paint.bright;
+    }
+    const double opaque = 1 - .7 * visual.clear / 100;
+    inParts(upper, lower, [&](int first, int last) {
+        QImage band(canvas->first + first * canvas->step, columns, last - first, canvas->step,
+                    QImage::Format_RGB32);
+        QPainter own(&band);
+        own.setRenderHint(QPainter::Antialiasing);
+        own.setPen(Qt::NoPen);
+        for (const auto &petal : std::as_const(loose)) {
+            const auto at = petal.at * unit - QPointF(0, first);
+            const double size = petal.size * unit;
+            if (petal.clear < .01 || size < .3 || at.y() + size < -1 || at.y() - size > last - first + 1)
+                continue;
+            own.resetTransform();
+            own.translate(at);
+            own.setOpacity(petal.clear * opaque);
+            own.setBrush(brushes[2 * petal.hand + petal.round]);
+            if (petal.round) {
+                own.drawEllipse(QPointF(), size, size);
+                continue;
+            }
+            own.rotate(petal.angle * 360 / tau);
+            own.scale(size * (.2 + .8 * std::abs(petal.turned)), size);
+            own.drawPath(shape);
+        }
+    });
+    loose.clear();
+}
+
+void Visualizer::petals(double ms) {
+    constexpr double stays = .55, flies = 3.6; // seconds until the first petal leaves, and that it flies
+    const double high = bottom - top, time = ms / 1000;
+    // A few are always in the air.
+    for (int i = 0; i < visual.trace * 2 / 5; ++i) {
+        const double way = time / (9 + 7 * chance(i, 1, 41)) + chance(i, 2, 41);
+        const int round = int(std::floor(way));
+        const double at = way - round, turn = time * (.8 + chance(i, 3, 41)) + i;
+        const double x =
+            (chance(i, round, 42) * 1.3 - .3 + .3 * at) * room.wide + 30 * std::sin(turn * .9);
+        loose.append({{x, top + high * (1.1 * at - .05)},
+                      8 + 7 * chance(i, 4, 41),
+                      turn * .8,
+                      std::cos(turn * 1.3),
+                      0,
+                      .55 * qMin(1., 8 * qMin(at, 1 - at))});
+    }
+    for (auto &moment : between(ms - 1000 * (stays + flies + 1) - 4000, ms)) {
+        const auto &note = notes[moment.index];
+        const double since = (ms - note.ms) / 1000, held = qMin(4., (note.end - note.ms) / 1000.);
+        const auto any = [&](int which) { return chance(moment.index, which, 43); };
+        const double left = qMax(stays, held); // while the note sounds, the blossom stays whole
+        if (since > left + flies + .5)
+            continue;
+        const double x = placeOf(note).middle + (any(1) - .5) * 50,
+                     y = bottom - high * (.14 + .62 * any(2));
+        const double size = (15 + 15 * loudOf(note)) * (.85 + .3 * any(3));
+        const double open = Pace::spring(part(since, 0, .45)), turn = any(4) * tau + .5 * open;
+        const double whole = 1 - part(since, left, left + .5);
+        spot(x, y, size * 1.7, note.hand, .7 * flash(since) * visual.glow / 50.);
+        for (int i = 0; i < 5; ++i) {
+            const double angle = turn + i * tau / 5, away = since - left - .09 * i;
+            if (away <= 0) {
+                loose.append({{x, y}, size * open, angle, 1, note.hand, 1});
+                continue;
+            }
+            const double at = part(away, 0, flies);
+            if (at >= 1)
+                continue;
+            // It lets go slowly and sways in the wind while it falls.
+            const double phase = tau * chance(moment.index, i, 44),
+                         blown = Pace::leave(qMin(1., away / 1.2));
+            const QPointF drift(
+                blown * (52 * away + 26 * (std::sin(away * 2.1 + phase) - std::sin(phase))),
+                blown * (48 * away + 9 * (std::sin(away * 3.3 + phase) - std::sin(phase))));
+            loose.append({QPointF(x, y) + drift, size * open,
+                          angle + blown * (away * .9 + .5 * std::sin(away * 2.1)),
+                          std::cos(blown * (away * 2.2 + phase * .3)), note.hand, 1 - Pace::calm(at)});
+        }
+        // What is in the middle stays a little longer.
+        if (whole > .01) {
+            loose.append({{x, y}, size * .1, 0, 1, note.hand, whole * open, true});
+            for (int i = 0; i < 5; ++i) {
+                const double angle = turn + (i + .5) * tau / 5, far = size * .27 * open;
+                loose.append({{x + std::sin(angle) * far, y - std::cos(angle) * far},
+                              size * .045,
+                              0,
+                              1,
+                              note.hand,
+                              whole * open,
+                              true});
+            }
+        }
+    }
+    scatter();
+}
+
+// ---------------------------------------------------------------- Ribbons
+
+// The highest and the lowest notes, or those of both hands. Between them runs a curve that
+// never goes beyond the two pitches beside it (Fritsch and Carlson 1980).
+void Visualizer::makeThreads() {
+    const bool both = std::ranges::any_of(notes, [](const Note &note) { return note.hand % 2; });
+    for (const bool low : {true, false}) {
+        QList<Thread> line;
+        // Those that are close together would only make it shake, so the outer one of them counts.
+        const double close = qMax(45., 60 * 2. * visual.lead / room.wide);
+        double first = 0; // of those that are close together
+        for (const auto &note : notes) {
+            if (both && (note.hand % 2 == 1) != low)
+                continue;
+            const Thread next{double(note.ms), double(note.key), loudOf(note), double(note.end)};
+            if (line.isEmpty() || note.ms - first >= close) {
+                line.append(next);
+                first = note.ms;
+            } else if (low ? next.key < line.last().key : next.key > line.last().key) {
+                line.last() = next;
+            }
+        }
+        for (qsizetype i = 1; i + 1 < line.size(); ++i) {
+            const auto steep = [&](qsizetype k) {
+                return (line[k + 1].key - line[k].key) / (line[k + 1].ms - line[k].ms);
+            };
+            const double a = steep(i - 1), b = steep(i);
+            line[i].slope = a * b <= 0 ? 0 : 2 * a * b / (a + b);
+        }
+        if (!line.isEmpty())
+            threads.append({both && low ? 1 : 0, line});
+    }
+}
+
+void Visualizer::ribbons(double ms) {
+    grid(ms);
+    constexpr int fibres = 26;
+    const double speed = room.wide / (2. * visual.lead), now = room.wide / 2;
+    const double row = (bottom - top) / (highest - lowest + 1);
+    const double broad = qBound(24., row * 3.4, 84.) * visual.width / 80.;
+    for (const auto &[hand, line] : std::as_const(threads)) {
+        const auto &paint = paints[hand];
+        const double opaque = (tone.dark ? .28 : .32) * (1 - .8 * visual.clear / 100);
+        inParts(0, columns, [&](int first, int last) {
+            auto at =
+                std::ranges::upper_bound(line, ms + ((first + .5) / unit - now) / speed, {}, &Thread::ms);
+            for (int x = first; x < last; ++x) {
+                const double place = (x + .5) / unit, time = ms + (place - now) / speed;
+                while (at != line.end() && at->ms <= time)
+                    ++at;
+                // It comes out of nothing before the first note and ends behind the last one.
+                const auto &before = at == line.begin() ? *at : *(at - 1),
+                           &after = at == line.end() ? before : *at;
+                const double lasts = after.ms - before.ms;
+                double key = before.key, slope = 0;
+                if (lasts > 0) {
+                    const double t = (time - before.ms) / lasts, u = 1 - t;
+                    key = before.key * (1 + 2 * t) * u * u + after.key * (1 + 2 * u) * t * t +
+                          lasts * (before.slope * t * u * u - after.slope * u * t * t);
+                    slope = (6 * t * u * (after.key - before.key) / lasts +
+                             before.slope * u * (1 - 3 * t) + after.slope * t * (3 * t - 2));
+                }
+                const double since = (time - before.ms) / 1000, quiet = (time - before.end) / 1000;
+                const double soon = at == line.end() ? 9 : (after.ms - time) / 1000;
+                const double heard = at == line.begin() ? 0 : 1 - Pace::calm(part(quiet, .6, 1.8));
+                const double strength = qMax(heard, 1 - Pace::calm(part(soon, .2, 1)));
+                const double side = (place - now) / now; // -1 at the left end, 1 at the right one
+                const double coming = .62 * (1 - Pace::calm(qMax(0., side))) + .05,
+                             gone = 1 - Pace::leave(qMax(0., -side));
+                const double clear =
+                    strength * opaque * std::lerp(gone, coming, Pace::calm(part(side, -.03, .03)));
+                if (clear < .01)
+                    continue;
+                // Wider where it is loud, and a little wider where the note has just begun. What is
+                // left of the one before goes as the new one comes, or there would be a step.
+                const double come = since < 0 ? 0 : Pace::calm(part(since, 0, .14));
+                const auto left = [&](const Thread &note) {
+                    return note.loud * std::exp(-qMax(0., time - note.ms) / 500);
+                };
+                const double swell = since < 0 ? 0
+                                               : std::lerp(at - line.begin() > 1 ? left(*(at - 2)) : 0,
+                                                           left(before), come);
+                const double loud = std::lerp(
+                    before.loud, after.loud, lasts > 0 ? Pace::calm(part(time, before.ms, after.ms)) : 0);
+                const double half = broad * (.55 + .35 * loud + .4 * swell) / 2;
+                const double y = heightOf(0) + (heightOf(1) - heightOf(0)) * key;
+                const double steep = std::hypot(1, slope * row / speed),
+                             thick = steep * qMax(1.15, 2.6 * half / fibres) * unit;
+                const double twist = time * .0019 + ms * .00032,
+                             balance = .78 * std::cos(twist + 1.1), // keeps it around the pitch
+                    hot = side < 0 && since >= 0 ? .5 * std::exp(side * 9) : 0;
+                for (int i = 0; i < fibres; ++i) {
+                    const double across = double(i) / (fibres - 1);
+                    const double turn = twist + across * 2.2;
+                    const double middle =
+                        (y + half * steep * (std::cos(turn) * (.55 + .45 * across) - .775 * balance)) *
+                        unit;
+                    // Its front is bright, and its back is in the shade.
+                    const double lit = .5 + .5 * std::sin(turn + .6);
+                    const auto &from = paint.black, &to = lit > .5 ? paint.pale : paint.base;
+                    const double mix = lit > .5 ? 2 * lit - 1 : 2 * lit;
+                    const auto &start = lit > .5 ? paint.base : from;
+                    const int red = int(std::lerp(start.red(), to.red(), mix)),
+                              green = int(std::lerp(start.green(), to.green(), mix)),
+                              blue = int(std::lerp(start.blue(), to.blue(), mix));
+                    const double power = qMin(1., clear * (.45 + .8 * lit + hot));
+                    for (int pixel = qMax(upper, qFloor(middle - thick));
+                         pixel <= qMin(lower - 1, qCeil(middle + thick)); ++pixel) {
+                        const double cover =
+                            qBound(0., thick / 2 + .5 - std::abs(pixel + .5 - middle), 1.);
+                        const int share = int(256 * power * cover);
+                        if (share <= 0)
+                            continue;
+                        auto &out = (*canvas)[pixel][x];
+                        const auto blend = [share](int a, int b) { return a + ((b - a) * share >> 8); };
+                        out = qRgb(blend(qRed(out), red), blend(qGreen(out), green),
+                                   blend(qBlue(out), blue));
+                    }
+                }
+            }
+        });
+    }
+    // Every note is a bead, also those between the two ribbons.
+    auto seen = between(ms - visual.lead, ms + visual.lead * .8);
+    for (auto &moment : seen) {
+        const auto &note = notes[moment.index];
+        moment.since = (ms - note.ms) / 1000;
+        moment.over = (ms - note.end) / 1000;
+        const double x = now + (note.ms - ms) * speed, y = heightOf(note.key), side = (x - now) / now;
+        if (x < -20 || x > room.wide)
+            continue;
+        const double clear = side > 0 ? .5 * (1 - Pace::calm(side)) : 1 - Pace::calm(-side);
+        const double size = (moment.since < 0 ? 2.4
+                                              : 2.4 + (1.6 + 2.6 * loudOf(note)) *
+                                                          Pace::spring(part(moment.since, 0, .3)));
+        spot(x, y, size * 2.6, note.hand, (.2 + .9 * flash(moment.since)) * clear * visual.glow / 50.);
+        auto colour = tone.dark ? paints[note.hand].pale : paints[note.hand].bright;
+        colour.setAlphaF(float(clear));
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(colour);
+        painter->drawEllipse(QPointF(x, y) * unit, size * unit, size * unit);
+        sparksOf(moment, x, y);
+    }
+}
+
 void Visualizer::paint(QImage &image, int ms, double turn, double share) {
     if (share <= 0 || bottom - top < 8)
         return;
     if (qAbs(turn - keyTurn) >= .5 || (turn == 0 && keyTurn != 0))
         mixColours(turn);
-    const int upper = qRound(top * unit), lower = qMin(image.height(), qRound(bottom * unit));
+    // A small picture can have a row less than its width tells.
+    upper = qRound(top * unit);
+    lower = qMin(image.height(), qRound(bottom * unit));
     // Everything appears softly below the upper edge, so some rows are mixed with what was there.
     const int soft = share < 1 ? lower - upper : qMin(lower - upper, qRound(90 * unit));
-    const auto before = image.copy(0, upper, image.width(), soft);
+    const bool wet = visual.kind == Visuals::Mirrored;
+    const auto before = image.copy(0, upper, image.width(), wet ? lower - upper : soft);
     const Rows rows(image);
     QPainter own(&image);
     own.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
@@ -789,36 +1154,47 @@ void Visualizer::paint(QImage &image, int ms, double turn, double share) {
     columns = image.width();
     const double at = ms - piano.shift;
     switch (visual.kind) {
-    case 1:
-    case 2:
-    case 3:
+    case Visuals::Falling:
+    case Visuals::Glowing:
+    case Visuals::Outlined:
         falling(at);
         break;
-    case 4:
+    case Visuals::Rising:
         rising(at);
         break;
-    case 5:
+    case Visuals::Roll:
         roll(at);
         break;
-    case 6:
+    case Visuals::Ripples:
         ripples(at);
         break;
-    case 7:
+    case Visuals::Stars:
         stars(at);
         break;
-    case 8:
+    case Visuals::Constellation:
         constellation(at);
         break;
-    case 9:
+    case Visuals::Fireworks:
         fireworks(at);
         break;
-    default:
+    case Visuals::Circle:
         wheel(at);
+        break;
+    case Visuals::Mirrored:
+        water(at);
+        break;
+    case Visuals::Petals:
+        petals(at);
+        break;
+    default:
+        ribbons(at);
     }
     own.end();
     painter = nullptr;
     canvas = nullptr;
-    works->paint(image, upper, lower, at / 1000);
+    works->paint(image, upper, wet ? qRound(edge * unit) : lower, at / 1000);
+    if (wet)
+        reflect(image, before, at / 1000);
     inParts(0, soft, [&](int first, int last) {
         for (int y = first; y < last; ++y) {
             const int now = qRound(256 * share * Pace::calm(qMin(1., (y + .5) / qMax(1., 90 * unit))));

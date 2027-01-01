@@ -10,6 +10,7 @@ Edit restyled(const Edit &edit, Edit look) {
     look.audioPath = edit.audioPath;
     look.audioStart = edit.audioStart;
     look.audioEnd = edit.audioEnd;
+    look.timing = edit.timing;
     look.piano.midi = edit.piano.midi;
     look.piano.shift = edit.piano.shift;
     const auto style = look.opening;
@@ -22,6 +23,7 @@ Edit restyled(const Edit &edit, Edit look) {
     look.ending = restyled(edit.ending, look.ending);
     look.cover = edit.cover;
     look.fps = edit.fps;
+    look.fine = edit.fine;
     look.extent = edit.extent;
     look.info = edit.info;
     look.shorts = edit.shorts;

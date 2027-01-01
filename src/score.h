@@ -39,6 +39,7 @@ struct Progress {
         Downloading
     };
     std::atomic<Stage> stage{Preparing};
+    std::atomic<int> encoder{0}; // that is used for a video, see film.h
     void check() const {
         if (cancel)
             throw say("中止しました。", "Cancelled.");
@@ -130,9 +131,20 @@ struct Engraving {
 struct Unbroken : Engraving {
     QList<Music::Bar> bars;
 };
+// Where the times of a score are in audio with another tempo. Between its points everything is
+// even, and beyond them it goes on with the tempo of the score.
+struct Timing {
+    QList<QPair<int, int>> points; // ms of the score and ms from the same beginning, both rise
+    bool isEmpty() const { return points.isEmpty(); }
+    double at(double ms) const;
+    double back(double ms) const;
+    bool operator==(const Timing &) const = default;
+};
 class Ribbon;
-struct Assets : Engraving {
-    QTemporaryDir temp;
+struct Assets;
+// Everything about a score that can be copied.
+struct Piece : Engraving {
+    std::shared_ptr<QTemporaryDir> temp = std::make_shared<QTemporaryDir>();
     QString source, audio, hash;
     Credits credits;
     Music music;
@@ -147,7 +159,11 @@ struct Assets : Engraving {
     QHash<QString, QString> sounds;    // chosen audio file -> decoded WAV in temp
     QList<Note> notes;                 // of the score, empty if it could not be converted
     QHash<QString, QList<Note>> midis; // chosen MIDI file -> its notes
+    Timing timing;                     // that all times follow
+    std::shared_ptr<Assets> original;  // with the times of the score, null if this is the one
     bool printed() const { return !systems.isEmpty(); } // there is a score to be seen
+};
+struct Assets : Piece {
     // What draws the notes one by one, as one line and on their pages. Made when it is needed
     // for the first time, see flow.h.
     mutable std::mutex ribbonGuard;
@@ -226,8 +242,11 @@ struct Backdrop {
     // and how much in percent.
     bool dynamics = false, keys = false;
     int sway = 50;
+    // Whether the notes that sound make it lighter, low and loud ones most, and how much
+    bool sounds = false;
+    int breath = 40;
     bool blank() const { return mesh == paper && picture.isEmpty(); }
-    bool moving() const { return dynamics || keys; }
+    bool moving() const { return dynamics || keys || sounds; }
     bool operator==(const Backdrop &) const = default;
 };
 // The keyboard at the lower edge of the video. The effects are in percent.
@@ -261,6 +280,9 @@ struct Visual {
     int round = 60;  // of the corners
     int glow = 50, trace = 50, lines = 30; // percent, the light, the sparks and the lines behind
     int finish = 0; // index in finishes(), of what the bars are made, 0 goes with the kind
+    static constexpr Range surfaces{0, 200};
+    int pattern = 100, gloss = 100; // percent of what the finish has
+    int clear = 0;                  // percent, lets the background through
     bool on() const { return kind > 0; }
     bool operator==(const Visual &) const = default;
 };
@@ -349,13 +371,18 @@ struct Shorts : Wording {
     int blur = 60, strength = 100, zoom = 100; // of the enlarged video, zoom beyond filling
     int light = 0;                             // darker or lighter, in percent
     int ink = Backdrop::Automatic;
-    enum Behind { Enlarged, Coloured }; // the video again, or only what lies behind its score
+    // The video again, only what lies behind its score, or the moving notes and the keys
+    enum Behind { Enlarged, Coloured, Tall };
     int behind = Enlarged;
     int frame = 0;  // around the video, index in rims()
     int decor = 0;  // behind the texts, index in decors()
     int colour = 0; // of both, see glows
     Finale finale;
-    QString origin; // the key of the template that its look comes from, may be empty
+    QString origin;    // the key of the template that its look comes from, may be empty
+    bool score = true; // in front of the moving notes
+    bool tall() const { return behind == Tall; }
+    // Where a video that was not moved has its middle, in percent of the height
+    int middle() const { return tall() ? 27 : 50; }
     bool operator==(const Shorts &) const = default;
 };
 // What the description of the video says about this piece. The names of the chapters
@@ -418,11 +445,14 @@ struct Act : Appearance {
 // The whole video. It begins with its own appearance, and the acts follow in the order of time.
 struct Edit : Appearance {
     int intro = 2000, boundary = -1, fps = 30, titleZoom = 100;
+    static constexpr int finest = 2;
+    int fine = 1;         // times as many pixels each way as in HD, 2 is 4K
     QMap<int, Pose> keys; // by the time of the music
     // Position in the audio file that is heard when the score starts. A negative
     // value starts the audio later. audioEnd is a position in the same file.
     QString audioPath;
     int audioStart = 0, audioEnd = 0;
+    Timing timing;       // where its measures are if its tempo is not that of the score
     bool fadeIn = true;  // also at the very start of the video, from blank
     bool fadeOut = true; // also from the last screen to blank
     Info info;
@@ -502,6 +532,7 @@ struct Plan {
     int actStart(int act) const { return act > 0 ? sceneStart(span(act).first) : intro; }
     int actEnd(int act) const { return sceneEnd(span(act).second - 1); }
     Plan part(int act) const;           // the same screens, but edit is what partOf() gives
+    Plan scoreOnly() const;             // without the keys, the moving notes and the corner
     bool crosses(const Change &) const; // from one act into another
     Crossing way(const Change &) const;
     int adjacent(int videoMs, int direction) const;
@@ -539,7 +570,7 @@ Plan upToMusic(Plan);
 // Leaves only a part, with the fades at its ends.
 Plan cut(Plan, const Extent &, const Music &);
 // The part of the piece that a Short shows, followed by its card. The music ends before it.
-Plan cut(const Plan &, const Shorts &, const Music &);
+Plan cut(const Plan &, const Shorts &, const Assets &);
 // Takes back the splits, joins and offsets around one screen. Other parts stay.
 Edit automaticAround(const Assets &, const Plan &, int scene);
 Pose poseAt(const Plan &, int videoMs);
@@ -563,15 +594,16 @@ struct Sheet {
     QImage pictures; // on a transparent layer, null if there are none
 };
 struct Ground;
-class Keyboard;
-class Visualizer;
+class Setting;
 class TitleCard;
-// What the music does to the ground: more or less light, degrees on the colour wheel, and
-// a trace of colour for a grey one.
-struct Mood {
-    double light = 0, turn = 0, tint = 0;
-    bool operator==(const Mood &) const = default;
+// Where a system is on a screen, in pixels of a picture that is 1920 wide
+struct Placed {
+    int run;
+    QPointF at;
+    double factor;
 };
+QList<Placed> placed(const Assets &, const Plan &, int idx, int ms);
+
 class Renderer {
     enum Layer { All, Notes, Pictures };
     Layer shown = All; // what region() draws of a page
@@ -597,13 +629,8 @@ class Renderer {
         std::array<int, 5> sheetMoment{};
         Pose sheetPose;
         // What lies behind it, and both together.
-        std::unique_ptr<Ground> bare, ground;
-        std::unique_ptr<Keyboard> keyboard;
-        std::unique_ptr<Visualizer> visual;
-        QList<Note> played;
-        QImage stage, rest; // rest is the ground before the music changes it
-        Mood mood;
-        Edit groundEdit;
+        std::unique_ptr<Setting> setting;
+        QImage stage;
     };
     std::array<Scenery, 2> sceneries; // that of now and the one before or behind it
     Scenery *on = &sceneries[0];
@@ -622,13 +649,6 @@ class Renderer {
     QSvgRenderer *page(int);
     void region(QPainter &, int page, QRectF source, QRectF target, const QImage &mask, QRectF maskArea);
     void drawTitle(QPainter &, const Plan &);
-    // Where a system is on a screen, in pixels of a picture that is 1920 wide
-    struct Placed {
-        int run;
-        QPointF at;
-        double factor;
-    };
-    QList<Placed> placed(const Plan &, int idx, int ms) const;
     void drawScene(QPainter &, const Plan &, int, int);
     QImage part(Layer, QSize, const Plan &, int, int);
     Sheet designed(QSize, const Plan &, int idx, int ms); // the title or the end card
@@ -638,9 +658,6 @@ class Renderer {
     void blend(Sheet &next, Sheet previous, const Plan &, const Change &, int ms);
     void loadMask(const Crossing &, QSize);
     bool drawSheet(QSize, const Plan &, const Moment &); // tells whether it is another one
-    bool prepareGround(QSize, const Edit &);
-    bool follow(const Plan &, int scoreMs); // the music, tells whether the ground is another one
-    static double shareOf(const Moment &);  // of what moves with the music
     void addInfo(QImage &, const Plan &, const Moment &);
     void enter(int act);
     QImage draw(QSize, const Plan &, const Moment &, bool empty = false); // or without the score
@@ -652,6 +669,8 @@ class Renderer {
     // A frame that looks like the last one is the same image.
     QImage frame(const Plan &, int ms, int width = 1920);
     QImage slanted(int first, QSize, double angle);
+    // How much there is of what moves with the music.
+    static double shareOf(int ms, int index, const Change &);
     // The score of an act that the last frame shows, null if it is plain.
     const Ground *behind(int act = 0) const;
 };
@@ -669,6 +688,10 @@ struct Film {
     const Plan &plan;
     QString ffmpeg, dest;
     const Shorts *shorts = nullptr;
+    bool card = false; // the graphics card compresses, if it can
+    static constexpr QSize hd{1920, 1080};
+    QSize size() const;
+    int frames() const;
 };
 QString exportVideo(const Film &, Progress &); // returns the final path
 struct Match {
@@ -676,9 +699,11 @@ struct Match {
     double score = 0; // how well the attacks line up, 1 = identical
     int drift = 0;    // how far the audio runs apart by the end
     bool matched = false;
+    Timing timing; // where the measures are if the tempo is another one, counted from the start
 };
+// The times are those of the measures.
 Match matchLoudness(const QVector<qint16> &reference, const QVector<qint16> &other, int rate,
-                    const Progress &);
+                    const Progress &, const QList<int> &times = {});
 QString decodeAudio(Assets &, const QString &, const QString &ffmpeg, Progress &);
 Match matchAudio(const Assets &, const QString &wav, const QString &ffmpeg, Progress &);
 // A published build of FFmpeg that the program can fetch.
@@ -692,6 +717,9 @@ const FfmpegBuild &ffmpegBuild();
 // Downloads it into the folder and returns the path of ffmpeg.exe.
 QString installFfmpeg(const FfmpegBuild &, const QString &folder, Progress &);
 void runTool(const QString &exe, const QStringList &, Progress &, int timeout);
+// The same in two parts, for a program that is fed on the way
+void startTool(QProcess &, const QString &exe, const QStringList &);
+void finishTool(QProcess &, Progress &, int timeout);
 QImage readMask(const QString &);
 // Images to choose from: those of the program and the ones the user added.
 namespace Gallery {

@@ -2,6 +2,7 @@
 // take the shapes of the visualizer. Their colours follow the same rule as all others, a
 // background and the hues beside its complement.
 #include "moods.h"
+#include "visual.h"
 
 using namespace Moods;
 
@@ -30,6 +31,7 @@ Templates::Look lookOf(const Show &show, const QString &group) {
     e.backdrop.mesh = show.mesh;
     e.backdrop.dynamics = show.effects & Loud;
     e.backdrop.keys = e.piano.keys = show.effects & Keyed;
+    e.backdrop.sounds = show.effects & Breathing;
     if (show.effects & (Loud | Keyed))
         e.backdrop.sway = dark ? 40 : 22;
     e.opening.design = show.title;
@@ -38,7 +40,8 @@ Templates::Look lookOf(const Show &show, const QString &group) {
     auto &piano = e.piano;
     piano.on = piano.solid = true;
     piano.height = show.keys;
-    piano.colour = show.colour;
+    // Petals have the colour of cherry blossoms, and so does the ground.
+    piano.colour = show.visual == Visuals::Petals ? int(Glows::Automatic) : show.colour;
     piano.bar = 30;
     piano.beam = 28;
     piano.sparks = show.visual ? 0 : 8; // the visualizer has its own
@@ -156,6 +159,46 @@ QList<Templates::Look> Moods::shows() {
            .title = Rings,
            .ending = 26,
            .effects = Loud},
+          {.id = "mirrorbars",
+           .name = say("水面の帯", "Bars over water"),
+           .about = say("夜の水辺に帯が落ち、揺れる姿が水に映ります。ゆったりした曲に。",
+                        "Bars fall towards a pool at night, which shows them again. For slow pieces."),
+           .mesh = 95,
+           .visual = Visuals::Mirrored,
+           .title = Rings,
+           .ending = 26,
+           .effects = Breathing},
+          {.id = "petalfall",
+           .name = say("花の舞", "Falling petals"),
+           .about = say("淡い桜色に花が開き、花びらが散ります。春の曲や優しい曲に。",
+                        "Blossoms open on a pale pink, and their petals fall. For spring and for gentle "
+                        "pieces."),
+           .mesh = 184,
+           .visual = Visuals::Petals,
+           .title = Underlined,
+           .ending = 5},
+          {.id = "nightpetals",
+           .name = say("月夜の花びら", "Blossoms at night"),
+           .about = say("月夜の暗い色に、桜が浮かびます。しっとりした曲に。",
+                        "Blossoms in the dark of a moonlit night. For tender pieces."),
+           .mesh = 114,
+           .visual = Visuals::Petals,
+           .title = Circled,
+           .ending = 20,
+           .effects = Breathing},
+          {.id = "silkribbons",
+           .name = say("絹のリボン", "Ribbons of silk"),
+           .about =
+               say("紺の絹に、旋律と低音をなぞる2本のリボン。歌うような曲に。",
+                   "Two ribbons on dark blue silk, one for the tune and one for the bass. For pieces "
+                   "that sing."),
+           .mesh = 129,
+           .visual = Visuals::Ribbons,
+           .title = Magazine,
+           .ending = 28,
+           .keys = 14,
+           .effects = Breathing,
+           .lead = 4000},
           {.id = "starlight",
            .name = say("星の柱", "Pillars of light"),
            .about =

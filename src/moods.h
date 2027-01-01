@@ -74,7 +74,7 @@ enum class Moves {
 // What the music changes: the light of the background, its colour together with that of the
 // keys, and the light above the keys.
 // Solid keys can be seen from the front.
-enum Effects { None, Loud = 1, Keyed = 2, Tall = 4, Bright = 8, Solid = 16 };
+enum Effects { None, Loud = 1, Keyed = 2, Tall = 4, Bright = 8, Solid = 16, Breathing = 32 };
 struct Style {
     int title = Printed;
     int effects = None;

@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QMutex>
 #include <cmath>
+#include <deque>
 #include <emmintrin.h>
 #include <numbers>
 
@@ -429,11 +430,84 @@ double turnAt(const Music &music, int ms) {
     return music.keys.isEmpty() ? 0 : rounded(music.turnAt(ms) * 30, .5);
 }
 
-Mood moodOf(const Music &music, const Backdrop &drop, bool dark, int ms) {
+// Every note adds a hill that is the difference of two curves that fall, a quick one and a slow
+// one. Each of them goes on from one value to the next by a factor, so the time does not
+// depend on how many notes sound together.
+QList<float> Breath::swells(const QList<Note> &notes) {
+    int last = 0;
+    for (const auto &note : notes)
+        last = qMax(last, note.ms);
+    QList<float> values;
+    if (notes.isEmpty())
+        return values;
+    values.resize(last / step + int(8000 * goes) / step);
+    const double less = std::exp(-step / 1000. / goes), lesser = std::exp(-step / 1000. / comes);
+    double slow = 0, quick = 0;
+    auto next = notes.begin(); // they are in order
+    for (qsizetype i = 0; i < values.size(); ++i) {
+        slow *= less;
+        quick *= lesser;
+        for (; next != notes.end() && next->ms <= i * step; ++next) {
+            const double since = (i * step - next->ms) / 1000., loud = next->loud / 80.;
+            const double power = loud * loud * std::lerp(2.2, 1., qBound(0., (next->key - 40) / 32., 1.));
+            slow += power * std::exp(-since / goes);
+            quick += power * std::exp(-since / comes);
+        }
+        values[i] = float(slow - quick);
+    }
+    return values;
+}
+
+// The largest value up to some places away on both sides, then the mean of that over as many.
+// Every one of those windows holds the place in the middle, so the result is never below it.
+// A queue of those that can still be the largest makes the time independent of the width.
+static QList<double> roof(const QList<float> &values, qsizetype reach, float sign) {
+    const auto size = values.size();
+    const auto value = [&](qsizetype i) { return i < 0 || i >= size ? 0. : double(sign * values[i]); };
+    std::deque<qsizetype> best;
+    QList<double> sums{0}; // of the largest ones, from `reach` before the first place on
+    for (auto i = -2 * reach; i < size + 2 * reach; ++i) {
+        while (!best.empty() && value(best.back()) <= value(i))
+            best.pop_back();
+        best.push_back(i);
+        if (best.front() < i - 2 * reach)
+            best.pop_front();
+        if (i >= 0)
+            sums.append(sums.last() + value(best.front()));
+    }
+    QList<double> result(size);
+    for (qsizetype i = 0; i < size; ++i)
+        result[i] = (sums[i + 2 * reach + 1] - sums[i]) / double(2 * reach + 1);
+    return result;
+}
+
+// A moment counts as loud if it is so among the seconds around it, so a quiet part and one that
+// never rests breathe like any other.
+Breath::Breath(const QList<Note> &notes) : values(swells(notes)) {
+    constexpr auto reach = qsizetype(1000 * around / step);
+    const auto high = roof(values, reach, 1), low = roof(values, reach, -1);
+    for (qsizetype i = 0; i < values.size(); ++i) {
+        // Where hardly anything changes, neither does this.
+        const double range = qMax(high[i] + low[i], .4 * high[i]);
+        values[i] = range > 1e-3 ? float(qBound(0., (values[i] + low[i]) / range, 1.)) : 0;
+    }
+}
+
+double Breath::at(double ms) const {
+    const double place = ms / step;
+    if (place < 0 || place >= values.size() - 1)
+        return 0;
+    const auto i = qsizetype(place);
+    return std::lerp(double(values[i]), double(values[i + 1]), place - double(i));
+}
+
+Mood moodOf(const Music &music, const Backdrop &drop, bool dark, int ms, double sound) {
     Mood mood;
     // A pale ground is as light as it can be where the music is loudest.
     if (drop.dynamics && !music.loudness.isEmpty())
         mood.light = rounded((music.loudnessAt(ms) - (dark ? 0 : 1)) * .0015 * drop.sway, .001);
+    if (drop.sounds)
+        mood.light += rounded((dark ? .0012 * sound : .0008 * (sound - 1)) * drop.breath, .001);
     if (drop.keys && !music.keys.isEmpty()) {
         mood.turn = turnAt(music, ms);
         mood.tint = drop.sway * .0005;
@@ -500,6 +574,8 @@ void follow(QImage &image, const QColor &mean, const Mood &mood, int rows) {
 }
 
 void print(QImage &picture, const Sheet &score, const Tone &tone, int from, int to) {
+    if (score.notes.isNull())
+        return;
     const int ink[]{tone.ink.red(), tone.ink.green(), tone.ink.blue()};
     // Products of two parts from 0 to 255
     const auto times = [](int a, int b) { return (a * b + 127) / 255; };

@@ -1,5 +1,5 @@
 #include "shortsdialog.h"
-#include "exportdialog.h"
+#include "highlights.h"
 #include "opening.h"
 #include <QtConcurrent>
 
@@ -29,10 +29,10 @@ static QLabel *hintOf(const QString &text) {
     return hint;
 }
 
-ShortsDialog::ShortsDialog(QWidget *parent, Data d, const Plan &plan)
+ShortsDialog::ShortsDialog(QWidget *parent, Data d, const Plan &plan, const Make &make)
     : PartDialog(parent, plan.edit.shorts, Shorts::size, &Shorts::video, videoZoom, "shorts"), data(d),
       whole(upToMusic(plan)), shown(whole), painter(std::make_shared<Upright>(*d)),
-      part(new ExtentBox(d, whole)), rate(rateBox(plan.edit.fps)) {
+      part(new ExtentBox(d, whole)), boxes(Shorts::size, make) {
     setWindowTitle(say("Shorts動画", "Shorts video"));
     setAcceptDrops(true);
     pool.setMaxThreadCount(1);
@@ -194,6 +194,7 @@ void ShortsDialog::buildSettings(QVBoxLayout *layout) {
     addGround(layout);
     addFinale(layout);
     form = addSection(layout, say("出力する範囲", "Part to export"), "extent")->form;
+    addHighlights(form);
     form->addRow(part);
     part->changed = [this] {
         settings.extent = part->extent();
@@ -201,12 +202,60 @@ void ShortsDialog::buildSettings(QVBoxLayout *layout) {
     };
     part->released = [this] { settle(); };
     inputs.append([this] { part->set(settings.extent); });
-    addSetting(form, say("フレームレート", "Frame rate"), rate,
-               {[] { return QString("30 fps"); }, [this] { return rate->currentIndex() == 0; },
-                [this] { rate->setCurrentIndex(0); }});
-    connect(rate, &QComboBox::currentIndexChanged, this, [this] { showSettings(); });
-    addSection(layout, say("保存先", "Save as"), "place")->form->addRow(place);
+    form = addSection(layout, say("出力", "Export"), "place")->form;
+    for (const auto &[name, box, usual] : boxes.rows)
+        addSetting(form, name, box, usual);
+    boxes.changed = [this] { showSettings(); };
+    auto where = new QLabel(say("保存先", "Save as"));
+    where->setObjectName("field");
+    form->addRow(where, place);
     layout->addStretch();
+}
+
+// Parts of the piece that suit a Short, to begin with.
+void ShortsDialog::addHighlights(QFormLayout *form) {
+    const auto parts = Highlights(data->music, data->notes, whole.scoreDuration).best();
+    if (parts.isEmpty())
+        return;
+    auto heading = new QLabel(say("盛り上がる区間", "Lively parts"));
+    heading->setObjectName("field");
+    heading->setToolTip(
+        say("音の多さと強さ、リハーサルマークから選んだ、15〜60秒の候補です。左ほどおすすめです。",
+            "Parts of 15 to 60 seconds, found by how many notes there are, how loud they "
+            "are, and the rehearsal marks. The best one is at the left."));
+    form->addRow(heading);
+    auto row = new QHBoxLayout;
+    row->setSpacing(6);
+    for (const auto &each : parts) {
+        const int from = whole.intro + each.from, to = qMin(whole.intro + each.to, whole.musicEnd());
+        auto button = new QPushButton(timeText(from, false) + "〜" + timeText(to, false));
+        button->setObjectName("pick");
+        button->setCheckable(true);
+        button->setAutoDefault(false);
+        button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        QStringList why;
+        if (!each.mark.isEmpty())
+            why.append(say("リハーサルマーク「%1」から始まる", "begins with the rehearsal mark “%1”")
+                           .arg(each.mark));
+        if (each.dense)
+            why.append(say("音が多い", "many notes"));
+        if (each.loud)
+            why.append(say("音が強い", "loud notes"));
+        if (each.rises)
+            why.append(say("直前より盛り上がる", "livelier than what is before it"));
+        button->setToolTip(say("%1秒", "%1 seconds").arg(qRound((to - from) / 1000.)) +
+                           (why.isEmpty() ? QString() : "\n" + why.join(say("、", ", "))));
+        connect(button, &QPushButton::clicked, this, [this, from, to] {
+            part->pick(from, to);
+            player.seek(shown.from);
+            markHighlights(); // also when nothing has changed, since a click turns it off
+        });
+        highlights.append({button, from, to});
+        row->addWidget(button, 1);
+    }
+    for (auto i = parts.size(); i < 3; ++i) // the others keep their width
+        row->addStretch(1);
+    form->addRow(row);
 }
 
 void ShortsDialog::addVideo(QVBoxLayout *layout) {
@@ -222,20 +271,38 @@ void ShortsDialog::addVideo(QVBoxLayout *layout) {
 void ShortsDialog::addGround(QVBoxLayout *layout) {
     auto form = addSection(layout, say("背景", "Background"), "ground")->form;
     addChoice(form, say("種類", "Kind"),
-              {say("動画を拡大", "The video, enlarged"), say("動画の背景だけ", "Only its background")},
+              {say("動画を拡大", "The video, enlarged"), say("動画の背景だけ", "Only its background"),
+               say("縦長のビジュアライザー", "Visualizer in full height")},
               [](Shorts &s) -> int & { return s.behind; })
-        ->setToolTip(say("「動画の背景だけ」にすると、楽譜や鍵盤の拡大した影が入らず、すっきりします。",
-                         "Only its background leaves out the large shades of the notes and the keys."));
+        ->setToolTip(say(
+            "「動画の背景だけ」にすると、楽譜や鍵盤の拡大した影が入らず、すっきりします。\n"
+            "「縦長のビジュアライザー」では、画面いっぱいに音符を流し、出力する範囲で鳴る音域だけの"
+            "鍵盤を大きく表示します。\n見た目は、編集画面の「ビジュアライザー」と「ピアノ」に従います。",
+            "Only its background leaves out the large shades of the notes and the keys.\nThe "
+            "visualizer in full height lets the notes move through the whole picture, above large "
+            "keys that cover only the range of the exported part.\nIt looks as set under Visualizer "
+            "and Piano in the main window."));
+    score->setToolTip(say("音符の手前に、楽譜だけを細長く表示します。",
+                          "Shows a strip with only the score in front of the notes."));
+    connect(score, &QCheckBox::toggled, this, [this](bool on) {
+        if (updating)
+            return;
+        settings.score = on;
+        changed();
+    });
+    inputs.append([this] { score->setChecked(settings.score); });
+    form->addRow(score);
     enlarging.append(
         addNumber(form, say("ぼかし", "Blur"), {0, 100}, 5, [](Shorts &s) -> int & { return s.blur; }));
-    addNumber(form, say("濃さ", "Strength"), {0, 100}, 5, [](Shorts &s) -> int & { return s.strength; })
-        ->setToolTip(
-            say("下げるほど透明になり、紙の色に近づきます。",
-                "The lower, the more transparent it is, until only the colour of paper is left."));
+    still.append(addNumber(form, say("濃さ", "Strength"), {0, 100}, 5,
+                           [](Shorts &s) -> int & { return s.strength; }));
+    still.last()->setToolTip(
+        say("下げるほど透明になり、紙の色に近づきます。",
+            "The lower, the more transparent it is, until only the colour of paper is left."));
     enlarging.append(
         addNumber(form, say("拡大", "Zoom"), enlarged, 5, [](Shorts &s) -> int & { return s.zoom; }));
-    addNumber(form, say("明るさ", "Light"), {-Shorts::lightest, Shorts::lightest}, 2,
-              [](Shorts &s) -> int & { return s.light; });
+    still.append(addNumber(form, say("明るさ", "Light"), {-Shorts::lightest, Shorts::lightest}, 2,
+                           [](Shorts &s) -> int & { return s.light; }));
 }
 
 void ShortsDialog::addDecor(QVBoxLayout *layout) {
@@ -364,7 +431,7 @@ void ShortsDialog::openFinales() {
         const auto &design = finales()[i];
         auto shorts = settings;
         shorts.finale.design = i;
-        const auto plan = cut(whole, shorts, data->music);
+        const auto plan = cut(whole, shorts, *data);
         auto edit = whole.edit;
         edit.shorts = shorts;
         const int from = plan.outro ? plan.musicEnd() : plan.to - 1, last = plan.to - 1 - from;
@@ -384,7 +451,21 @@ void ShortsDialog::openFinales() {
     finaleList->open(finaleButton);
 }
 
+// The last card has no texts of its own, so there only the sound can be judged.
+void ShortsDialog::inspect(const Thumbnail::Spots &spots) {
+    const bool known = player.pos < shown.musicEnd();
+    if (inspected == settings && known <= placed)
+        return;
+    inspected = settings;
+    placed = known;
+    concerns->look([d = data, plan = shown, shorts = settings, spots] {
+        return concernsOf(*d, plan, shorts, spots);
+    });
+}
+
 void ShortsDialog::buildButtons(QVBoxLayout *layout) {
+    concerns->go = [this](int ms) { player.seek(ms); };
+    layout->addWidget(concerns);
     auto buttons = new QHBoxLayout;
     layout->addLayout(buttons);
     buttons->addStretch();
@@ -438,29 +519,40 @@ void ShortsDialog::dropEvent(QDropEvent *e) { templates->receive(templateIn(e));
 
 // The middle of the video sticks to the quarters of the picture.
 void ShortsDialog::moveThird(QPointF way, double reach) {
-    const auto stop = [&](int from, double by, int whole) {
-        return snapTo({{250}, {500}, {750}}, 500 + from * 10 + by * 1000 / whole, 0, 1,
+    const auto stop = [&](int middle, int from, double by, int whole) {
+        return snapTo({{250}, {500}, {750}}, (middle + from) * 10 + by * 1000 / whole, 0, 1,
                       reach * 1000 / whole);
     };
-    const auto x = stop(start.x, way.x(), size.width()), y = stop(start.y, way.y(), size.height());
+    const auto x = stop(50, start.x, way.x(), size.width()),
+               y = stop(settings.middle(), start.y, way.y(), size.height());
     settings.video.x = qBound(-100, qRound((x.at - 500) / 10.), 100);
-    settings.video.y = qBound(-100, qRound((y.at - 500) / 10.), 100);
+    settings.video.y = qBound(-100, qRound(y.at / 10. - settings.middle()), 100);
     canvas->setLines(x.line, y.line);
+}
+
+void ShortsDialog::markHighlights() {
+    const auto now = cut(whole, settings.extent, data->music);
+    for (const auto &[button, from, to] : std::as_const(highlights))
+        button->setChecked(now.from == from && now.to == to);
 }
 
 void ShortsDialog::refresh() {
     if (player.playing())
         player.pause();
-    shown = cut(whole, settings, data->music);
-    shown.edit.fps = fps(); // for going on by one frame
+    shown = cut(whole, settings, *data);
+    shown.edit.fps = make().fps; // for going on by one frame
     player.pos = qBound(shown.from, player.pos, shown.to - 1);
     follow();
     part->setTail(shown.outro);
+    markHighlights();
     auto first = usual();
     first.origin = settings.origin;
     templates->refresh(settings == first);
     for (auto box : enlarging)
         box->setEnabled(settings.behind == Shorts::Enlarged);
+    for (auto box : still)
+        box->setEnabled(!settings.tall());
+    score->setVisible(settings.tall());
     for (auto widget : finaleParts)
         widget->setEnabled(settings.finale.on());
     if (shown.to - shown.from > longest)
@@ -489,6 +581,7 @@ void ShortsDialog::draw() {
         painting = false;
         if (error.isEmpty()) {
             canvas->show(made, spots);
+            inspect(spots);
             if (full)
                 full->canvas->show(made);
         } else {

@@ -1,4 +1,5 @@
 #include "editor.h"
+#include "tempo.h"
 #include "lettering.h"
 #include "opening.h"
 #include <QtConcurrent>
@@ -307,6 +308,9 @@ void Editor::applyTheme() {
             min-width: 0; }
         QPushButton#icon:focus { border-color: @ink; }
         QPushButton#icon:checked { background: @chosen; }
+        QPushButton#pick { padding: 6px 4px; }
+        QPushButton#pick:checked { background: @chosen; border-color: @chosen; }
+        QPushButton#pick:focus { border-color: @ink; }
         QPushButton#play { padding: 6px; min-width: 46px; }
         QPushButton#play:enabled { background: @chosen; border-color: @chosen; }
         QPushButton#play:focus { border-color: @ink; }
@@ -551,6 +555,7 @@ static Edit tidied(const Edit &edit, const Plan &plan) {
 // Whether nothing differs but what an export does not use any more.
 static bool sameVideo(Edit a, const Edit &b) {
     a.fps = b.fps;
+    a.fine = b.fine;
     a.extent = b.extent;
     a.cover = b.cover;
     a.shorts = b.shorts;
@@ -570,6 +575,7 @@ void Editor::apply(const Edit &next, bool record) {
     if (record)
         remember();
     const int before = plan.intro;
+    follow(next.timing);
     plan = arrange(*data, next);
     edit = tidied(next, plan);
     timeline->letGo();
@@ -577,6 +583,15 @@ void Editor::apply(const Edit &next, bool record) {
         player.pos += plan.intro - before;
     player.pos = qBound(0, player.pos, plan.duration - 1);
     refresh();
+}
+
+// The score has the times of the audio if that has a tempo of its own.
+void Editor::follow(const Timing &timing) {
+    if (data->timing == timing)
+        return;
+    previewPool.waitForDone();
+    data = retimed(data, timing);
+    timeline->music = &data->music;
 }
 
 void Editor::remember() {
@@ -781,6 +796,7 @@ Edit Editor::unedited() const {
     result.ending = restyled(edit.ending, result.ending);
     result.cover = edit.cover;
     result.fps = edit.fps;
+    result.fine = edit.fine;
     result.extent = edit.extent;
     result.shorts = edit.shorts;
     result.caption = edit.caption;
@@ -943,8 +959,25 @@ void Editor::refresh() {
     updating = false;
     for (auto label : labels)
         label->check();
+    inspect();
     timeUpdate();
     draw();
+}
+
+// The page for the video tells what may be wrong with it.
+void Editor::inspect() {
+    if (!data || !videoPlace->isVisibleTo(panel))
+        return;
+    if (inspected.first.lock() == data && inspected.second == edit)
+        return;
+    inspected = {data, edit};
+    concerns->look(inspection(make()));
+}
+
+std::function<QList<Concern>()> Editor::inspection(const Make &make) const {
+    auto shown = cut(plan, edit.extent, data->music);
+    shown.edit.fine = make.fine;
+    return [d = data, shown] { return concernsOf(*d, shown); };
 }
 
 void Editor::timeUpdate() {

@@ -26,6 +26,12 @@ struct Gradient {
 };
 const QList<Gradient> &gradients();
 
+// What the music does to the ground: more or less light, degrees on the colour wheel, and
+// a trace of colour for a grey one.
+struct Mood {
+    double light = 0, turn = 0, tint = 0;
+    bool operator==(const Mood &) const = default;
+};
 // What lies behind the score, in the size of the picture.
 struct Ground {
     QImage image;
@@ -42,13 +48,26 @@ constexpr double hueOfGrey = 255;
 double greyness(const QColor &); // 1 for grey, 0 for what has a colour of its own
 // How far the key of the music has turned the colours, in degrees.
 double turnAt(const Music &, int scoreMs);
-// The mood at a time of the score, and what it makes of the upper rows of a ground.
-Mood moodOf(const Music &, const Backdrop &, bool dark, int scoreMs);
+// How much sounds at a time, from 0 to 1. It swells and goes slowly, and low notes count more.
+class Breath {
+  public:
+    explicit Breath(const QList<Note> &);
+    double at(double ms) const;
+    static QList<float> swells(const QList<Note> &); // before they are compared with each other
+    static constexpr int step = 20;                  // ms between two values
+    static constexpr double comes = .15, goes = .45, around = 1.5; // seconds
+
+  private:
+    QList<float> values;
+};
+// The mood at a time of the score, and what it makes of the upper rows of a ground. The sound is
+// what Breath tells.
+Mood moodOf(const Music &, const Backdrop &, bool dark, int scoreMs, double sound = 0);
 void follow(QImage &, const QColor &mean, const Mood &, int rows);
 
 // Prints a score, black on white, onto a picture between two rows. On a dark
 // ground black and white change places, and all other colours keep their hue. Images
-// in the score stay as they are.
+// in the score stay as they are. Nothing happens without a score.
 void print(QImage &picture, const Sheet &score, const Tone &, int from, int to);
 
 // The colours of the light that can be chosen. The first one is automatic, and the last one
@@ -59,11 +78,29 @@ struct Glow {
 };
 extern const std::array<Glow, Piano::colours> glows;
 namespace Glows {
-enum { White = 1, Gold = 2, Orange = 3, PaleOrange = 10, Beside = Piano::colours - 1 };
+enum { Automatic = 0, White = 1, Gold = 2, Orange = 3, PaleOrange = 10, Beside = Piano::colours - 1 };
 }
 // The colour of a light with this index for the accent of a background. The hands have hues
 // of their own, and the first one is the most important.
 Tint glowOf(int colour, const QColor &accent, int hand = 0);
+
+// The place of a key across a picture.
+struct KeyPlace {
+    double middle, width;
+    bool black;
+};
+// How wide and high a picture with a piano is, in its own pixels, and which keys it shows. The
+// usual one has all of them. Keys that are left out have a place beyond its sides.
+struct Room {
+    double wide = 1920, high = 1080;
+    int lowest = Note::lowest, highest = Note::highest; // both are white
+    static bool black(int key);
+    int whites() const;                              // between those two
+    double white() const { return wide / whites(); } // how wide one is
+    std::array<KeyPlace, 88> places() const;
+    bool shows(int key) const { return key >= lowest && key <= highest; }
+    bool operator==(const Room &) const = default;
+};
 
 // The piano at the lower edge with the light, the sparks and the smoke of its notes.
 // Everything follows from the time alone, so every frame can be drawn by itself.
@@ -71,7 +108,7 @@ class Keyboard {
   public:
     // Paints the keys at rest onto the ground, and a shade above them that lets
     // light be seen on a pale one.
-    Keyboard(const Piano &, const QList<Note> &, Ground &);
+    Keyboard(const Piano &, const QList<Note> &, Ground &, const Room & = {});
     // Paints one moment onto a picture, which shows the score in front of the one behind it:
     // the light falls between them. Its colour is turned by some degrees.
     void paint(QImage &, const QImage &behind, const Tone &, const Sheet &score, int ms, int scoreMs,
@@ -85,10 +122,8 @@ class Keyboard {
     void paintSolid(Ground &);
     void settle(Ground &) const;
     void makePuffs();
-    struct Key {
+    struct Key : KeyPlace {
         QPainterPath shape; // of what can be seen from above, held down if it has a height
-        double middle, width;
-        bool black;
     };
     struct Colour {
         float part[3];
@@ -119,8 +154,10 @@ class Keyboard {
 
     Piano piano;
     QList<Note> notes;
+    Room room;
+    double white; // the width of a white key
     int longest = 0;
-    double unit;              // pixels of the picture in one of 1920
+    double unit;              // pixels of the picture in one of the room
     double bare;              // 0 with the usual bar of light, 1 without one
     int width, top, from, to; // the keys begin at top; light falls between from and to
     std::array<Key, 88> keys;

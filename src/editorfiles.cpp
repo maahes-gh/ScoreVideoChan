@@ -1,5 +1,6 @@
 // The parts of the editor that deal with files, settings and background work.
 #include "editor.h"
+#include "tempo.h"
 #include "captiondialog.h"
 #include "exportdialog.h"
 #include "shortsdialog.h"
@@ -610,7 +611,7 @@ bool Editor::locateFiles(Project &opened) {
         e.piano.shift = 0;
     if (!e.audioPath.isEmpty() &&
         !locate(e.audioPath, say("移動した音声を選ぶ", "Find the moved audio"), audioFilter()))
-        e.audioStart = e.audioEnd = 0;
+        dropAudio(e, e.intro);
     for (auto file : {&e.cover.figure, &e.cover.picture})
         if (!allowed(*file))
             file->clear();
@@ -730,6 +731,7 @@ void Editor::open(QString file) {
                 dropMissing(e);
                 // As in the last video
                 e.fps = settings.value("fps").toInt() == 60 ? 60 : 30;
+                e.fine = settings.value("fine").toInt() == 2 ? 2 : 1;
                 e.opening.maker = settings.value("maker").toString();
                 e.opening.icon = settings.value("makerIcon").toString();
                 e.opening.shape = qBound(0, settings.value("makerShape").toInt(), int(Opening::Square));
@@ -738,8 +740,7 @@ void Editor::open(QString file) {
                 keptCards(e);
             }
             if (!audioError->isEmpty()) {
-                e.audioPath.clear();
-                e.audioStart = e.audioEnd = 0;
+                dropAudio(e, e.intro);
             }
             if (!midiError->isEmpty()) {
                 e.piano.midi.clear();
@@ -765,7 +766,7 @@ void Editor::showData(Data result, const Edit &e, const QString &path) {
     player.pause();
     player.load({});
     audioNote->clear();
-    data = result;
+    data = retimed(result, e.timing);
     project = path;
     video = upright = {};
     picture.clear();
@@ -864,6 +865,18 @@ bool Editor::noFfmpeg(std::function<void()> retry) {
                          std::move(retry));
 }
 
+Make Editor::make() const { return {edit.fps, edit.fine, settings.value("card").toBool()}; }
+
+void Editor::setMake(const Make &make) {
+    settings.setValue("fps", make.fps);
+    settings.setValue("fine", make.fine);
+    settings.setValue("card", make.card);
+    change([&](Edit &e) {
+        e.fps = make.fps;
+        e.fine = make.fine;
+    });
+}
+
 // A last look at the settings, which the page for the video has as well.
 void Editor::makeVideo() {
     if (!data || busy || exports->running(Exports::Usual))
@@ -877,14 +890,19 @@ void Editor::makeVideo() {
                            ? say("全体 (%1)", "Everything (%1)").arg(length)
                            : say("%1から%2まで (%3)", "%1 to %2 (%3)")
                                  .arg(timeText(from, false), timeText(to, false), length);
-    ExportDialog dialog(this, edit.fps, words, videoPlace->target());
+    ExportDialog dialog(this, make(), words, videoPlace->target());
     dialog.place->ask = videoPlace->ask;
     dialog.allowed = [this](const Target &target) { return writable(target); };
     dialog.chooseRange = [this] { showPage("video"); };
     dialog.place->changed = [&] { video = dialog.place->target(); };
+    dialog.concerns->go = [&](int ms) {
+        dialog.reject();
+        player.seek(ms);
+    };
+    dialog.boxes.changed = [&] { dialog.concerns->look(inspection(dialog.make())); };
+    dialog.boxes.changed();
     const bool go = dialog.exec() == QDialog::Accepted;
-    settings.setValue("fps", dialog.fps());
-    change([&](Edit &e) { e.fps = dialog.fps(); });
+    setMake(dialog.make());
     if (go)
         writeVideo();
 }
@@ -904,7 +922,8 @@ void Editor::writeVideo() {
                     cut(plan, edit.extent, data->music),
                     {},
                     tools(false).ffmpeg,
-                    videoPlace->target().file});
+                    videoPlace->target().file,
+                    make().card});
     video.agreed = false; // the next one asks again
     refresh();
 }
@@ -913,7 +932,7 @@ void Editor::makeShorts() {
     if (!data || busy || exports->running(Exports::Upright))
         return;
     player.pause();
-    ShortsDialog dialog(this, data, plan);
+    ShortsDialog dialog(this, data, plan, make());
     dialog.place->set(upright.file.isEmpty() ? Target{newFile("-shorts.mp4")} : upright);
     dialog.place->ask = [this](const QString &start) {
         return askVideo(say("Shorts動画の保存先", "Save Shorts video"), start);
@@ -924,22 +943,20 @@ void Editor::makeShorts() {
         if (noFfmpeg([] {}) || !writable(target))
             return false;
         upright.agreed = false; // the next one asks again
-        auto shown = cut(plan, dialog.result(), data->music);
-        shown.edit.fps = dialog.fps();
-        exports->start(
-            {Exports::Upright, data, shown, dialog.result(), tools(false).ffmpeg, target.file});
+        auto shown = cut(plan, dialog.result(), *data);
+        shown.edit.fps = dialog.make().fps;
+        shown.edit.fine = dialog.make().fine;
+        exports->start({Exports::Upright, data, shown, dialog.result(), tools(false).ffmpeg, target.file,
+                        dialog.make().card});
         return true;
     };
     dialog.exec();
-    settings.setValue("fps", dialog.fps());
+    setMake(dialog.make());
     playBar->refresh(); // the volume may be another one
     auto shorts = dialog.result();
     if (!shorts.named) // the texts still come from the score
         shorts.title = edit.shorts.title, shorts.subtitle = edit.shorts.subtitle;
-    change([&](Edit &e) {
-        e.fps = dialog.fps();
-        e.shorts = shorts;
-    });
+    change([&](Edit &e) { e.shorts = shorts; });
     keepFinale();
 }
 
@@ -1085,11 +1102,12 @@ void Editor::useMidi(const QString &path) {
         return;
     }
     previewPool.waitForDone(); // it may be reading them
-    data->midis[file] = notes;
+    concerns->settle();
+    addNotes(*data, file, notes);
     change([&](Edit &e) {
         e.piano.on = true;
         e.piano.midi = file;
-        e.piano.shift = matchNotes(data->notes, notes);
+        e.piano.shift = matchNotes((data->original ? data->original : data)->notes, notes);
     });
 }
 
@@ -1113,25 +1131,33 @@ void Editor::replaceAudio(const QString &path, bool reuse) {
             return Outcome{d, {}};
         },
         [=, this](Data) {
-            data->sounds[file] = *decoded;
+            concerns->settle(); // it may be reading them
+            addSound(*data, file, *decoded);
             audioNote->setText(
-                match->matched ? say("音量の変化から、開始位置を合わせました。",
-                                     "The start was aligned by loudness.")
-                               : say("自動では合わせられませんでした。「開始位置」を調整してください。",
-                                     "Automatic alignment did not work. Please adjust Start."));
+                !match->timing.isEmpty()
+                    ? say("テンポが楽譜と違うため、小節ごとに位置を合わせました(ずれは最大%1秒)。",
+                          "Its tempo is not that of the score, so every measure was aligned (by up to "
+                          "%1 seconds).")
+                          .arg(qAbs(match->drift) / 1000., 0, 'f', 1)
+                : match->matched ? say("音量の変化から、開始位置を合わせました。",
+                                       "The start was aligned by loudness.")
+                                 : say("自動では合わせられませんでした。「開始位置」を調整してください。",
+                                       "Automatic alignment did not work. Please adjust Start."));
             change([&](Edit &e) {
+                e = retimed(e, match->timing, plan.intro);
                 e.audioPath = file;
                 e.audioStart = match->start;
                 e.audioEnd = match->end;
             });
             if (!match->matched)
-                warn(say("音量の変化が楽譜の音と合いませんでした。\n別の曲か、テンポや構成の違う音源の"
-                         "可能性があります。\n最初に音が出る位置だけを合わせたので、再生しながら「開始位"
-                         "置」を調整してください。",
-                         "The loudness does not match the score.\nThis may be another piece, or "
-                         "audio with a different tempo or structure.\nOnly the first sound was "
-                         "aligned. Please play it and adjust Start."));
-            else if (qAbs(match->drift) > 150)
+                warn(say(
+                    "音量の変化が楽譜の音と合いませんでした。\n別の曲か、繰り返しなどの構成が違う音源の"
+                    "可能性があります。\n最初に音が出る位置だけを合わせたので、再生しながら「開始位"
+                    "置」を調整してください。",
+                    "The loudness does not match the score.\nThis may be another piece, or "
+                    "audio with a different structure, such as its repeats.\nOnly the first sound was "
+                    "aligned. Please play it and adjust Start."));
+            else if (match->timing.isEmpty() && qAbs(match->drift) > 150)
                 warn(say("曲の終わりまでに約%1秒ずれます。楽譜とテンポが違う可能性があります。\n"
                          "楽譜のテンポを音声に合わせてから、開き直してください。",
                          "The audio drifts by about %1 seconds by the end. Its tempo may differ from the "

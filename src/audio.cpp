@@ -1,9 +1,10 @@
-#include "score.h"
+#include "tempo.h"
 #include <cmath>
 
 // Matches an audio file against the audio rendered from the score by comparing
 // how the loudness rises and falls. Timbre, overall volume and leading silence
-// may differ; the tempo has to be the same.
+// may differ. If the tempo does too, the harmonies and the attacks are followed from one
+// measure to the next, see tempo.h.
 namespace {
 constexpr double floorDb = 60;
 
@@ -138,7 +139,7 @@ Best local(const Curve &a, const Curve &b, qint64 from, qint64 to, qint64 center
 } // namespace
 
 Match matchLoudness(const QVector<qint16> &reference, const QVector<qint16> &other, int rate,
-                    const Progress &prog) {
+                    const Progress &prog, const QList<int> &times) {
     auto length = [&](const QVector<qint16> &pcm) { return int(qint64(pcm.size()) * 1000 / rate); };
     Match m;
     m.length = length(other);
@@ -181,15 +182,38 @@ Match matchLoudness(const QVector<qint16> &reference, const QVector<qint16> &oth
     } else {
         m.start = int((first - level.begin()) - (refFirst - refLevel.begin())) * fine;
     }
+    // Attacks that line up everywhere have the tempo of the score.
+    if (constexpr int wanders = 60; times.size() > 1 && (m.score < .5 || qAbs(m.drift) > wanders)) {
+        auto found = trace(reference, other, rate, times, prog);
+        auto &points = found.timing.points;
+        if (found.score > Trail::enough && points.size() > 1) {
+            m.start = qRound(found.timing.at(0));
+            int most = 0, before = 0;
+            bool apart = false; // one place that is away from the others can be a mistake
+            for (auto &[score, sound] : points) {
+                sound -= m.start;
+                const int away = sound - score;
+                apart |= qMin(qAbs(away), qAbs(before)) > wanders && (away > 0) == (before > 0);
+                before = away;
+                if (qAbs(away) > qAbs(most))
+                    most = away;
+            }
+            m.matched = true;
+            m.score = qMax(m.score, found.score);
+            m.drift = apart ? most : 0;
+            if (apart)
+                m.timing = found.timing;
+        }
+    }
 
     // Let the last note ring until it fades out, but do not run into whatever
     // follows a long silence.
     const auto refLast = std::find_if(refLevel.rbegin(), refLevel.rend(), audible);
     const int lastMs = int(refLevel.rend() - refLast) * fine;
-    const int limit = qMin(m.length, qMax(0, m.start) + total + 15000);
+    const int limit = qMin(m.length, qMax(0, m.start) + int(m.timing.at(total)) + 15000);
     m.end = qMin(m.length, limit);
     int silent = 0;
-    for (int ms = qMax(0, m.start + lastMs); ms < limit; ms += fine) {
+    for (int ms = qMax(0, m.start + int(m.timing.at(lastMs))); ms < limit; ms += fine) {
         const auto i = size_t(ms / fine);
         silent = i < level.size() && audible(level[i]) ? 0 : silent + fine;
         if (silent >= 500) {
@@ -208,7 +232,7 @@ QString decodeAudio(Assets &a, const QString &file, const QString &ffmpeg, Progr
     if (!QFileInfo(file).isFile())
         throw say("音声ファイルが見つかりません。\n", "The audio file was not found.\n") + file;
     const auto wav =
-        a.temp.filePath("sound-" + QUuid::createUuid().toString(QUuid::WithoutBraces) + ".wav");
+        a.temp->filePath("sound-" + QUuid::createUuid().toString(QUuid::WithoutBraces) + ".wav");
     try {
         runTool(ffmpeg,
                 {"-v", "error", "-n", "-protocol_whitelist", "file,pipe", "-i", file, "-map", "0:a:0",
@@ -248,5 +272,8 @@ Match matchAudio(const Assets &a, const QString &wav, const QString &ffmpeg, Pro
     const auto reference = samples(a.audio, "reference");
     const auto other = samples(wav, "other");
     prog.percent = 70;
-    return matchLoudness(reference, other, rate, prog);
+    QList<int> times;
+    for (const auto &bar : (a.original ? *a.original : a).music.bars)
+        times.append(bar.ms);
+    return matchLoudness(reference, other, rate, prog, times);
 }

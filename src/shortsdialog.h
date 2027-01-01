@@ -1,9 +1,9 @@
 #pragma once
+#include "exportdialog.h"
 #include "extentbox.h"
 #include "fullscreen.h"
 #include "partdialog.h"
 #include "player.h"
-#include "savebox.h"
 #include "templatebar.h"
 #include "upright.h"
 
@@ -11,8 +11,8 @@
 class ShortsDialog : public PartDialog<Shorts> {
   public:
     // The plan is the whole one and also gives the settings.
-    ShortsDialog(QWidget *parent, Data, const Plan &);
-    int fps() const { return rate->currentIndex() ? 60 : 30; }
+    ShortsDialog(QWidget *parent, Data, const Plan &, const Make &);
+    Make make() const { return boxes.now(); }
     // Starts the export and tells whether it did.
     std::function<bool()> exportNow;
     SaveBox *const place = new SaveBox;
@@ -38,6 +38,8 @@ class ShortsDialog : public PartDialog<Shorts> {
     void addGround(QVBoxLayout *);
     void addDecor(QVBoxLayout *);
     void addFinale(QVBoxLayout *);
+    void addHighlights(QFormLayout *);
+    void markHighlights(); // the one that is chosen, if any
     void openFinales();
     void changeFinale(const std::function<void(Finale &)> &, Step = Single);
     Shorts usual() const; // the first settings with the present texts and the same part of the piece
@@ -50,9 +52,19 @@ class ShortsDialog : public PartDialog<Shorts> {
     FullScreen *full = nullptr; // while it is open
     std::shared_ptr<Upright> painter;
     ExtentBox *part;
-    ComboBox *rate;
+    void inspect(const Thumbnail::Spots &); // what may be wrong with the video
+    ConcernList *concerns = new ConcernList;
+    std::optional<Shorts> inspected; // in which they were found
+    bool placed = false;             // the places of the texts were known then
+    struct Highlight {
+        QPushButton *button;
+        int from, to; // ms of the whole video
+    };
+    QList<Highlight> highlights;
+    MakeBoxes boxes;
     TemplateBar *templates = new TemplateBar(Templates::Uprights);
-    QList<SpinBox *> enlarging; // means nothing without an enlarged video
+    QList<SpinBox *> enlarging, still; // mean nothing without an enlarged video or with moving notes
+    CheckBox *score = new CheckBox(say("楽譜を重ねる", "With the score"));
     QPushButton *finaleButton = new MenuButton;
     TileList *finaleList = nullptr;
     QWidgetList finaleParts; // mean nothing without a card

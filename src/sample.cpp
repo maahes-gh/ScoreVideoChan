@@ -61,7 +61,7 @@ void drawSystem(Page &page, double top, int variant) {
 const Data &example() {
     static const Data piece = [] {
         auto a = std::make_shared<Assets>();
-        a->temp.remove(); // there are no files
+        a->temp->remove(); // there are no files
         Page page;
         page.box = QRectF(0, 0, system.width(), 2 * system.height());
         page.svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 400'>";

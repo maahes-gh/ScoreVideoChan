@@ -1,5 +1,5 @@
 // The light of the notes above the piano, see keys.cpp for the piano itself. Lengths are in pixels of
-// a picture that is 1920 wide, times are in seconds.
+// the room, times are in seconds.
 #include "stage.h"
 #include <cmath>
 #include <emmintrin.h>
@@ -75,11 +75,11 @@ Keyboard::Colour Keyboard::lightOf(const QColor &color) {
     return {{float(parts[0] / most), float(parts[1] / most), float(parts[2] / most)}};
 }
 
-Keyboard::Keyboard(const Piano &p, const QList<Note> &n, Ground &ground)
-    : piano(p), notes(n), unit(ground.image.width() / 1920.), bare(qMax(0., 1 - p.bar / usual)),
-      width(ground.image.width()), accent(ground.accent) {
+Keyboard::Keyboard(const Piano &p, const QList<Note> &n, Ground &ground, const Room &r)
+    : piano(p), notes(n), room(r), white(room.white()), unit(ground.image.width() / room.wide),
+      bare(qMax(0., 1 - p.bar / usual)), width(ground.image.width()), accent(ground.accent) {
     auto &image = ground.image;
-    top = qRound((1080 - p.rows()) * unit);
+    top = qRound((room.high - p.rows()) * unit);
     from = qMax(0, top - qRound(reach * unit));
     to = p.solid ? image.height() : qMin(image.height(), top + qRound(spill * unit));
     // One more, because pixels are read four numbers at a time
@@ -107,11 +107,11 @@ void Keyboard::mixColours(double turn) {
     int count = 1;
     for (const auto &note : notes)
         count = qMax(count, note.hand + 1);
-    const bool white = piano.keys && glowOf(piano.colour, accent).chroma < .012;
+    const bool colourless = piano.keys && glowOf(piano.colour, accent).chroma < .012;
     for (int i = 0; i < count; ++i) {
         const int hand = piano.hands ? i : 0;
         auto tint = glowOf(piano.colour, accent, hand);
-        if (white)
+        if (colourless)
             tint = {.82, .05, hueOfGrey - 32. * (hand % 3)};
         const double hue = std::fmod(tint.hue + turn + 720, 360);
         paints.append(colourOf(Tint{.7, qMin(tint.chroma * .95, .13), hue}));
@@ -410,7 +410,7 @@ void Keyboard::motes(double time) {
         const auto any = [&](int which) { return chance(i, cycle, which + 60); };
         const double sway = (hills(i * 3.7, time * .22) - .5) * 90;
         const double shimmer = .6 + .4 * std::sin(time * (2 + 3 * any(1)) + i);
-        spot(any(2) * 1920 + sway, top / unit - 12 - part * (120 + 180 * any(3)), .8 + .9 * any(4),
+        spot(any(2) * room.wide + sway, top / unit - 12 - part * (120 + 180 * any(3)), .8 + .9 * any(4),
              lights[i % lights.size()], 1.1 * std::sin(part * std::numbers::pi) * shimmer);
     }
 }

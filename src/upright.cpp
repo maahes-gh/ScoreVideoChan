@@ -1,5 +1,6 @@
 // The upright video: the usual one with texts, in front of itself enlarged and blurred.
 #include "upright.h"
+#include "tempo.h"
 #include "designs.h"
 #include "lettering.h"
 #include "pace.h"
@@ -9,10 +10,21 @@ namespace {
 constexpr int wide = Shorts::size.width(), high = Shorts::size.height();
 constexpr double pixels = wide / W; // the designs count in those of a picture that is 1920 wide
 
-QRectF placeOf(const Shorts &shorts) {
-    const int width = wide * shorts.video.zoom / 100, height = width * 9 / 16;
+// So many rows of the video can be seen, of 1080.
+QRectF placeOf(const Shorts &shorts, int rows) {
+    const int width = wide * shorts.video.zoom / 100, height = width * rows / 1920;
     return QRectF(qRound(wide * (50 + shorts.video.x) / 100. - width / 2.),
-                  qRound(high * (50 + shorts.video.y) / 100. - height / 2.), width, height);
+                  qRound(high * (shorts.middle() + shorts.video.y) / 100. - height / 2.), width, height);
+}
+
+// Above the moving notes there is only the strip with the score, if there is one.
+int rowsOf(const Plan &plan, int act, const Shorts &shorts) {
+    if (!shorts.tall())
+        return 1080;
+    const auto part = plan.part(act);
+    return shorts.score && part.edit.printed() && plan.scenes.value(plan.span(act).first).count
+               ? part.stage - part.top
+               : 0;
 }
 
 // Automatic texts keep their distance from the video. Those that were moved do not
@@ -27,9 +39,10 @@ std::array<Text, 2> placeTexts(const Shorts &shorts, const QRectF &video) {
     const double between = title > 0 && subtitle > 0 ? Thumbnail::between : 0;
     std::array<double, 2> tops{video.bottom() + Upright::gap,
                                video.bottom() + Upright::gap + title + between};
-    if (shorts.place == Shorts::Around)
+    // Notes that move would make a text below the video hard to read.
+    if (shorts.place == Shorts::Around && !shorts.tall())
         tops = {video.top() - Upright::gap - title, video.bottom() + Upright::gap};
-    else if (shorts.place == Shorts::Above)
+    else if (shorts.place != Shorts::Below)
         tops = {video.top() - Upright::gap - subtitle - between - title,
                 video.top() - Upright::gap - subtitle};
     for (int i = 0; i < 2; ++i) {
@@ -45,9 +58,21 @@ std::array<Text, 2> placeTexts(const Shorts &shorts, const QRectF &video) {
     return texts;
 }
 
+// The moving notes come out from behind the score, or from below the texts at the top, so that
+// both can be read.
+double topOfFlow(const Shorts &shorts, const QRectF &video) {
+    if (!video.isEmpty())
+        return qBound(0., video.center().y(), high / 2.);
+    double top = 0;
+    for (const auto &text : placeTexts(shorts, video))
+        if (const auto &area = text.spot.area; !area.isEmpty() && area.center().y() < high / 2.)
+            top = qMax(top, area.bottom());
+    return top;
+}
+
 bool sameWords(const Shorts &a, const Shorts &b) {
-    return static_cast<const Wording &>(a) == b && a.place == b.place && a.video == b.video &&
-           a.ink == b.ink;
+    return static_cast<const Wording &>(a) == b && a.place == b.place && a.ink == b.ink &&
+           a.tall() == b.tall();
 }
 
 // The same picture lies behind the video although its texts or its place changed.
@@ -97,7 +122,8 @@ const QList<Motion> &decors() {
     return all;
 }
 
-Upright::Upright(const Assets &a) : data(a), renderer(a), store(std::make_unique<TitleCard::Store>()) {
+Upright::Upright(const Assets &a, int f)
+    : data(a), fine(f), renderer(a), store(std::make_unique<TitleCard::Store>()) {
     addFonts();
 }
 Upright::~Upright() = default;
@@ -107,7 +133,9 @@ Colours Upright::Light::colours(int chosen) const { return {tone(), accent, chos
 // The colours of the video in the last picture, or others for letters of the other kind.
 Upright::Light Upright::lightOf(const Plan &plan, int act, const Shorts &shorts) const {
     static const auto white = groundOf(Backdrop{}, {16, 9});
-    const auto &around = plan.edit.plain() ? white : *renderer.behind(act);
+    const auto &around = shorts.tall()       ? *on->setting->bare
+                         : plan.edit.plain() ? white
+                                             : *renderer.behind(act);
     bool dark = around.tone.dark;
     auto paper = around.tone.paper;
     if (shorts.ink != Backdrop::Automatic && dark != (shorts.ink == Backdrop::White)) {
@@ -119,9 +147,10 @@ Upright::Light Upright::lightOf(const Plan &plan, int act, const Shorts &shorts)
 }
 
 void Upright::prepareTexts(const Shorts &shorts, const Light &light) {
-    if (!on->texts.isNull() && sameWords(shorts, on->written) && light == on->writtenIn)
+    if (!on->texts.isNull() && sameWords(shorts, on->written) && light == on->writtenIn &&
+        on->place == on->writtenAt)
         return;
-    const auto placed = placeTexts(shorts, placeOf(shorts));
+    const auto placed = placeTexts(shorts, on->place);
     for (size_t i = 0; i < placed.size(); ++i)
         on->spots[i] = placed[i].spot;
     on->lines.clear();
@@ -134,11 +163,12 @@ void Upright::prepareTexts(const Shorts &shorts, const Light &light) {
             y += title.height;
         }
     }
-    on->texts = emptyLayer(Shorts::size);
+    on->texts = emptyLayer(size);
     QPainter painter(&on->texts);
-    paintText(painter, textLayer(placed, light.ink, Shorts::size), light.paper, .8);
+    paintText(painter, textLayer(placed, light.ink, size, fine), light.paper, .8, fine);
     on->written = shorts;
     on->writtenIn = light;
+    on->writtenAt = on->place;
 }
 
 void Upright::prepareGround(const QImage &video, const Backdrop &drop, const Shorts &shorts,
@@ -148,9 +178,9 @@ void Upright::prepareGround(const QImage &video, const Backdrop &drop, const Sho
     if (!on->ground.isNull() && same && sameGround(shorts, on->used) && paper == on->usedPaper)
         return;
     // The part of the video that fills the picture from its middle
-    const double scale = double(high) / video.height() * shorts.zoom / 100;
-    const QSize part(qMax(1, qRound(wide / scale)), qMax(1, qRound(high / scale)));
-    const auto middle = !again ? groundOf(drop, Shorts::size).image
+    const double scale = double(size.height()) / video.height() * shorts.zoom / 100;
+    const QSize part(qMax(1, qRound(size.width() / scale)), qMax(1, qRound(size.height() / scale)));
+    const auto middle = !again ? groundOf(drop, size).image
                                : video.copy(QRect(QPoint((video.width() - part.width()) / 2, //
                                                          (video.height() - part.height()) / 2),
                                                   part));
@@ -162,7 +192,7 @@ void Upright::prepareGround(const QImage &video, const Backdrop &drop, const Sho
         return shows < 1 ? qBound(0, qRound(value / (1 - shows)), 255) : 0;
     };
     on->ground =
-        softened(middle, Shorts::size, again ? shorts.blur / 100. * .03 * high : 0,
+        softened(middle, size, again ? shorts.blur / 100. * .03 * size.height() : 0,
                  QColor(mixed(paper.red()), mixed(paper.green()), mixed(paper.blue())), 1 - shows);
     on->source = video.cacheKey();
     on->used = shorts;
@@ -172,19 +202,29 @@ void Upright::prepareGround(const QImage &video, const Backdrop &drop, const Sho
 
 // Everything that lies still between the ground and the video.
 void Upright::prepareUnder(const Shorts &shorts, const Light &light) {
-    if (!on->under.isNull() && sameShapes(shorts, on->decorated) && light == on->decoratedIn)
+    if (!on->under.isNull() && sameShapes(shorts, on->decorated) && light == on->decoratedIn &&
+        on->place == on->decoratedAt)
         return;
-    on->under = emptyLayer(Shorts::size);
-    QPainter painter(&on->under);
-    painter.setRenderHint(QPainter::Antialiasing);
-    painter.save();
-    painter.scale(pixels, pixels);
-    decorate(painter, shorts, light);
-    painter.restore();
-    paintShadow(painter, shorts, placeOf(shorts));
-    paintRim(painter, shorts, light);
+    on->under = emptyLayer(size);
+    on->shapes = shorts.tall() ? emptyLayer(size) : QImage(); // the notes move between both
+    const auto draw = [&](QImage &layer, const auto &paint) {
+        QPainter painter(&layer);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.scale(fine, fine);
+        paint(painter);
+    };
+    draw(shorts.tall() ? on->shapes : on->under, [&](QPainter &painter) {
+        painter.scale(pixels, pixels);
+        decorate(painter, shorts, light);
+    });
+    if (!on->place.isEmpty())
+        draw(on->under, [&](QPainter &painter) {
+            paintShadow(painter, shorts, on->place);
+            paintRim(painter, shorts, light);
+        });
     on->decorated = shorts;
     on->decoratedIn = light;
+    on->decoratedAt = on->place;
 }
 
 void Upright::decorate(QPainter &painter, const Shorts &shorts, const Light &light) {
@@ -192,7 +232,7 @@ void Upright::decorate(QPainter &painter, const Shorts &shorts, const Light &lig
     const auto upper = [](const QRectF &box) {
         return QRectF(box.topLeft() / pixels, box.size() / pixels);
     };
-    const auto video = upper(placeOf(shorts)), title = upper(on->spots[Thumbnail::Title].area);
+    const auto video = upper(on->place), title = upper(on->spots[Thumbnail::Title].area);
     auto words = title;
     if (shorts.place != Shorts::Around)
         words |= upper(on->spots[Thumbnail::Subtitle].area);
@@ -270,7 +310,7 @@ void Upright::decorate(QPainter &painter, const Shorts &shorts, const Light &lig
 
 // Lies outside of the video, which is drawn over it.
 void Upright::paintRim(QPainter &painter, const Shorts &shorts, const Light &light) const {
-    const auto place = placeOf(shorts);
+    const auto &place = on->place;
     const double round = cornerOf(shorts, place);
     const auto colours = light.colours(shorts.colour);
     const auto around = [&](double far) {
@@ -319,35 +359,86 @@ void Upright::paintRim(QPainter &painter, const Shorts &shorts, const Light &lig
     }
 }
 
-QImage Upright::compose(const QImage &video, const Plan &plan, int act, const Shorts &shorts) {
+// The moving notes of an act over the whole height, above the keys that the part needs.
+QImage Upright::flow(const Plan &plan, const Shorts &shorts, const Now &now) {
+    auto &setting = *on->setting;
+    const int ms = now.ms - plan.intro;
+    setting.follow(data.music, ms);
+    const auto &ground = *setting.ground;
+    QImage image = ground.image;
+    if (shorts.decor) { // it must not hide the keys
+        QPainter painter(&image);
+        const int rows = plan.edit.piano.rows() * fine;
+        painter.setClipRect(image.rect().adjusted(0, 0, 0, -rows));
+        painter.drawImage(0, 0, on->shapes);
+    }
+    const double turn = plan.edit.piano.keys ? turnAt(data.music, ms) : 0;
+    if (const double share = Renderer::shareOf(now.ms, now.index, now.change); share > 0)
+        setting.visual->paint(image, ms, turn, share);
+    const auto lit = image;
+    setting.keyboard->paint(image, lit, ground.tone, {}, now.ms, ms, turn);
+    return image;
+}
+
+QImage Upright::compose(const QImage &video, const Plan &whole, int act, const Shorts &shorts,
+                        const Now &now) {
     if (on->act != act)
         on = &arounds[on == &arounds[0]];
     on->act = act;
-    const auto place = placeOf(shorts);
+    auto plan = whole.part(act);
+    const int rows = rowsOf(whole, act, shorts);
+    const auto place = on->place = placeOf(shorts, rows);
+    if (shorts.tall()) {
+        const int late = plan.intro + plan.edit.piano.shift;
+        const auto room = roomFor(notesOf(data, plan.edit.piano), plan.from - late,
+                                  qMin(plan.to, plan.musicEnd()) - late, Shorts::size);
+        plan.edit = standing(plan.edit, room);
+        if (!on->setting)
+            on->setting = std::make_unique<Setting>();
+        on->setting->prepare(data, size, plan.edit, topOfFlow(shorts, place), room);
+    }
     const auto light = lightOf(plan, act, shorts);
-    prepareGround(video, plan.edit.backdrop, shorts, light.paper);
+    if (!shorts.tall())
+        prepareGround(video, plan.edit.backdrop, shorts, light.paper);
     prepareTexts(shorts, light);
     on->spots[Thumbnail::Figure] = {place, shorts.video.zoom};
     found = on->spots;
-    QImage image = on->ground;
+    if (shorts.tall())
+        prepareUnder(shorts, light);
+    QImage image = shorts.tall() ? flow(plan, shorts, now) : on->ground;
     QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing);
-    if (shorts.frame || shorts.decor) {
+    if (shorts.tall()) { // the score comes and goes with the music
+        painter.setOpacity(Renderer::shareOf(now.ms, now.index, now.change));
+        painter.drawImage(0, 0, on->under);
+    } else if (shorts.frame || shorts.decor) {
         prepareUnder(shorts, light);
         painter.drawImage(0, 0, on->under);
     } else {
+        painter.save();
+        painter.scale(fine, fine);
         paintShadow(painter, shorts, place);
+        painter.restore();
     }
-    if (shorts.corner) {
-        const double round = cornerOf(shorts, place);
-        QBrush brush(video);
-        brush.setTransform(QTransform::fromTranslate(place.x(), place.y()));
+    const QRectF spot(place.topLeft() * fine, place.size() * fine);
+    auto strip = video;
+    if (shorts.tall() && rows) { // from the middle of the score
+        const double scale = video.width() / 1920.;
+        strip = video.copy(0, qRound((540 - rows / 2.) * scale), video.width(), qRound(rows * scale));
+    }
+    if (place.isEmpty()) {
+        // There is no score.
+    } else if (shorts.corner) {
+        const double round = cornerOf(shorts, spot);
+        QBrush brush(strip);
+        brush.setTransform(QTransform::fromTranslate(spot.x(), spot.y()));
         painter.setPen(Qt::NoPen);
         painter.setBrush(brush);
-        painter.drawRoundedRect(place, round, round);
+        painter.drawRoundedRect(spot, round, round);
     } else {
-        painter.drawImage(place.topLeft(), video);
+        painter.drawImage(spot.topLeft(), strip);
     }
+    painter.setOpacity(1);
     painter.drawImage(0, 0, on->texts);
     return image;
 }
@@ -355,22 +446,26 @@ QImage Upright::compose(const QImage &video, const Plan &plan, int act, const Sh
 QImage Upright::frame(const Plan &plan, const Shorts &shorts, int ms) {
     if (plan.outro > 0 && ms >= plan.musicEnd())
         return finale(plan, shorts, ms);
-    const auto video = renderer.frame(plan, ms, int(placeOf(shorts).width()));
-    // Without a piano, most pictures are the same as the one before.
-    if (!last.isNull() && video.cacheKey() == shown && shorts == shownWith)
-        return last;
     const auto change = plan.change(ms);
+    const Now now{ms, plan.index(ms), change};
+    const bool scoreless = shorts.tall() && !rowsOf(plan, plan.actOf(now.index), shorts);
+    const auto video = scoreless ? QImage()
+                                 : renderer.frame(shorts.tall() ? plan.scoreOnly() : plan, ms,
+                                                  int(placeOf(shorts, 0).width()) * fine);
+    // Without a piano, most pictures are the same as the one before.
+    if (!last.isNull() && !shorts.tall() && video.cacheKey() == shown && shorts == shownWith)
+        return last;
     const auto with = [&](int index) {
         const int act = plan.actOf(index);
-        return compose(video, plan.part(act), act, shorts);
+        return compose(video, plan, act, shorts, now);
     };
     if (change && plan.crosses(change)) { // what lies around the video fades
         const auto before = with(change.from);
         last = with(change.to);
         const Crossing fade;
-        Passage(fade, {}, double(ms - change.start) / change.length, high).draw(last, before);
+        Passage(fade, {}, double(ms - change.start) / change.length, size.height()).draw(last, before);
     } else {
-        last = with(plan.index(ms));
+        last = with(now.index);
     }
     shown = video.cacheKey();
     shownWith = shorts;
@@ -402,14 +497,14 @@ QImage Upright::finale(const Plan &plan, const Shorts &shorts, int ms) {
         leaving = {frame(plan, shorts, end), plan.edit, shorts, end};
     if (const auto &drop = plan.edit.look(plan.act(end)).backdrop;
         !behind.ground || !(behind.drop == drop))
-        behind = {drop, std::make_unique<Ground>(groundOf(drop, Shorts::size))};
+        behind = {drop, std::make_unique<Ground>(groundOf(drop, size))};
     const auto thumb = shorts.finale.picture ? poster(plan) : QImage();
     auto design = shorts.finale;
     if (!design.colour)
         design.colour = plan.edit.opening.colour;
     QImage card = behind.ground->image;
     QPainter drawing(&card);
-    drawing.scale(pixels, pixels);
+    drawing.scale(pixels * fine, pixels * fine);
     store->tidy();
     paintFinale(drawing, *store, design, shorts, qMax(0., seconds - comes * .45),
                 plan.outro / 1000. - comes * .45, behind.ground->tone, behind.ground->accent, thumb);
@@ -417,10 +512,10 @@ QImage Upright::finale(const Plan &plan, const Shorts &shorts, int ms) {
     found = {};
     if (part >= 1)
         return card;
-    QImage image(Shorts::size, QImage::Format_RGB32);
+    QImage image(size, QImage::Format_RGB32);
     QPainter painter(&image);
-    painter.drawImage(QPointF(0, -.22 * high * part), leaving.image);
+    painter.drawImage(QPointF(0, -.22 * size.height() * part), leaving.image);
     painter.fillRect(image.rect(), QColor::fromRgbF(0, 0, 0, float(.16 * part)));
-    painter.drawImage(QPointF(0, high * (1 - part)), card);
+    painter.drawImage(QPointF(0, size.height() * (1 - part)), card);
     return image;
 }
