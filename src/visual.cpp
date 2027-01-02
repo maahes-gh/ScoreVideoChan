@@ -1,10 +1,12 @@
 #include "visual.h"
+#include "lettering.h"
 #include "pace.h"
 #include <cmath>
 #include <numbers>
 
 namespace {
 constexpr double tau = 2 * std::numbers::pi;
+constexpr double smallest = 6.5; // pixels of letters that can be read
 constexpr double sparkling = 1.1, rippling = 2.6, twinkling = 2.4, bursting = 1.9; // seconds
 
 // A number from 0 to 1 that looks random but is always the same.
@@ -21,6 +23,21 @@ double flash(double since) { return since < 0 ? 0 : std::exp(-since / .32); }
 bool across(const Visual &visual) { // from side to side instead of up or down
     return visual.kind == Visuals::Roll || visual.kind == Visuals::Ribbons;
 }
+bool uses(const Visual &visual, VisualKind::Uses what) { return visuals()[visual.kind].uses & what; }
+
+// The bars end where they are struck or some way behind that. Where they just fall onto the keys
+// or leave the picture, nothing has to be done.
+Limit limitOf(const Visual &visual, double top, double edge, double now) {
+    constexpr double least = 50; // nothing ends at a hard edge in the middle of the picture
+    const double faint = visual.fade / 100.;
+    if (uses(visual, VisualKind::Strike))
+        return visual.strike || visual.fade ? Limit{edge, faint * (edge - top), -1} : Limit{};
+    if (!uses(visual, VisualKind::Reach) || (visual.reach == 100 && !visual.fade))
+        return {};
+    const double from = across(visual) ? now : edge, to = across(visual) ? 0 : top;
+    const double at = std::lerp(from, to, visual.reach / 100.);
+    return {at, qMax(visual.reach < 100 ? least : 0, faint * (from - at)), 1};
+}
 } // namespace
 
 const QList<VisualKind> &visuals() {
@@ -30,23 +47,23 @@ const QList<VisualKind> &visuals() {
         {"流れ落ちる帯", "Falling bars", "帯", "Bars",
          "音の長さの帯が上から落ち、鍵盤に届いたときに鳴ります。どの音を弾くかが分かりやすい定番です。",
          "Bars as long as their notes fall onto the keys. The classic that shows what to play.",
-         Width | Round | Lead | Surface},
+         Width | Round | Lead | Surface | Strike},
         {"光る帯", "Glowing bars", "帯", "Bars",
          "落ちてくる帯が柔らかく光り、鍵盤に届くと細かい粒が上へ舞います。",
          "The falling bars glow softly, and fine sparks fly up where they meet the keys.",
-         Width | Round | Lead | Surface},
+         Width | Round | Lead | Surface | Strike},
         {"縁取りの帯", "Outlined bars", "帯", "Bars",
          "中が透けたガラスのような帯です。縁だけが光り、背景がよく見えます。",
          "Bars like glass: only their edges shine, and the background stays in sight.",
-         Width | Round | Lead | Surface},
+         Width | Round | Lead | Surface | Strike},
         {"立ちのぼる帯", "Rising bars", "帯", "Bars",
          "弾いた音が鍵盤から帯になって伸び、上へ昇って消えます。",
          "What is played grows out of the keys as a bar, rises and fades.",
-         Width | Round | Lead | Surface},
+         Width | Round | Lead | Surface | Reach},
         {"ピアノロール", "Piano roll", "帯", "Bars",
          "帯が右から左へ流れます。高い音ほど上に並び、旋律の形が見えます。",
          "The bars run from right to left, high notes above low ones, so the tune has a shape.",
-         Width | Round | Lead | Surface},
+         Width | Round | Lead | Surface | Reach | Now},
         {"波紋", "Ripples", "光と図形", "Light and shapes",
          "しずくが落ち、音が鳴ると水面に波紋が広がります。静かな曲に合います。",
          "A drop falls, and a ripple spreads on the water as the note sounds. For quiet pieces.", 0},
@@ -67,13 +84,13 @@ const QList<VisualKind> &visuals() {
         {"水面に映る帯", "Bars over water", "帯", "Bars",
          "落ちてくる帯が水面に届き、ゆらめく姿が下に映ります。",
          "The falling bars meet a sheet of water, where their reflections waver.",
-         Width | Round | Lead | Surface},
+         Width | Round | Lead | Surface | Strike},
         {"桜の花びら", "Cherry blossoms", "光と図形", "Light and shapes",
          "音が鳴ると花が開き、花びらが風に乗って散ります。",
          "A blossom opens with every note, and the wind carries its petals away.", Clear},
         {"リボン", "Ribbons", "光と図形", "Light and shapes",
          "細い糸を束ねたリボンが、旋律と低音の動きをなぞって流れます。",
-         "Ribbons of fine threads follow the tune and the bass.", Width | Lead | Clear}};
+         "Ribbons of fine threads follow the tune and the bass.", Width | Lead | Clear | Reach | Now}};
     return all;
 }
 
@@ -97,9 +114,13 @@ Finish::Kind finishOf(const Visual &visual, bool dark) {
 
 Visualizer::Visualizer(const Visual &v, const Piano &p, const QList<Note> &n, const Music &music,
                        const Ground &ground, int upper, int lower, const Room &r)
-    : visual(v), piano(p), notes(n), bars(music.bars), accent(ground.accent), tone(ground.tone), room(r),
-      places(room.places()), unit(ground.image.width() / room.wide), top(upper), bottom(lower),
-      edge(visual.kind == Visuals::Mirrored ? std::lerp(top, bottom, .74) : bottom),
+    : visual(v), piano(p), notes(n), bars(music.bars), signatures(music.keys), accent(ground.accent),
+      tone(ground.tone), room(r), places(room.places()), unit(ground.image.width() / room.wide),
+      top(upper), bottom(lower),
+      floor(visual.kind == Visuals::Mirrored ? std::lerp(top, bottom, .74) : bottom),
+      edge(uses(visual, VisualKind::Strike) ? std::lerp(floor, top, visual.strike / 100.) : floor),
+      present(room.wide * (across(visual) ? visual.now : 50) / 100),
+      limit(limitOf(visual, top, edge, present)),
       works(std::make_unique<BarPainter>(BarPainter::Look{finishOf(visual, tone.dark),
                                                           visual.round / 100., visual.glow / 50.,
                                                           visual.pattern / 100., visual.gloss / 100.},
@@ -158,9 +179,14 @@ QList<Visualizer::Moment> Visualizer::between(double from, double to) const {
     return result;
 }
 
-QColor Visualizer::lineColour(double strength) const {
+bool hasRule(const Visual &visual) {
+    return visual.place != Visual::Behind && visual.kind != Visuals::Mirrored &&
+           (uses(visual, VisualKind::Strike) || uses(visual, VisualKind::Now));
+}
+
+QColor Visualizer::lineColour(int percent, double strength) const {
     auto colour = tone.dark ? QColor(Qt::white) : colourOf(Tint{.45, .03, tintOf(accent).hue});
-    colour.setAlphaF(float(qBound(0., visual.lines / 100. * strength, 1.)));
+    colour.setAlphaF(float(qBound(0., percent / 100. * strength, 1.)));
     return colour;
 }
 
@@ -349,8 +375,9 @@ void Visualizer::contact(const Moment &moment, double x, double y, double width)
                               true});
 }
 
+// The speed does not depend on where they are struck.
 double Visualizer::lengthOf(double seconds) const {
-    return seconds * (edge - top) / (visual.lead / 1000.);
+    return seconds * (floor - top) / (visual.lead / 1000.);
 }
 double Visualizer::heightOf(int key) const {
     const double margin = qMin(40., (bottom - top) * .06);
@@ -360,21 +387,23 @@ double Visualizer::heightOf(int key) const {
 // Thin lines at every C and F, and where a measure begins. They get fainter with the distance
 // from the place where the notes are struck, which gives the space behind them a depth.
 void Visualizer::grid(double ms) {
-    if (!visual.lines)
-        return;
     const bool across = ::across(visual);
-    const double near = across ? room.wide / 2 : edge, far = across ? room.wide : top;
-    const auto colour = lineColour(1);
+    const double near = across ? present : edge;
     const int thick = qMax(1, qRound(1.2 * unit));
-    const QRect all(0, upper, columns, qMin(lower, qRound(edge * unit)) - upper);
+    const double low = visual.kind == Visuals::Mirrored ? edge : bottom;
+    const QRect all(0, upper, columns, qMin(lower, qRound(low * unit)) - upper);
     // A painter would be slow with lines that change on their way.
-    const auto line = [&](double place, bool upright, double strength) {
+    const auto line = [&](double place, bool upright, const QColor &colour, double strength) {
+        if (strength <= 0)
+            return;
         const int first = qRound(place * unit - thick / 2.);
         const auto box =
             (upright ? QRect(first, all.top(), thick, all.height()) : QRect(0, first, columns, thick))
                 .intersected(all);
         const auto clear = [&](int pixel) {
-            const double away = qBound(0., qAbs((pixel + .5) / unit - near) / qAbs(far - near), 1.);
+            const double at = (pixel + .5) / unit;
+            const double far = !across ? top : at < near ? 0 : room.wide;
+            const double away = qBound(0., qAbs(at - near) / qAbs(far - near), 1.);
             return int(256 * qMin(1., colour.alphaF() * strength * (1.35 - 1.1 * Pace::calm(away))));
         };
         for (int y = box.top(); y <= box.bottom(); ++y) {
@@ -390,26 +419,188 @@ void Visualizer::grid(double ms) {
             }
         }
     };
-    for (int key = Note::lowest; key <= Note::highest; ++key) {
+    const auto pitch = lineColour(visual.lines, 1), measure = lineColour(visual.bars, 1);
+    for (int key = visual.lines ? Note::lowest : Note::highest + 1; key <= Note::highest; ++key) {
         const int step = key % 12;
         if (step != 0 && (step != 5 || across))
             continue;
         const auto &place = places[size_t(key - Note::lowest)];
         if (!across)
-            line(place.middle - place.width / 2, true, step ? .2 : .42);
+            line(place.middle - place.width / 2, true, pitch, step ? .2 : .42);
         else if (key >= lowest && key <= highest)
-            line((heightOf(key) + heightOf(key - 1)) / 2, false, .42);
+            line((heightOf(key) + heightOf(key - 1)) / 2, false, pitch, .42);
     }
+    const auto [from, to] = shown(ms);
+    const auto first = std::ranges::lower_bound(bars, int(from), {}, &Music::Bar::ms);
+    for (auto bar = first; visual.bars && bar != bars.end() && bar->ms <= to; ++bar) {
+        const double place = lineOf(*bar, ms);
+        line(place, across, measure, .5 * limit.share(place));
+    }
+    if (!visual.rule || !hasRule(visual))
+        return;
+    // Where the notes sound, fading towards both of its ends
+    const auto colour = paints[0].bright;
+    const int broad = qMax(1, qRound(2.4 * unit)), begins = qRound((across ? present : edge) * unit);
+    const QRect box = QRect(across ? QPoint(begins - broad / 2, upper) : QPoint(0, begins - broad),
+                            across ? QSize(broad, lower - upper) : QSize(columns, broad))
+                          .intersected(QRect(0, upper, columns, lower - upper));
+    const auto clear = [&](double part) {
+        return int(256 * visual.rule / 100. * Pace::calm(qMin(1., 5 * (1 - std::abs(2 * part - 1)))));
+    };
+    for (int y = box.top(); y <= box.bottom(); ++y)
+        for (int x = box.left(); x <= box.right(); ++x) {
+            const int much = clear(across ? (y - upper + .5) / (lower - upper) : (x + .5) / columns);
+            auto &out = (*canvas)[y][x];
+            const auto mix = [much](int a, int b) { return a + ((b - a) * much >> 8); };
+            out = qRgb(mix(qRed(out), colour.red()), mix(qGreen(out), colour.green()),
+                       mix(qBlue(out), colour.blue()));
+        }
+}
+
+std::pair<double, double> Visualizer::shown(double ms) const {
     const double lead = visual.lead;
-    const double from = visual.kind == Visuals::Rising || across ? ms - lead : ms,
-                 to = visual.kind == Visuals::Rising ? ms : ms + lead;
+    if (across(visual))
+        return {ms - lead * (visual.now / 50.), ms + lead * (2 - visual.now / 50.)};
+    return visual.kind == Visuals::Rising ? std::pair{ms - lead, ms} : std::pair{ms, ms + lead};
+}
+
+double Visualizer::lineOf(const Music::Bar &bar, double ms) const {
+    const double away = (bar.ms - ms) / 1000.;
+    if (across(visual))
+        return present + away * room.wide / (2. * visual.lead / 1000);
+    return edge - lengthOf(visual.kind == Visuals::Rising ? -away : away);
+}
+
+// ---------------------------------------------------------------- Numbers and names
+
+const QImage &Visualizer::label(const QString &text, double size, const QFont &face, const QColor &ink,
+                                const QColor &rim) {
+    const int pixels = qMax(1, qRound(size * unit));
+    const auto key = QString("%1/%2/%3").arg(text).arg(pixels).arg(ink.rgb());
+    if (const auto known = labels.object(key))
+        return *known;
+    auto font = face;
+    font.setPixelSize(pixels);
+    const QFontMetricsF metrics(font);
+    const int spare = qCeil(pixels * .4) + 1;
+    auto letters = emptyLayer(
+        {qCeil(metrics.horizontalAdvance(text)) + 2 * spare, qCeil(metrics.capHeight()) + 2 * spare});
+    QPainter pen(&letters);
+    pen.setFont(font);
+    pen.setPen(ink);
+    pen.drawText(QPointF(spare, letters.height() - spare), text);
+    pen.end();
+    auto image = new QImage(shadowOf(letters, rim, qMax(4.5, pixels * .3)));
+    QPainter own(image);
+    own.drawImage(0, 0, QImage(*image)); // twice as strong
+    own.drawImage(0, 0, letters);
+    own.end();
+    labels.insert(key, image);
+    return *image;
+}
+
+// The name stands at the end of the bar that comes first and stays there while the note sounds.
+void Visualizer::nameBar(const Bar &bar, double whole, double visible) {
+    if (!visual.names)
+        return;
+    const double wide = bar.flat ? whole : bar.box.width();
+    const double size = qMin(bar.flat ? bar.box.height() * .8 : qMin(wide * .62, whole * .9), 24.);
+    const double clear = bar.clear * (1 - bar.eaten) * Pace::calm(part(visible, .5 * size, 1.1 * size));
+    if (size * unit < smallest || clear < .02)
+        return;
+    const double far = qMin(.95 * size, whole / 2);
+    const auto at = bar.flat ? QPointF(bar.box.left() + far, bar.box.center().y())
+                    : visual.kind == Visuals::Rising
+                        ? QPointF(bar.box.center().x(), bar.box.top() + far)
+                        : QPointF(bar.box.center().x(), qMin(bar.box.bottom(), edge) - far);
+    const double left = clear * bar.limit.share(bar.flat ? at.x() : at.y());
+    tags.append({at, bar.seed, bar.flat ? qMin(2 * far, wide) : wide, size, left});
+}
+
+void Visualizer::write(QImage &image, double ms) {
+    if (!uses(visual, VisualKind::Lead) || (!visual.numbers && tags.isEmpty()))
+        return;
+    QPainter own(&image);
+    const auto put = [&](const QImage &picture, double left, double top, double clear) {
+        own.setOpacity(clear);
+        own.drawImage(QPoint(qRound(left), qRound(top)), picture);
+    };
+    own.setClipRect(0, upper, image.width(), lower - upper);
+    static constexpr std::array<std::array<const char *, 7>, 3> natural{
+        {{"C", "D", "E", "F", "G", "A", "B"},
+         {"ド", "レ", "ミ", "ファ", "ソ", "ラ", "シ"},
+         {"Do", "Re", "Mi", "Fa", "Sol", "La", "Si"}}};
+    static constexpr std::array steps{0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6}; // of the white key below
+    static constexpr std::array black{0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0};
+    // White letters on what is dark in its middle, dark ones on the rest
+    const auto made = finishOf(visual, tone.dark);
+    const bool pale = tone.dark && (made == Finish::Light || made == Finish::Glass);
+    const QColor ink = pale ? QColor(255, 255, 255) : colourOf(Tint{.25, .03, tintOf(accent).hue});
+    const QColor rim = pale ? QColor(0, 0, 0, 150) : QColor(255, 255, 255, 130);
+    QFont bold("Zen Kaku Gothic New");
+    bold.setWeight(QFont::Bold);
+    for (const auto &tag : std::as_const(tags)) {
+        const auto &note = notes[tag.index];
+        const auto key = std::ranges::upper_bound(signatures, note.ms, {}, &Music::Key::ms);
+        const bool flat = key != signatures.begin() && (key - 1)->fifths < 0;
+        const auto step = size_t(note.key % 12);
+        const bool between = black[step];
+        auto name =
+            QString::fromUtf8(natural[size_t(visual.names - 1)][size_t(steps[step] + (between && flat))]);
+        if (between)
+            name += flat ? u'♭' : u'♯';
+        auto &width = widths[name];
+        if (width <= 0) {
+            auto large = bold;
+            large.setPixelSize(64);
+            width = QFontMetricsF(large).horizontalAdvance(name) / 64;
+        }
+        const double size = qMin(tag.size, .96 * tag.room / width);
+        if (size * unit < smallest)
+            continue;
+        const auto &picture = label(name, size, bold, ink, rim);
+        put(picture, tag.at.x() * unit - picture.width() / 2., tag.at.y() * unit - picture.height() / 2.,
+            tag.clear);
+    }
+    tags.clear();
+    if (!visual.numbers)
+        return;
+    const bool sideways = across(visual), up = visual.kind == Visuals::Rising;
+    const double size = 25. * visual.numberSize / 100, gap = .3 * size, high = .72 * size + 2 * gap;
+    if (!sideways) // it goes on behind the edge, like the bars
+        own.setClipRect(0, upper, image.width(), qRound(edge * unit) - upper);
+    auto [from, to] = shown(ms);
+    if (!sideways && !up)
+        from -= 1000 * high / qMax(1., lengthOf(1));
     const auto first = std::ranges::lower_bound(bars, int(from), {}, &Music::Bar::ms);
     for (auto bar = first; bar != bars.end() && bar->ms <= to; ++bar) {
-        const double away = (bar->ms - ms) / 1000.;
-        if (across)
-            line(room.wide / 2 + away * room.wide / (2 * lead / 1000), true, .5);
+        const bool wanted = visual.numbers == Visual::Every   ? true
+                            : visual.numbers == Visual::Fours ? bar->number % 4 == 1
+                                                              : bar->number % 5 == 0;
+        if (bar->number <= 0 || !wanted)
+            continue;
+        const double place = lineOf(*bar, ms);
+        const auto &picture = label(QString::number(bar->number), size, QFont("Questrial"), tone.ink,
+                                    tone.dark ? QColor(0, 0, 0, 170) : QColor(255, 255, 255, 190));
+        const double spare = qCeil(qMax(1, qRound(size * unit)) * .4) + 1; // the rim around it
+        // As deep as the lines, and gone when the bars are
+        const double far = sideways ? (place < present ? place : room.wide - place) /
+                                          qMax(1., place < present ? present : room.wide - present)
+                                    : 1 - qBound(0., (edge - place) / (edge - top), 1.);
+        double clear = std::lerp(.5, .95, Pace::calm(qBound(0., far, 1.))) *
+                       limit.share(sideways ? place : qMin(place, edge));
+        if (up)
+            clear *= Pace::calm(part(edge - place, 0, high));
+        else if (!sideways)
+            clear *= 1 - Pace::calm(part(place - edge, 0, high));
+        // It stands in the corner of its own measure.
+        if (sideways)
+            put(picture, (place + gap + 4) * unit - spare,
+                (bottom - gap - 4) * unit + spare - picture.height(), clear);
         else
-            line(edge - lengthOf(visual.kind == Visuals::Rising ? -away : away), false, .5);
+            put(picture, 16 * unit - spare,
+                qRound(place * unit) + (up ? gap * unit - spare : spare - gap * unit - picture.height()),
+                clear);
     }
 }
 
@@ -424,7 +615,8 @@ Bar Visualizer::barOf(const Moment &moment) const {
                     : moment.over > 0 ? std::exp(-moment.over / .16)
                                       : 1.,
             .loud = .7 + .3 * loudOf(note),
-            .seed = moment.index};
+            .seed = moment.index,
+            .limit = limit};
 }
 
 void Visualizer::falling(double ms) {
@@ -453,6 +645,7 @@ void Visualizer::falling(double ms) {
             bar.box = {place.middle - wide / 2, high, wide, low - high};
             bar.contact = edge;
             bar.tip = edge + lengthOf(moment.since);
+            nameBar(bar, lengthOf((note.end - note.ms) / 1000.) - 2.5, qMin(low, edge) - qMax(high, top));
             works->bars.append(bar);
         }
     for (const auto &moment : std::as_const(seen)) {
@@ -478,13 +671,14 @@ void Visualizer::rising(double ms) {
             const double high = bottom - lengthOf(moment.since),
                          low = bottom - lengthOf(qMax(0., moment.over)) - 2.5;
             // On its way up it dissolves.
-            const double way = part(bottom - (high + low) / 2, 0, bottom - top);
+            const double way = part(bottom - (high + low) / 2, 0, (bottom - top) * visual.reach / 100.);
             auto bar = barOf(moment);
             bar.box = {place.middle - wide / 2, high, wide, qMax(2., low - high)};
             bar.contact = bottom;
             bar.tip = high;
             bar.clear *= 1 - .5 * Pace::leave(way);
             bar.eaten = moment.over > 0 ? .85 * part(way, .25, 1) : 0;
+            nameBar(bar, lengthOf((note.end - note.ms) / 1000.) - 2.5, qMin(low, bottom) - high);
             works->bars.append(bar);
         }
     for (const auto &moment : std::as_const(seen)) {
@@ -496,15 +690,16 @@ void Visualizer::rising(double ms) {
 
 void Visualizer::roll(double ms) {
     grid(ms);
-    const double lead = visual.lead, speed = room.wide / (2 * lead); // pixels in a ms
-    const double now = room.wide / 2;
+    const double speed = room.wide / (2. * visual.lead); // pixels in a ms
     const double row = (bottom - top) / (highest - lowest + 1);
-    auto seen = between(ms - lead, ms + lead);
+    const auto [from, to] = shown(ms);
+    auto seen = between(from, to);
     for (auto &moment : seen) {
         const auto &note = notes[moment.index];
         moment.since = (ms - note.ms) / 1000;
         moment.over = (ms - note.end) / 1000;
-        const double left = now + (note.ms - ms) * speed, right = now + (note.end - ms) * speed - 2;
+        const double left = present + (note.ms - ms) * speed,
+                     right = present + (note.end - ms) * speed - 2;
         // A note that is struck swells for a moment.
         const double swell = moment.since < 0 ? 0 : .35 * Pace::swing(part(moment.since, 0, .5));
         const double high = qBound(3., row * visual.width / 80., 46.) * (1 + swell);
@@ -512,16 +707,17 @@ void Visualizer::roll(double ms) {
         auto bar = barOf(moment);
         bar.box = {left, y - high / 2, qMax(4., right - left), high};
         bar.flat = true;
-        bar.contact = now;
+        bar.contact = present;
         bar.tip = left;
         bar.clear *= (.5 + .5 * part(moment.since, -.02, .05)) *
                      (moment.over > 0 ? 1 - .35 * Pace::calm(part(moment.over, 0, 1.2)) : 1);
+        nameBar(bar, right - left, right - left);
         works->bars.append(bar);
     }
     for (const auto &moment : std::as_const(seen)) {
         const double y = heightOf(notes[moment.index].key);
-        contact(moment, now, y, 22);
-        sparksOf(moment, now, y);
+        contact(moment, present, y, 22);
+        sparksOf(moment, present, y);
     }
 }
 
@@ -708,13 +904,13 @@ void Visualizer::wheel(double ms) {
         return middle + QPointF(std::sin(angle), -std::cos(angle)) * far;
     };
     for (const double far : {.62, 1.})
-        ring(middle, radius * far, radius * far, qMax(1 / unit, 1.4), lineColour(.5));
+        ring(middle, radius * far, radius * far, qMax(1 / unit, 1.4), lineColour(visual.lines, .5));
     QFont font("Questrial");
     font.setPixelSize(qMax(6, qRound(radius * .075 * unit)));
     painter->setFont(font);
     static constexpr std::array names{"C", "G", "D", "A", "E", "B", "F♯", "D♭", "A♭", "E♭", "B♭", "F"};
     if (visual.lines) {
-        painter->setPen(lineColour(1.6));
+        painter->setPen(lineColour(visual.lines, 1.6));
         for (size_t i = 0; i < names.size(); ++i) {
             const double angle = double(i) * tau / 12;
             const auto at = middle + QPointF(std::sin(angle), -std::cos(angle)) * radius * 1.13;
@@ -860,7 +1056,7 @@ void Visualizer::reflect(QImage &image, const QImage &before, double seconds) co
         }
     });
     // The far shore is a thin line that fades towards both sides.
-    const auto line = lineColour(1.6);
+    const auto line = lineColour(visual.lines, 1.6);
     for (int y = shore; y < qMin(last, shore + qMax(1, qRound(1.5 * unit))); ++y)
         for (int x = 0; x < width; ++x) {
             const double side = 1 - std::abs(2. * x / width - 1);
@@ -1025,17 +1221,20 @@ void Visualizer::makeThreads() {
 void Visualizer::ribbons(double ms) {
     grid(ms);
     constexpr int fibres = 26;
-    const double speed = room.wide / (2. * visual.lead), now = room.wide / 2;
+    const double speed = room.wide / (2. * visual.lead);
+    // -1 where it ends on the left, 0 where it sounds and 1 at the right end
+    const double behind = present * visual.reach / 100., ahead = room.wide - present;
+    const auto sideOf = [&](double x) { return (x - present) / (x < present ? behind : ahead); };
     const double row = (bottom - top) / (highest - lowest + 1);
     const double broad = qBound(24., row * 3.4, 84.) * visual.width / 80.;
     for (const auto &[hand, line] : std::as_const(threads)) {
         const auto &paint = paints[hand];
         const double opaque = (tone.dark ? .28 : .32) * (1 - .8 * visual.clear / 100);
         inParts(0, columns, [&](int first, int last) {
-            auto at =
-                std::ranges::upper_bound(line, ms + ((first + .5) / unit - now) / speed, {}, &Thread::ms);
+            auto at = std::ranges::upper_bound(line, ms + ((first + .5) / unit - present) / speed, {},
+                                               &Thread::ms);
             for (int x = first; x < last; ++x) {
-                const double place = (x + .5) / unit, time = ms + (place - now) / speed;
+                const double place = (x + .5) / unit, time = ms + (place - present) / speed;
                 while (at != line.end() && at->ms <= time)
                     ++at;
                 // It comes out of nothing before the first note and ends behind the last one.
@@ -1054,9 +1253,9 @@ void Visualizer::ribbons(double ms) {
                 const double soon = at == line.end() ? 9 : (after.ms - time) / 1000;
                 const double heard = at == line.begin() ? 0 : 1 - Pace::calm(part(quiet, .6, 1.8));
                 const double strength = qMax(heard, 1 - Pace::calm(part(soon, .2, 1)));
-                const double side = (place - now) / now; // -1 at the left end, 1 at the right one
+                const double side = sideOf(place);
                 const double coming = .62 * (1 - Pace::calm(qMax(0., side))) + .05,
-                             gone = 1 - Pace::leave(qMax(0., -side));
+                             gone = 1 - Pace::leave(qBound(0., -side, 1.));
                 const double clear =
                     strength * opaque * std::lerp(gone, coming, Pace::calm(part(side, -.03, .03)));
                 if (clear < .01)
@@ -1111,13 +1310,13 @@ void Visualizer::ribbons(double ms) {
         });
     }
     // Every note is a bead, also those between the two ribbons.
-    auto seen = between(ms - visual.lead, ms + visual.lead * .8);
+    auto seen = between(shown(ms).first, std::lerp(ms, shown(ms).second, .8));
     for (auto &moment : seen) {
         const auto &note = notes[moment.index];
         moment.since = (ms - note.ms) / 1000;
         moment.over = (ms - note.end) / 1000;
-        const double x = now + (note.ms - ms) * speed, y = heightOf(note.key), side = (x - now) / now;
-        if (x < -20 || x > room.wide)
+        const double x = present + (note.ms - ms) * speed, y = heightOf(note.key), side = sideOf(x);
+        if (x < present - behind - 20 || x > room.wide)
             continue;
         const double clear = side > 0 ? .5 * (1 - Pace::calm(side)) : 1 - Pace::calm(-side);
         const double size = (moment.since < 0 ? 2.4
@@ -1195,6 +1394,7 @@ void Visualizer::paint(QImage &image, int ms, double turn, double share) {
     works->paint(image, upper, wet ? qRound(edge * unit) : lower, at / 1000);
     if (wet)
         reflect(image, before, at / 1000);
+    write(image, at);
     inParts(0, soft, [&](int first, int last) {
         for (int y = first; y < last; ++y) {
             const int now = qRound(256 * share * Pace::calm(qMin(1., (y + .5) / qMax(1., 90 * unit))));

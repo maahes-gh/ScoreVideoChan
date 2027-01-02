@@ -229,6 +229,19 @@ struct Flow {
     bool waits() const { return on || grows; } // so that every moment looks different
     bool operator==(const Flow &) const = default;
 };
+// An image of the user that lies over the background.
+struct Overlay {
+    static constexpr Range zooms{10, 400}, moves{-100, 100};
+    QString picture;  // empty without one
+    int blend = 0;    // index in blends()
+    int opacity = 50; // percent
+    enum Fit { Fill, Whole, Tiles };
+    int fit = Fill;
+    int zoom = 100, x = 0, y = 0; // percent, the place is that of its middle
+    int blur = 0, rim = 0;        // percent, the rim is where it fades out at its edges
+    bool on() const { return !picture.isEmpty(); }
+    bool operator==(const Overlay &) const = default;
+};
 // What lies behind the score in the video.
 struct Backdrop {
     static constexpr int paper = -1;
@@ -245,7 +258,9 @@ struct Backdrop {
     // Whether the notes that sound make it lighter, low and loud ones most, and how much
     bool sounds = false;
     int breath = 40;
-    bool blank() const { return mesh == paper && picture.isEmpty(); }
+    Overlay over;
+    bool bare() const { return mesh == paper && picture.isEmpty(); } // below the image on top
+    bool blank() const { return bare() && !over.on(); }
     bool moving() const { return dynamics || keys || sounds; }
     bool operator==(const Backdrop &) const = default;
 };
@@ -269,20 +284,38 @@ struct Piano {
 };
 // The notes as shapes that move above the keys, see visual.h.
 struct Visual {
-    static constexpr Range shares{20, 75}, leads{1000, 8000}, widths{30, 130};
+    static constexpr Range shares{20, 75}, leads{750, 12000}, widths{30, 130};
     static constexpr int usual = 2;      // for a piece without a score
     int kind = 0;                        // index in visuals(), 0 leaves it out
     enum Place { Below, Behind, Alone }; // seen from the score, which is left out if it is alone
     int place = Below;
     int share = 45;  // of the height above the keys, in percent, if it is below the score
-    int lead = 3000; // ms that a note needs for its way
-    int width = 80;  // percent of a key
-    int round = 60;  // of the corners
-    int glow = 50, trace = 50, lines = 30; // percent, the light, the sparks and the lines behind
+    int lead = 3000; // ms that a note needs for its way, which is shown as a speed in percent
+    static constexpr Range speeds{25, 400};
+    static int leadOf(int speed) { return qRound(300000. / speed); }
+    int speed() const { return qRound(300000. / lead); }
+    int width = 80;                        // percent of a key
+    int round = 60;                        // of the corners
+    int glow = 50, trace = 50, lines = 30; // percent, the light, the sparks and the lines of pitches
     int finish = 0; // index in finishes(), of what the bars are made, 0 goes with the kind
     static constexpr Range surfaces{0, 200};
     int pattern = 100, gloss = 100; // percent of what the finish has
     int clear = 0;                  // percent, lets the background through
+    // Where the notes go away, all in percent
+    static constexpr Range strikes{0, 60}, reaches{20, 100}, nows{10, 90};
+    int strike = 0;  // how high above the keys those that fall sound and vanish
+    int reach = 100; // how far the others get after they sounded
+    int now = 50;    // where in the width those that run sideways sound
+    int fade = 0;    // over which part of their way they grow faint before that
+    int rule = 0;    // the line where they sound
+    // What helps to read them
+    int bars = 30; // percent, the lines where the measures begin
+    enum Numbers { Unnumbered, Every, Fours, Fives };
+    int numbers = Unnumbered; // at those lines
+    static constexpr Range sizes{60, 250};
+    int numberSize = 100;
+    enum Names { Nameless, Letters, Syllables, Solfege }; // C, ド, Do
+    int names = Nameless;                                 // on the bars
     bool on() const { return kind > 0; }
     bool operator==(const Visual &) const = default;
 };

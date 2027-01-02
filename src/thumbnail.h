@@ -196,6 +196,8 @@ class Thumbnail {
 
 // Reads an image so that it fills a picture. The rest is cut off evenly.
 QImage readBackground(const QString &, QSize = Thumbnail::size);
+// Reads one that may be transparent, as it is.
+QImage readOverlay(const QString &);
 
 // A line that a dragged box may stop at, in tenths of a percent of the picture.
 struct Guide {

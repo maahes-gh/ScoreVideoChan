@@ -186,6 +186,11 @@ QImage readBackground(const QString &path, QSize size) {
     return result;
 }
 
+QImage readOverlay(const QString &path) {
+    return readPicture(path,
+                       say("重ねる画像を読み込めません。\n", "The image on top could not be read.\n"));
+}
+
 QImage readFigure(const QString &path) {
     const auto image = readPicture(
         path, say("立ち絵の画像を読み込めません。\n", "The character image could not be read.\n"));

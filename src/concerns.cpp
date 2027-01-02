@@ -200,17 +200,25 @@ static void inspectPictures(QList<Concern> &found, const Plan &plan) {
     for (int act = 0; act < plan.acts(); ++act) {
         const auto &drop = plan.edit.look(act).backdrop;
         const int start = plan.actStart(act);
-        if (drop.picture.isEmpty() || drop.blur > 20 || seen.contains(drop.picture) || start >= plan.to ||
-            plan.actEnd(act) <= plan.from)
+        if (start >= plan.to || plan.actEnd(act) <= plan.from)
             continue;
-        seen.append(drop.picture);
-        const auto size = QImageReader(drop.picture).size();
-        if (size.isValid() && qMin(size.width(), size.height() * 16 / 9) * 2 < width)
-            found.append({Concern::Coarse, qMax(plan.from, start),
-                          say("背景の画像(%1×%2)が動画より小さいため、ぼやけて見えます。",
-                              "The background image (%1×%2) is smaller than the video and looks blurred.")
-                              .arg(size.width())
-                              .arg(size.height())});
+        const auto inspect = [&](const QString &file, int blur, int zoom, const QString &words) {
+            if (file.isEmpty() || blur > 20 || seen.contains(file))
+                return;
+            seen.append(file);
+            const auto size = QImageReader(file).size();
+            if (size.isValid() && qMin(size.width(), size.height() * 16 / 9) * 200 / zoom < width)
+                found.append({Concern::Coarse, qMax(plan.from, start),
+                              words.arg(size.width()).arg(size.height())});
+        };
+        inspect(drop.picture, drop.blur, 100,
+                say("背景の画像(%1×%2)が動画より小さいため、ぼやけて見えます。",
+                    "The background image (%1×%2) is smaller than the video and looks blurred."));
+        // Small ones are meant to be small, unless they fill everything.
+        if (drop.over.fit == Overlay::Fill && drop.over.opacity)
+            inspect(drop.over.picture, drop.over.blur, drop.over.zoom,
+                    say("重ねる画像(%1×%2)が動画より小さいため、ぼやけて見えます。",
+                        "The image on top (%1×%2) is smaller than the video and looks blurred."));
     }
 }
 

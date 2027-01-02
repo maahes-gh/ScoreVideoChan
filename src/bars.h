@@ -15,6 +15,18 @@ struct Finish {
 const QList<Finish> &finishes();
 
 // Everything is counted in a picture that is 1920 wide.
+// Where something ends for the eye, and over which length it grows faint before that
+struct Limit {
+    double at = 0, soft = 0;
+    int side = 0; // 1 if it is seen behind the place, -1 before it, 0 everywhere
+    double share(double place) const {
+        const double inside = (place - at) * side;
+        if (side == 0 || inside >= soft)
+            return 1;
+        const double part = inside <= 0 ? 0 : inside / soft;
+        return part * part * (3 - 2 * part);
+    }
+};
 struct Bar {
     QRectF box;
     bool flat = false;  // it runs from side to side
@@ -28,6 +40,7 @@ struct Bar {
     double eaten = 0;  // the part that has dissolved
     double loud = 1;
     int seed = 0;
+    Limit limit; // along it
 };
 // A grain of light that leaves a streak
 struct Spark {

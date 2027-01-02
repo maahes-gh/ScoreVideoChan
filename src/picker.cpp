@@ -1,7 +1,11 @@
 #include "picker.h"
 #include "passage.h"
 
-Picker::Picker(Gallery::Kind k, const QList<Choice> &before) : kind(k), fixed(before) {
+Picker::Picker(Gallery::Kind k, const QList<Choice> &before, const QString &name)
+    : kind(k), title(!name.isEmpty()                ? name
+                     : kind == Gallery::Transitions ? say("トランジション", "Transition")
+                                                    : say("背景", "Background")),
+      fixed(before) {
     auto layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(8);
@@ -62,13 +66,10 @@ Choice Picker::choiceOf(const QString &file) const {
 
 void Picker::open() {
     if (!list) {
-        list =
-            new TileList(this,
-                         kind == Gallery::Transitions ? say("トランジションの一覧", "List of transitions")
-                                                      : say("背景の一覧", "List of backgrounds"),
-                         kind == Gallery::Transitions ? say("マウスを重ねると、動きを確かめられます。",
-                                                            "Point at one to see how it moves.")
-                                                      : QString());
+        list = new TileList(this, say("%1の一覧", "List: %1").arg(title),
+                            kind == Gallery::Transitions ? say("マウスを重ねると、動きを確かめられます。",
+                                                               "Point at one to see how it moves.")
+                                                         : QString());
         list->picked = [this](const QString &key) {
             select(key);
             picked(key);
@@ -108,9 +109,7 @@ void Picker::showNow() {
     const auto found = std::ranges::find(fixed, current, &Choice::key);
     const auto now = found != fixed.end() ? *found : choiceOf(current);
     button->setText(now.name);
-    button->setAccessibleName(
-        (kind == Gallery::Transitions ? say("トランジション", "Transition") : say("背景", "Background")) +
-        " " + now.name);
+    button->setAccessibleName(title + " " + now.name);
     removeButton->setEnabled(Gallery::added(current));
     if (std::exchange(shown, now.id) == now.id)
         return;
@@ -135,7 +134,7 @@ void Picker::add() {
         window(),
         kind == Gallery::Transitions
             ? say("トランジションに使う白黒画像を選ぶ", "Choose black and white images for transitions")
-            : say("背景に使う画像を選ぶ", "Choose images for the background"),
+            : say("%1に使う画像を選ぶ", "Choose images: %1").arg(title),
         lastFolder("pictureFolder", QStandardPaths::PicturesLocation), imageFilter());
     if (chosen.isEmpty())
         return;

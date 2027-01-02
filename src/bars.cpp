@@ -343,24 +343,29 @@ void BarPainter::surface(const Bar &bar, const Canvas &to, int first, int last) 
                .1f * held;
     };
     QVarLengthArray<Spot, 256> level; // of every row that is far enough from both ends
-    QVarLengthArray<float, 256> warmth;
+    QVarLengthArray<float, 256> warmth, strength;
     for (int x = from; x < end; ++x) {
         level.append(spotAt(float(x) + .5f, centre));
-        if (bar.flat)
+        if (bar.flat) {
             warmth.append(heatAt((float(x) + .5f) / u));
+            strength.append(float(bar.limit.share((x + .5) / unit)));
+        }
     }
     const float ends = qMax(round, bevel) + 1;
     for (int y = first; y < last; ++y) {
         const float row = float(y) + .5f, down = row / u;
         const bool usual = qAbs(row - centre) < halfHigh - ends;
         const float rowHeat = bar.flat ? 0 : heatAt(down);
+        const float rowStrength = bar.flat ? 1 : float(bar.limit.share((y + .5) / unit));
+        if (rowStrength <= 0)
+            continue;
         const float fading = .22f + .78f * std::exp((top - row) / (70 * u));
         QRgb *const pixels = to.rows[y];
         float *const shining = to.source + (y - to.upper) / to.coarse * to.wide * 3;
         for (int x = from; x < end; ++x) {
             const float column = float(x) + .5f, over = column / u;
             const auto spot = usual ? level[x - from] : spotAt(column, row);
-            float cover = spot.cover * clear;
+            float cover = spot.cover * clear * (bar.flat ? strength[x - from] : rowStrength);
             if (cover <= 0)
                 continue;
             const float heat = bar.flat ? warmth[x - from] : rowHeat;
@@ -523,7 +528,10 @@ void BarPainter::cast(QImage &image, int upper, int lower) {
         for (int y = qMax(0, qFloor(top)); y < qMin(high, qCeil(bottom)); ++y)
             for (int x = qMax(0, qFloor(left)); x < qMin(wide, qCeil(right)); ++x)
                 shadow[(y * wide + x) * 3] +=
-                    float(bar.clear * (1 - bar.eaten) * (qMin(x + 1., right) - qMax(double(x), left)) *
+                    float(bar.clear * (1 - bar.eaten) *
+                          bar.limit.share(bar.flat ? (x + .5) / scale
+                                                   : (y + .5 + double(upper) / coarse) / scale) *
+                          (qMin(x + 1., right) - qMax(double(x), left)) *
                           (qMin(y + 1., bottom) - qMax(double(y), top)));
     }
     blur(shadow, wide, high, 5 * scale);

@@ -87,6 +87,7 @@ Edit standing(Edit edit, const Room &room) {
     edit.piano.height = qRound(rows * 100 / 1080);
     if (!edit.visual.on())
         edit.visual.kind = Visual::usual;
-    edit.visual.lead = qMin(Visual::leads.high, edit.visual.lead * 7 / 5);
+    constexpr int slowest = 8000;
+    edit.visual.lead = qMax(edit.visual.lead, qMin(slowest, edit.visual.lead * 7 / 5));
     return edit;
 }

@@ -3,6 +3,7 @@
 #include "finale.h"
 #include "info.h"
 #include "line.h"
+#include "overlay.h"
 #include "parts.h"
 #include "passage.h"
 #include "upright.h"
@@ -607,6 +608,16 @@ static void encodeLook(QJsonObject &obj, const Appearance &e, const QDir &dir) {
                                       {"ink", b.ink},       {"dynamics", b.dynamics},
                                       {"keys", b.keys},     {"sway", b.sway},
                                       {"sounds", b.sounds}, {"breath", b.breath}};
+    if (const auto &o = e.backdrop.over; !(o == Overlay{}))
+        obj["overlay"] = QJsonObject{{"picture", imageName(dir, o.picture)},
+                                     {"blend", o.blend},
+                                     {"opacity", o.opacity},
+                                     {"fit", o.fit},
+                                     {"zoom", o.zoom},
+                                     {"x", o.x},
+                                     {"y", o.y},
+                                     {"blur", o.blur},
+                                     {"rim", o.rim}};
     if (const auto &p = e.piano; !(p == Piano{}))
         obj["piano"] = QJsonObject{{"shown", p.on},          {"midi", relativeTo(dir, p.midi)},
                                    {"shiftMs", p.shift},     {"height", p.height},
@@ -616,11 +627,13 @@ static void encodeLook(QJsonObject &obj, const Appearance &e, const QDir &dir) {
                                    {"brighter", p.brighter}, {"keys", p.keys},
                                    {"solid", p.solid},       {"hands", p.hands}};
     if (const auto &v = e.visual; !(v == Visual{}))
-        obj["visual"] = QJsonObject{{"kind", v.kind},     {"place", v.place},     {"share", v.share},
-                                    {"lead", v.lead},     {"width", v.width},     {"round", v.round},
-                                    {"glow", v.glow},     {"trace", v.trace},     {"lines", v.lines},
-                                    {"finish", v.finish}, {"pattern", v.pattern}, {"gloss", v.gloss},
-                                    {"clear", v.clear}};
+        obj["visual"] = QJsonObject{
+            {"kind", v.kind},       {"place", v.place},   {"share", v.share},     {"lead", v.lead},
+            {"width", v.width},     {"round", v.round},   {"glow", v.glow},       {"trace", v.trace},
+            {"lines", v.lines},     {"finish", v.finish}, {"pattern", v.pattern}, {"gloss", v.gloss},
+            {"clear", v.clear},     {"strike", v.strike}, {"reach", v.reach},     {"now", v.now},
+            {"fade", v.fade},       {"rule", v.rule},     {"bars", v.bars},       {"numbers", v.numbers},
+            {"size", v.numberSize}, {"names", v.names}};
     if (!e.origin.isEmpty())
         obj["template"] = e.origin;
 }
@@ -803,7 +816,20 @@ static Backdrop decodeBackdrop(const QJsonObject &obj) {
             obj["keys"].toBool(),
             obj.contains("sway") ? num(obj["sway"], 0, 100) : Backdrop{}.sway,
             obj["sounds"].toBool(),
-            obj.contains("breath") ? num(obj["breath"], 0, 100) : Backdrop{}.breath};
+            obj.contains("breath") ? num(obj["breath"], 0, 100) : Backdrop{}.breath,
+            {}};
+}
+
+static Overlay decodeOverlay(const QJsonObject &obj) {
+    return {obj["picture"].toString(),
+            num(obj["blend"], 0, int(blends().size()) - 1),
+            num(obj["opacity"], 0, 100),
+            num(obj["fit"], Overlay::Fill, Overlay::Tiles),
+            num(obj["zoom"], Overlay::zooms.low, Overlay::zooms.high),
+            num(obj["x"], Overlay::moves.low, Overlay::moves.high),
+            num(obj["y"], Overlay::moves.low, Overlay::moves.high),
+            num(obj["blur"], 0, 100),
+            num(obj["rim"], 0, 100)};
 }
 
 static Piano decodePiano(const QJsonObject &obj) {
@@ -839,7 +865,14 @@ static Visual decodeVisual(const QJsonObject &obj) {
             num(obj["finish"], 0, int(finishes().size()) - 1),
             // Projects from before 0.10 do not have these.
             newer("pattern", usual.pattern, Visual::surfaces),
-            newer("gloss", usual.gloss, Visual::surfaces), newer("clear", usual.clear, {0, 100})};
+            newer("gloss", usual.gloss, Visual::surfaces), newer("clear", usual.clear, {0, 100}),
+            // And those from before 0.11 not these. All lines had the same strength.
+            newer("strike", usual.strike, Visual::strikes), newer("reach", usual.reach, Visual::reaches),
+            newer("now", usual.now, Visual::nows), newer("fade", usual.fade, {0, 100}),
+            newer("rule", usual.rule, {0, 100}), newer("bars", within("lines", {0, 100}), {0, 100}),
+            newer("numbers", usual.numbers, {Visual::Unnumbered, Visual::Fives}),
+            newer("size", usual.numberSize, Visual::sizes),
+            newer("names", usual.names, {Visual::Nameless, Visual::Solfege})};
 }
 
 static Info decodeInfo(const QJsonObject &obj) {
@@ -1020,6 +1053,10 @@ static void decodeLook(const QJsonObject &obj, Appearance &e, const QDir &dir) {
     if (const auto backdrop = obj["backdrop"].toObject(); !backdrop.isEmpty()) {
         e.backdrop = decodeBackdrop(backdrop);
         e.backdrop.picture = imageFrom(dir, Gallery::Backgrounds, e.backdrop.picture);
+    }
+    if (const auto overlay = obj["overlay"].toObject(); !overlay.isEmpty()) {
+        e.backdrop.over = decodeOverlay(overlay);
+        e.backdrop.over.picture = imageFrom(dir, Gallery::Backgrounds, e.backdrop.over.picture);
     }
     if (const auto piano = obj["piano"].toObject(); !piano.isEmpty()) {
         e.piano = decodePiano(piano);

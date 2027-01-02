@@ -1,5 +1,6 @@
 // What lies behind the score in the video.
 #include "hues.h"
+#include "overlay.h"
 #include "stage.h"
 #include <QCache>
 #include <QFileInfo>
@@ -375,8 +376,9 @@ static QColor accentOf(const QImage &image) {
     return colourOf(Tint{.82, .125, hue});
 }
 
-Ground groundOf(const Backdrop &drop, QSize size) {
-    if (drop.blank()) {
+// Without the image on top
+static Ground lowerGround(const Backdrop &drop, QSize size) {
+    if (drop.bare()) {
         QImage paper(size, QImage::Format_RGB32);
         paper.fill(Qt::white);
         return {paper,
@@ -410,6 +412,30 @@ Ground groundOf(const Backdrop &drop, QSize size) {
     const double veil = 1 - drop.strength / 100.;
     Ground ground{
         spread(field, size, tone.paper, veil), {}, accentOf(fixed), averageOf(field, tone.paper, veil)};
+    ground.tone = toneOf(ground.image, dark);
+    if (drop.ink != Backdrop::Automatic)
+        ground.tone.ink = dark ? Qt::white : Qt::black;
+    return ground;
+}
+
+Ground groundOf(const Backdrop &drop, QSize size) {
+    auto ground = lowerGround(drop, size);
+    if (!drop.over.on() || !drop.over.opacity)
+        return ground;
+    lay(ground.image, drop.over);
+    // Again a small picture decides for every size. Black letters turn white, or white ones
+    // black, only if the image is what makes the difference.
+    auto fixed = lowerGround(drop, {480, 270}).image;
+    const auto before = averageOf(reduced(fixed, 1));
+    lay(fixed, drop.over);
+    ground.mean = averageOf(reduced(fixed, 1));
+    ground.accent = accentOf(fixed);
+    const auto pale = [](const QColor &colour) { return tintOf(colour).light >= .6; };
+    bool dark = ground.tone.dark;
+    if (drop.ink != Backdrop::Automatic)
+        dark = drop.ink == Backdrop::White;
+    else if (pale(before) != pale(ground.mean))
+        dark = !pale(ground.mean);
     ground.tone = toneOf(ground.image, dark);
     if (drop.ink != Backdrop::Automatic)
         ground.tone.ink = dark ? Qt::white : Qt::black;

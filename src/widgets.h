@@ -106,6 +106,7 @@ class FieldLabel : public QLabel {
   private:
     std::function<bool()> usual;
     bool changed = false;
+    int column = 0; // as wide as the widest one. A minimum width would be part of the next hint
     Glide dot{this, Beat::usual, Pace::spring}; // how large it is
 };
 

@@ -18,9 +18,10 @@ struct Image {
     QString *path;
     Gallery::Kind kind;
 };
-std::array<Image, 4> imagesOf(Edit &edit) {
+std::array<Image, 5> imagesOf(Edit &edit) {
     return {{{"transition", &edit.maskPath, Gallery::Transitions},
              {"background", &edit.backdrop.picture, Gallery::Backgrounds},
+             {"overlay", &edit.backdrop.over.picture, Gallery::Backgrounds},
              {"cover", &edit.cover.picture, Gallery::Backgrounds},
              {"character", &edit.cover.figure, Gallery::Figures}}};
 }

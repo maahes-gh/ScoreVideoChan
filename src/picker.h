@@ -6,7 +6,8 @@
 class Picker : public QWidget {
   public:
     // The fixed ones come before the images. One that cannot be drawn is not offered now.
-    Picker(Gallery::Kind, const QList<Choice> &fixed);
+    // The title tells what it is for, if that is not the kind.
+    Picker(Gallery::Kind, const QList<Choice> &fixed, const QString &title = {});
     std::function<void(const QString &key)> picked;
     std::function<void(const QString &file)> removed; // the image was deleted
     void select(const QString &key);                  // also shows an image from elsewhere
@@ -21,6 +22,7 @@ class Picker : public QWidget {
     void showNow();
     Choice choiceOf(const QString &file) const;
     const Gallery::Kind kind;
+    const QString title;
     QList<Choice> fixed;
     QString current;
     QByteArray shown; // the picture on the button

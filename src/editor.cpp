@@ -763,11 +763,13 @@ int Editor::carryKey(int key, int to, bool free, bool begins) {
 // An image may have been deleted. No step back may lead to it.
 void Editor::forgetImages() {
     const auto forget = [](Edit &e) {
-        for (auto file : {&e.maskPath, &e.backdrop.picture, &e.cover.picture, &e.opening.icon})
+        for (auto file : {&e.maskPath, &e.backdrop.picture, &e.backdrop.over.picture, &e.cover.picture,
+                          &e.opening.icon})
             if (!QFileInfo::exists(*file))
                 file->clear();
         for (auto &act : e.acts)
-            for (auto file : {&act.maskPath, &act.backdrop.picture, &act.entrance.maskPath})
+            for (auto file : {&act.maskPath, &act.backdrop.picture, &act.backdrop.over.picture,
+                              &act.entrance.maskPath})
                 if (!QFileInfo::exists(*file))
                     file->clear();
     };

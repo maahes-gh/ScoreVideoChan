@@ -57,6 +57,7 @@ class Editor : public QWidget {
     void buildScreen();
     void buildPlacement();
     void buildBackdrop();
+    void buildOverlay();
     void buildPiano();
     void buildVisual();
     void buildInfo();
@@ -287,7 +288,10 @@ class Editor : public QWidget {
     QLabel *name = new QLabel, *stamp = new QLabel;
     QLabel *lockNote = new QLabel, *audioName = new QLabel, *soundNote = new QLabel,
            *audioNote = new QLabel;
-    Picker *backdrops;
+    Picker *backdrops, *overlays;
+    QFormLayout *overlayForm = nullptr;
+    QComboBox *overBlend, *overFit;
+    SpinBox *overOpacity, *overZoom, *overX, *overY, *overBlur, *overRim;
     Ways ways, wayIn;             // between screens, and into a part
     Section *entrance = nullptr;  // has the second ones
     QLabel *actNote = new QLabel; // which part the panel shows
@@ -366,9 +370,12 @@ class Editor : public QWidget {
     QPushButton *visualButton = new MenuButton;
     TileList *visualList = nullptr;
     QFormLayout *visualForm = nullptr;
-    QComboBox *visualPlace, *visualColour, *visualFinish;
-    SpinBox *visualShare, *visualLead, *visualWidth, *visualRound, *visualGlow, *visualTrace,
-        *visualLines, *visualPattern, *visualGloss, *visualClear;
+    QList<Section *> visualParts;
+    QComboBox *visualPlace, *visualColour, *visualFinish, *visualNumbers, *visualNames;
+    SpinBox *visualSpeed, *visualStrike, *visualReach, *visualNow, *visualFade, *visualRule, *visualBars,
+        *visualNumberSize;
+    SpinBox *visualShare, *visualWidth, *visualRound, *visualGlow, *visualTrace, *visualLines,
+        *visualPattern, *visualGloss, *visualClear;
     QCheckBox *visualHands = new CheckBox(say("両手で色を分ける", "A colour for each hand"));
     QLabel *visualNote = new QLabel;
     // What is told about the piece while it sounds

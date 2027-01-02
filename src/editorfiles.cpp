@@ -598,6 +598,11 @@ bool Editor::locateFiles(Project &opened) {
             say("移動した背景画像を選ぶ", "Find the moved background image"),
             [](const QString &file) { readBackground(file); },
             say("\n背景を白い紙に戻します。", "\nThe background goes back to white paper."));
+        find(
+            Gallery::Backgrounds, e.look(act).backdrop.over.picture,
+            say("移動した重ねる画像を選ぶ", "Find the moved image on top"),
+            [](const QString &file) { readBackground(file); },
+            say("\n画像を重ねずに開きます。", "\nThe project opens without it."));
         if (act)
             findMask(e.acts[act - 1].entrance.maskPath);
     }
@@ -637,6 +642,7 @@ static QString dropMissing(Edit &e, const Edit &before = {}) {
     };
     check(e.maskPath, before.maskPath, readMask);
     check(e.backdrop.picture, before.backdrop.picture, exists);
+    check(e.backdrop.over.picture, before.backdrop.over.picture, exists);
     check(e.cover.figure, before.cover.figure, exists);
     check(e.cover.picture, before.cover.picture, exists);
     return missing.join('\n');

@@ -14,6 +14,7 @@
 #include "upright.h"
 #include "updates.h"
 #include "visual.h"
+#include "overlay.h"
 #include "tempo.h"
 #include <private/qzipreader_p.h>
 #include <private/qzipwriter_p.h>
@@ -3262,6 +3263,7 @@ static void checkSharing() {
     edit.fade = 700;
     edit.maskPath = Gallery::files(Gallery::Transitions)[1];
     edit.backdrop.picture = background;
+    edit.backdrop.over = {figure, 2, 35, Overlay::Tiles, 60, 5, -5, 10, 20};
     edit.piano.on = edit.piano.taller = true;
     edit.keys[5] = {120, 0, 0};
     edit.shorts.title = "秘密";
@@ -3287,6 +3289,10 @@ static void checkSharing() {
     CHECK(kind == Video && look.name == "淡い 青" && look.edit.fade == 700 && look.edit.piano.taller);
     CHECK(look.edit.maskPath == edit.maskPath && look.edit.backdrop.picture.startsWith(second.path()) &&
           QImage(look.edit.backdrop.picture).pixelColor(3, 3) == QColor(200, 210, 240));
+    auto over = look.edit.backdrop.over;
+    CHECK(over.picture.startsWith(second.path()) && QFileInfo::exists(over.picture));
+    over.picture = figure;
+    CHECK(over == edit.backdrop.over);
     CHECK(look.edit.opening == Opening({.design = 7, .colour = 4}));
     CHECK(look.edit.keys.isEmpty() && look.edit.cover == Cover{} && look.edit.shorts == Shorts{});
     const auto drawn = receive(cover);
@@ -4102,6 +4108,354 @@ static void checkVisuals() {
     CHECK(thumbnail.draw(cover) != full && !full.isNull());
 }
 
+// Images of the user over the background
+static void checkOverlay() {
+    QTemporaryDir dir;
+    const QSize size(320, 180);
+    const auto file = [&](const QString &name, const QImage &image) {
+        const auto path = dir.filePath(name);
+        CHECK(image.save(path));
+        return path;
+    };
+    QImage plain(64, 64, QImage::Format_RGB32);
+    plain.fill(QColor(200, 60, 120));
+    Overlay over;
+    over.picture = file("plain.png", plain);
+    over.opacity = 100;
+    const auto laid = [&](const Overlay &o, const QColor &ground) {
+        QImage image(size, QImage::Format_RGB32);
+        image.fill(ground);
+        lay(image, o);
+        return image;
+    };
+    const auto near = [](const QColor &a, const QColor &b, int most = 1) {
+        return qAbs(a.red() - b.red()) <= most && qAbs(a.green() - b.green()) <= most &&
+               qAbs(a.blue() - b.blue()) <= most;
+    };
+    const QColor ground(100, 180, 220), middle(200, 60, 120);
+    const auto expect = [&](int blend, const std::function<double(double, double)> &mix) {
+        over.blend = blend;
+        for (const int opacity : {0, 35, 100}) {
+            over.opacity = opacity;
+            const auto part = [&](int below, int on) {
+                return qRound(below + (255 * mix(below / 255., on / 255.) - below) * opacity / 100.);
+            };
+            CHECK(near(laid(over, ground).pixelColor(160, 90),
+                       QColor(part(100, 200), part(180, 60), part(220, 120))));
+        }
+    };
+    expect(Blend::Normal, [](double, double on) { return on; });
+    expect(Blend::Multiply, [](double below, double on) { return below * on; });
+    expect(Blend::Screen, [](double below, double on) { return 1 - (1 - below) * (1 - on); });
+    expect(Blend::Darken, [](double below, double on) { return qMin(below, on); });
+    expect(Blend::Lighten, [](double below, double on) { return qMax(below, on); });
+    expect(Blend::Contrast, [](double below, double on) {
+        return below <= .5 ? 2 * below * on : 1 - 2 * (1 - below) * (1 - on);
+    });
+    CHECK(blends().size() == 9);
+    for (const auto &blend : blends())
+        CHECK(*blend.japanese && *blend.inEnglish && *blend.about && *blend.aboutInEnglish);
+    // Middle grey changes nothing in soft light. The other two keep one side of the colours.
+    over.opacity = 100;
+    plain.fill(QColor(128, 128, 128));
+    auto grey = over;
+    grey.picture = file("grey.png", plain);
+    grey.blend = Blend::Soft;
+    CHECK(near(laid(grey, ground).pixelColor(9, 9), ground, 2));
+    over.blend = Blend::Tinted;
+    const auto light = [](const QColor &c) { return labOf(c.rgb()).light; };
+    const auto tinted = laid(over, ground).pixelColor(160, 90), coloured = [&] {
+        over.blend = Blend::Colour;
+        return laid(over, ground).pixelColor(160, 90);
+    }();
+    CHECK(qAbs(light(tinted) - light(middle)) < .03 && qAbs(tinted.hue() - ground.hue()) < 25);
+    CHECK(qAbs(light(coloured) - light(ground)) < .03 && coloured.red() > coloured.green() + 30);
+
+    // Tiles that are larger than the picture look like the image in that size, wherever they are,
+    // and those around them go on without a gap.
+    QImage slope(1080, 1080, QImage::Format_RGB32);
+    for (int y = 0; y < slope.height(); ++y)
+        for (int x = 0; x < slope.width(); ++x)
+            slope.setPixel(x, y, qRgb(x * 255 / slope.width(), y * 255 / slope.height(), 90));
+    Overlay large;
+    large.picture = file("slope.png", slope);
+    large.opacity = 100;
+    large.zoom = 400;
+    auto single = large;
+    large.fit = Overlay::Tiles;
+    single.fit = Overlay::Whole;
+    for (const int x : {-100, -55, 0, 100}) {
+        large.x = single.x = x;
+        const auto tiled = laid(large, ground), alone = laid(single, ground);
+        int covered = 0;
+        for (int column = 0; column < size.width(); column += 7) {
+            covered += near(tiled.pixelColor(column, 90), alone.pixelColor(column, 90), 3);
+            CHECK(tiled.pixelColor(column, 90).blue() == 90);
+        }
+        CHECK(covered == (size.width() + 6) / 7);
+    }
+
+    // Any two colours, black and white among them: one gives the light and one the hue, as the slow
+    // way through the angle has it.
+    std::mt19937 random(11);
+    QImage below(size, QImage::Format_RGB32), above(size, QImage::Format_RGB32);
+    for (auto *image : {&below, &above})
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x)
+                image->setPixel(x, y,
+                                x < 2   ? qRgb(0, 0, 0)
+                                : x < 4 ? qRgb(255, 255, 255)
+                                        : 0xff000000 | (random() & 0xffffff));
+    Overlay any;
+    any.picture = file("any.png", above);
+    any.opacity = 100;
+    for (const int blend : {Blend::Tinted, Blend::Colour}) {
+        any.blend = blend;
+        auto made = below;
+        lay(made, any);
+        for (int y = 0; y < size.height(); ++y)
+            for (int x = 0; x < size.width(); ++x) {
+                const auto lit = labOf((blend == Blend::Tinted ? above : below).pixel(x, y)),
+                           hued = labOf((blend == Blend::Tinted ? below : above).pixel(x, y)),
+                           now = labOf(made.pixel(x, y));
+                CHECK(qAbs(now.light - lit.light) < .015);
+                const double size1 = std::hypot(now.a, now.b), size2 = std::hypot(hued.a, hued.b);
+                // Close to black, a step of one of the three numbers turns the hue.
+                if (lit.light > .15 && size1 > .03 && size2 > .03)
+                    CHECK((now.a * hued.a + now.b * hued.b) / (size1 * size2) > .97);
+            }
+    }
+
+    // Where it lies
+    over.blend = Blend::Normal;
+    over.fit = Overlay::Whole; // a square in the middle
+    auto seen = laid(over, ground);
+    CHECK(seen.pixelColor(20, 90) == ground && near(seen.pixelColor(160, 90), middle) &&
+          seen.pixelColor(300, 90) == ground);
+    over.x = 50; // by a quarter of the width
+    CHECK(near(laid(over, ground).pixelColor(310, 90), middle) &&
+          laid(over, ground).pixelColor(100, 90) == ground);
+    over.x = 0;
+    over.zoom = 50;
+    CHECK(laid(over, ground).pixelColor(160, 20) == ground);
+    over.zoom = 100;
+    over.fit = Overlay::Fill;
+    CHECK(near(laid(over, ground).pixelColor(1, 1), middle));
+    over.rim = 50;
+    seen = laid(over, ground);
+    CHECK(near(seen.pixelColor(0, 90), ground, 3) && near(seen.pixelColor(160, 90), middle));
+    over.rim = 0;
+    // What is transparent stays so, also when it is blurred.
+    QImage half(64, 64, QImage::Format_ARGB32);
+    half.fill(Qt::transparent);
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 32; ++x)
+            half.setPixelColor(x, y, middle);
+    over.picture = file("half.png", half);
+    seen = laid(over, ground);
+    CHECK(near(seen.pixelColor(40, 90), middle) && seen.pixelColor(280, 90) == ground);
+    over.blur = 20;
+    seen = laid(over, ground);
+    CHECK(near(seen.pixelColor(4, 90), middle, 3) && near(seen.pixelColor(316, 90), ground, 3));
+    for (int y = 10; y < 170; y += 20) // no dark seam, only a way from one to the other
+        for (int x = 0; x < 320; x += 5)
+            CHECK(seen.pixelColor(x, y).red() >= 99 && seen.pixelColor(x, y).red() <= 201);
+    // Tiles are repeated without gaps.
+    over = {};
+    over.opacity = 100;
+    plain.fill(middle);
+    over.picture = file("tile.png", plain);
+    over.fit = Overlay::Tiles;
+    for (const int zoom : {10, 37, 100, 400}) {
+        over.zoom = zoom;
+        seen = laid(over, ground);
+        for (int y = 0; y < 180; ++y)
+            for (int x = 0; x < 320; ++x)
+                CHECK(near(seen.pixelColor(x, y), middle));
+    }
+    // The smallest and the longest ones, in any place
+    for (const QSize shape : {QSize(1, 1), QSize(900, 2), QSize(2, 900)}) {
+        QImage odd(shape, QImage::Format_RGB32);
+        odd.fill(middle);
+        over.picture = file(QString("odd%1.png").arg(shape.width()), odd);
+        for (const int fit : {0, 1, 2})
+            for (const int zoom : {10, 400})
+                for (const int place : {-100, 100})
+                    for (const int soft : {0, 100}) {
+                        over.fit = fit;
+                        over.zoom = zoom;
+                        over.x = over.y = place;
+                        over.rim = over.blur = soft;
+                        CHECK(laid(over, ground).size() == size);
+                    }
+    }
+    // The ground with it: nothing at 0%, and the letters follow what is seen.
+    for (const int mesh : {Backdrop::paper, 9, 187}) {
+        Backdrop drop;
+        drop.mesh = mesh;
+        const auto before = groundOf(drop, size);
+        drop.over.picture = grey.picture;
+        drop.over.opacity = 0;
+        const auto same = groundOf(drop, size);
+        CHECK(same.image == before.image && same.tone.dark == before.tone.dark &&
+              same.tone.ink == before.tone.ink);
+    }
+    Backdrop drop;
+    CHECK(drop.blank() && drop.bare());
+    for (const auto &colour : {QColor(20, 24, 40), QColor(235, 235, 245)}) {
+        plain.fill(colour);
+        drop.over.picture = file(colour.name().mid(1) + ".png", plain);
+        drop.over.opacity = 100;
+        CHECK(!drop.blank() && drop.bare());
+        const auto made = groundOf(drop, size);
+        CHECK(made.tone.dark == (colour.red() < 100) && contrast(colour, made.tone.ink) > 6);
+    }
+    drop.over.picture = dir.filePath("none.png");
+    CHECK(fails([&] { groundOf(drop, size); }));
+
+    // In a project. One of an older version has none.
+    Edit e;
+    e.backdrop.over = {grey.picture, Blend::Screen, 35, Overlay::Tiles, 60, -20, 15, 10, 25};
+    auto json = encodeEdit(e, QDir(dir.path()));
+    CHECK(decodeEdit(json, QDir(dir.path())) == e);
+    CHECK(!QJsonDocument(json).toJson().contains(dir.path().toUtf8()));
+    const auto inside = json["overlay"].toObject();
+    for (const auto &[key, value] : {std::pair{"blend", 99}, {"zoom", 5}, {"opacity", 101}, {"fit", 3}}) {
+        auto bad = inside;
+        bad[QLatin1String(key)] = value;
+        json["overlay"] = bad;
+        CHECK(fails([&] { decodeEdit(json, QDir(dir.path())); }));
+    }
+    json.remove("overlay");
+    CHECK(decodeEdit(json, QDir(dir.path())).backdrop.over == Overlay{});
+}
+
+// Where the notes vanish, how fast they are, the numbers of the measures and the names
+static void checkGuideposts() {
+    for (int speed = Visual::speeds.low; speed <= Visual::speeds.high; speed += 5) {
+        Visual visual;
+        visual.lead = Visual::leadOf(speed);
+        CHECK(visual.speed() == speed && visual.lead >= Visual::leads.low &&
+              visual.lead <= Visual::leads.high);
+    }
+    CHECK(Visual{}.speed() == 100);
+    Assets a;
+    fillNotes(a);
+    Piano piano;
+    piano.on = true;
+    constexpr QSize size(960, 540);
+    Backdrop drop;
+    drop.mesh = 182;
+    const auto ground = groundOf(drop, size);
+    const auto draw = [&](const Visual &visual, int ms, const QList<Note> &notes) {
+        auto image = ground.image;
+        Visualizer(visual, piano, notes, a.music, ground, 0, 800).paint(image, ms, 0, 1);
+        return image;
+    };
+    // The last trace of a soft shadow cannot be seen.
+    const auto changed = [&](const QImage &one, const QImage &other, const QRect &where) {
+        int count = 0;
+        for (int y = where.top(); y <= where.bottom(); ++y)
+            for (int x = where.left(); x <= where.right(); ++x)
+                count += qAbs(qGray(one.pixel(x, y)) - qGray(other.pixel(x, y))) > 3;
+        return count;
+    };
+    Visual bare; // only the bars
+    bare.kind = Visuals::Falling;
+    bare.glow = bare.trace = bare.lines = bare.bars = 0;
+    for (const int strike : {20, 45, 60}) {
+        auto visual = bare;
+        visual.strike = strike;
+        const int edge = 400 * (100 - strike) / 100;
+        for (int ms = 900; ms < 5000; ms += 370) {
+            const auto image = draw(visual, ms, a.notes);
+            CHECK(!changed(image, ground.image, {0, edge + 6, 960, 534 - edge})); // but a shadow
+            CHECK(changed(image, ground.image, {0, 0, 960, edge}) > 100);
+        }
+        // The speed stays as it was: a note is as far from its place as before.
+        const QList<Note> one{{3000, 3400, 60, 80, 0}};
+        const auto lowest = [&](const QImage &image) {
+            for (int y = 539; y > 0; --y)
+                if (changed(image, ground.image, {0, y, 960, 1}) > 3)
+                    return y;
+            return 0;
+        };
+        CHECK(qAbs((400 - lowest(draw(bare, 2200, one))) - (edge - lowest(draw(visual, 2200, one)))) <=
+              1);
+    }
+    // Rising bars and the roll stop before the end of the picture.
+    auto visual = bare;
+    visual.kind = Visuals::Rising;
+    visual.reach = 40;
+    CHECK(!changed(draw(visual, 6000, a.notes), ground.image, {0, 0, 960, 230}));
+    visual.reach = 100;
+    CHECK(changed(draw(visual, 6000, a.notes), ground.image, {0, 0, 960, 230}));
+    visual.kind = Visuals::Roll;
+    visual.now = 80;
+    visual.reach = 50;
+    CHECK(!changed(draw(visual, 7400, a.notes), ground.image, {0, 0, 380, 540}));
+    visual.reach = 100;
+    CHECK(changed(draw(visual, 7400, a.notes), ground.image, {0, 0, 380, 540}));
+    // The number stands at the left end of its line, above it. Nothing else changes.
+    visual = bare;
+    visual.numbers = Visual::Every;
+    const int line = 400 - 500 * 400 / 3000; // measure 2 begins 500 ms later
+    const auto numbered = draw(visual, 1500, {});
+    CHECK(changed(numbered, ground.image, {4, line - 20, 30, 20}) > 10);
+    CHECK(!changed(numbered, ground.image, {60, 0, 900, 540}));
+    CHECK(!changed(numbered, ground.image, {0, line + 4, 960, 536 - line}));
+    visual.numbers = Visual::Fours; // 1, 5, 9
+    CHECK(draw(visual, 1500, {}) == ground.image && draw(visual, 0, {}) != ground.image);
+    visual.numbers = Visual::Fives; // 5, 10, and there are only four
+    for (int ms = 0; ms < 8000; ms += 900)
+        CHECK(draw(visual, ms, {}) == ground.image);
+    // Names are written on all surfaces, and nowhere else.
+    for (int kind = 1; kind < visuals().size(); ++kind)
+        for (const int mesh : {182, 89}) {
+            Backdrop other;
+            other.mesh = mesh;
+            const auto under = groundOf(other, size);
+            const auto with = [&](int names) {
+                Visual named;
+                named.kind = kind;
+                named.names = names;
+                auto image = under.image;
+                Visualizer(named, piano, a.notes, a.music, under, 0, 800).paint(image, 2600, 0, 1);
+                return image;
+            };
+            const bool surface = visuals()[kind].uses & VisualKind::Surface;
+            for (const int names : {Visual::Letters, Visual::Syllables, Visual::Solfege})
+                CHECK((with(names) != with(Visual::Nameless)) == surface);
+        }
+    // In a project. The measures had the lines of the pitches before they had their own.
+    Edit e;
+    e.visual = Templates::fresh(false).visual;
+    e.visual.strike = 20;
+    e.visual.reach = 60;
+    e.visual.now = 30;
+    e.visual.fade = 40;
+    e.visual.rule = 55;
+    e.visual.bars = 70;
+    e.visual.numbers = Visual::Fives;
+    e.visual.numberSize = 140;
+    e.visual.names = Visual::Solfege;
+    auto json = encodeEdit(e, QDir());
+    CHECK(decodeEdit(json, QDir()) == e);
+    auto old = json["visual"].toObject();
+    for (const auto *key :
+         {"strike", "reach", "now", "fade", "rule", "bars", "numbers", "size", "names"}) {
+        CHECK(old.contains(QLatin1String(key)));
+        old.remove(QLatin1String(key));
+    }
+    old["lines"] = 65;
+    json["visual"] = old;
+    Visual before;
+    before.kind = e.visual.kind;
+    before.place = e.visual.place;
+    before.lines = before.bars = 65;
+    CHECK(decodeEdit(json, QDir()).visual == before);
+}
+
 static void checkInfo() {
     Assets a;
     fillNotes(a);
@@ -4623,7 +4977,8 @@ int main(int argc, char **argv) {
             checkEnding,     checkKeyLight,   checkPassages, checkEngines,   checkFlow,     checkSolid,
             checkFinale,     checkRims,       checkActs,     checkCrossings, checkHues,     checkPalettes,
             checkLine,       checkVisuals,    checkEdges,    checkInfo,      checkGrowing,  checkNewKeys,
-            checkFilm,       checkHighlights, checkTall,     checkTempo,     checkConcerns};
+            checkFilm,       checkHighlights, checkTall,     checkTempo,     checkConcerns, checkOverlay,
+            checkGuideposts};
         for (int i = 0; i < int(checks.size()); ++i)
             if (i % part.value(1).toInt() == part[0].toInt() - 1)
                 checks[size_t(i)]();

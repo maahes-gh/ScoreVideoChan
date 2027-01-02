@@ -324,6 +324,7 @@ class Heading : public QPushButton {
 QFormLayout *newForm() {
     auto form = new QFormLayout;
     form->setVerticalSpacing(8);
+    form->setHorizontalSpacing(8); // the style has another one inside a section
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     return form;
@@ -391,7 +392,7 @@ void FieldLabel::check() {
         dot.set(0);
 }
 
-QSize FieldLabel::sizeHint() const { return QLabel::sizeHint() + QSize(11, 0); }
+QSize FieldLabel::sizeHint() const { return (QLabel::sizeHint() + QSize(11, 0)).expandedTo({column, 0}); }
 
 void FieldLabel::align(QWidget *panel) {
     int widest = 0;
@@ -399,11 +400,14 @@ void FieldLabel::align(QWidget *panel) {
     for (auto label : panel->findChildren<QLabel *>("field"))
         if (auto field = dynamic_cast<FieldLabel *>(label)) {
             field->ensurePolished();
+            field->column = 0;
             widest = qMax(widest, field->sizeHint().width());
             labels.append(field);
         }
-    for (auto label : labels)
-        label->setMinimumWidth(widest);
+    for (auto label : labels) {
+        label->column = widest;
+        label->updateGeometry();
+    }
 }
 
 void FieldLabel::paintEvent(QPaintEvent *e) {

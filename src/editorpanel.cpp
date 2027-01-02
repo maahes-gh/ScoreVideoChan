@@ -5,6 +5,7 @@
 #include "passage.h"
 #include "opening.h"
 #include "info.h"
+#include "overlay.h"
 #include "stage.h"
 #include "visual.h"
 #include <algorithm>
@@ -324,7 +325,7 @@ void Editor::buildBackdrop() {
     backdrops->picked = [this](const QString &key) { chooseBackdrop(key); };
     backdrops->removed = [this](const QString &) { forgetImages(); };
     backdrops->offer({[] { return say("白い紙", "White paper"); },
-                      [this] { return look().backdrop.blank(); },
+                      [this] { return look().backdrop.bare(); },
                       [this] { chooseBackdrop("paper"); },
                       {},
                       false,
@@ -336,7 +337,7 @@ void Editor::buildBackdrop() {
                           [](Edit &e) {
                               const auto &[mesh, picture] = std::tie(e.backdrop.mesh, e.backdrop.picture);
                               return !picture.isEmpty() ? Gallery::name(picture)
-                                     : e.backdrop.blank()
+                                     : e.backdrop.bare()
                                          ? say("白い紙", "White paper")
                                          : say(gradients()[mesh].japanese, gradients()[mesh].inEnglish);
                           })});
@@ -377,6 +378,79 @@ void Editor::buildBackdrop() {
     musicNote->setObjectName("hint");
     musicNote->setWordWrap(true);
     form->addRow(musicNote);
+    buildOverlay();
+}
+
+// An image of the user over the background
+void Editor::buildOverlay() {
+    addSection(say("重ねる画像", "Image on top"), "overlay");
+    overlayForm = form;
+    const auto none = say("なし", "None");
+    const auto draw = [](QSize size, int) {
+        QImage image(size, QImage::Format_RGB32);
+        image.fill(QColor(238, 238, 242));
+        QPainter painter(&image);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(QPen(QColor(176, 178, 190), size.height() / 22.));
+        const QPointF middle(size.width() / 2., size.height() / 2.);
+        const double radius = size.height() * .2;
+        painter.drawEllipse(middle, radius, radius);
+        painter.drawLine(middle + QPointF(-radius, radius) * .71,
+                         middle + QPointF(radius, -radius) * .71);
+        return image;
+    };
+    overlays = new Picker(Gallery::Backgrounds, {{"none", none, {}, none, "none", draw, 0}},
+                          say("重ねる画像", "Image on top"));
+    const auto choose = [this](const QString &key) {
+        canvas->blend();
+        change([&](Edit &e) { e.backdrop.over.picture = key == "none" ? QString() : key; });
+    };
+    overlays->picked = choose;
+    overlays->removed = [this](const QString &) { forgetImages(); };
+    overlays->setToolTip(
+        say("上で選んだ背景の上に、自分の画像を重ねます。透明な部分のあるPNGも使えます。",
+            "Lays your own image over the background above. A PNG may be transparent."));
+    overlays->offer(
+        {[none] { return none; },
+         [this] { return !look().backdrop.over.on(); },
+         [choose] { choose("none"); },
+         {},
+         false,
+         fromTemplate([](Edit &a, Edit &b) { a.backdrop.over.picture = b.backdrop.over.picture; },
+                      [none](Edit &e) {
+                          const auto &file = e.backdrop.over.picture;
+                          return file.isEmpty() ? none : Gallery::name(file);
+                      })});
+    form->addRow(overlays);
+    const auto add = [this](const QString &label, Range range, int Overlay::*member, const QString &tip) {
+        auto box = addField(label, range, 5, "%",
+                            [member](Edit &e) -> int & { return e.backdrop.over.*member; });
+        box->setToolTip(tip);
+        return box;
+    };
+    overOpacity = add(say("不透明度", "Opacity"), {0, 100}, &Overlay::opacity,
+                      say("下げるほど下の背景が見えます。音符が読みにくいときは下げてください。",
+                          "The lower, the more of the background can be seen. Lower it if the notes are "
+                          "hard to read."));
+    overBlend = addChoice(say("合成方法", "Blending"), namesOf(blends()),
+                          [](Edit &e) -> int & { return e.backdrop.over.blend; });
+    for (int i = 0; i < blends().size(); ++i)
+        overBlend->setItemData(i, say(blends()[i].about, blends()[i].aboutInEnglish), Qt::ToolTipRole);
+    overFit = addChoice(say("収め方", "Fit"),
+                        {say("画面いっぱい", "Fill the picture"), say("全体を見せる", "Show all of it"),
+                         say("敷き詰める", "Tiles")},
+                        [](Edit &e) -> int & { return e.backdrop.over.fit; });
+    overZoom = add(say("大きさ", "Size"), Overlay::zooms, &Overlay::zoom,
+                   say("「収め方」で決まる大きさを100%とします。", "100% is what the fit leads to."));
+    overX = add(say("左右の位置", "Across"), Overlay::moves, &Overlay::x,
+                say("マイナスで左、プラスで右へ動きます。", "Below 0 is left, above it right."));
+    overY = add(say("上下の位置", "Up and down"), Overlay::moves, &Overlay::y,
+                say("マイナスで上、プラスで下へ動きます。", "Below 0 is up, above it down."));
+    overBlur = add(say("ぼかし", "Blur"), {0, 100}, &Overlay::blur,
+                   say("重ねる画像だけをぼかします。", "Blurs only the image on top."));
+    overRim =
+        add(say("ふちのぼかし", "Soft edges"), {0, 100}, &Overlay::rim,
+            say("画像の端を背景に溶け込ませる幅です。", "How far its edges fade into the background."));
 }
 
 static QString handsTip() {
@@ -480,9 +554,72 @@ void Editor::buildVisual() {
         return addField(label, range, step, unit,
                         [member](Edit &e) -> int & { return e.visual.*member; });
     };
+    const auto tell = [](QWidget *box, const QString &tip) { box->setToolTip(tip); };
+    const auto begin = [this](const QString &title, const QString &key) {
+        visualParts.append(addSection(title, key));
+    };
     visualShare = add(say("高さ", "Height"), Visual::shares, 5, "%", &Visual::share);
     visualShare->setToolTip(say("鍵盤より上の何%を使うかです。残りが楽譜の高さになります。",
                                 "The part of the picture above the keys. The score has the rest."));
+    visualNote->setObjectName("hint");
+    visualNote->setWordWrap(true);
+    form->addRow(visualNote);
+
+    begin(say("スピードと消える位置", "Speed and where notes vanish"), "visual-way");
+    visualSpeed = addSpin(
+        say("落下スピード", "Falling speed"), Visual::speeds, 5, "%",
+        [this](int n) { change([n](Edit &e) { e.visual.lead = Visual::leadOf(n); }); },
+        fromTemplate([](Edit &a, Edit &b) { a.visual.lead = b.visual.lead; },
+                     [](Edit &e) { return QString("%1%").arg(e.visual.speed()); }));
+    visualSpeed->setUsual(Visual{}.speed(), say("推奨", "default"));
+    tell(visualSpeed,
+         say("100%では、音が3秒で画面を通り抜けます。200%で2倍の速さになり、帯も2倍の長さになります。",
+             "At 100%, a note crosses the picture in 3 seconds. 200% is twice as fast and makes "
+             "the bars twice as long."));
+    visualStrike = add(say("消える位置", "Vanish at"), Visual::strikes, 5, "%", &Visual::strike);
+    tell(visualStrike,
+         say("帯が鳴って消える高さです。0%は鍵盤のすぐ上です。上げると、鍵盤から離れた高さで消えます。",
+             "How high the bars sound and vanish. 0% is right above the keys, more is further up."));
+    visualReach = add(say("消える位置", "Vanish at"), Visual::reaches, 5, "%", &Visual::reach);
+    tell(visualReach, say("鳴ったあと、どこまで進んで消えるかです。100%では画面の端まで進みます。",
+                          "How far the notes get after they sounded. 100% is the end of the picture."));
+    visualFade = add(say("薄れる長さ", "Fade length"), {0, 100}, 5, "%", &Visual::fade);
+    tell(visualFade,
+         say("消える位置の手前で、少しずつ薄くなる長さです。0%では、その位置まで同じ濃さです。",
+             "Over which part of their way the bars grow faint before they vanish. They do not at "
+             "0%."));
+    visualNow = add(say("鳴る位置", "Sounds at"), Visual::nows, 5, "%", &Visual::now);
+    tell(visualNow, say("音が鳴る場所です。0%が左端、100%が右端です。",
+                        "Where the notes sound. 0% is the left end, 100% the right one."));
+    visualRule = add(say("鳴る位置の線", "Line where it sounds"), {0, 100}, 5, "%", &Visual::rule);
+    tell(visualRule,
+         say("音が鳴る場所に引く線の濃さです。", "How clear the line is at which the notes sound."));
+
+    begin(say("小節番号と目安の線", "Measure numbers and guides"), "visual-guides");
+    visualNumbers = addChoice(say("小節番号", "Measure numbers"),
+                              {say("出さない", "None"), say("すべての小節", "Every measure"),
+                               say("4小節ごと (1、5、9…)", "Every 4 (1, 5, 9…)"),
+                               say("5小節ごと (5、10、15…)", "Every 5 (5, 10, 15…)")},
+                              [](Edit &e) -> int & { return e.visual.numbers; });
+    tell(visualNumbers,
+         say("小節の区切りの線の左端に番号を出します。横に流れる種類では、線の下の端に出します。",
+             "Writes the number at the left end of the line where a measure begins, or at its "
+             "lower end where the notes run sideways."));
+    visualNumberSize =
+        add(say("番号の大きさ", "Number size"), Visual::sizes, 10, "%", &Visual::numberSize);
+    visualBars = add(say("小節線", "Measure lines"), {0, 100}, 5, "%", &Visual::bars);
+    tell(visualBars,
+         say("小節の区切りの線の濃さです。", "How clear the lines are where the measures begin."));
+    visualLines = add(say("補助線", "Guide lines"), {0, 100}, 5, "%", &Visual::lines);
+    tell(visualLines, say("音の高さの目安になる、後ろの細い線の濃さです。",
+                          "How clear the thin lines behind are, which show the pitches."));
+    visualNames =
+        addChoice(say("音名", "Note names"), {say("出さない", "None"), "C D E", "ドレミ", "Do Re Mi"},
+                  [](Edit &e) -> int & { return e.visual.names; });
+    tell(visualNames, say("帯の端に音の名前を書きます。シャープとフラットは調号に合わせます。",
+                          "Writes the name of the note on its bar, with sharps or flats as in the key."));
+
+    begin(say("色と質感", "Colour and surface"), "visual-look");
     visualColour =
         addChoice(say("色", "Colour"), namesOf(glows), [](Edit &e) -> int & { return e.piano.colour; });
     visualColour->setToolTip(say("「ピアノ」の「光の色」と共通の設定です。",
@@ -505,11 +642,6 @@ void Editor::buildVisual() {
     visualClear = add(say("背景の透け方", "Transparency"), {0, 100}, 5, "%", &Visual::clear);
     visualClear->setToolTip(say("大きくすると図形が薄くなり、後ろの背景が見えます。",
                                 "More makes the shapes fainter and shows the background behind them."));
-    visualLead = add(say("流れる時間", "Travel time"), Visual::leads, 250, " ms", &Visual::lead);
-    visualLead->setToolTip(
-        say("音が画面を通り抜けるまでの時間です。短くすると速く流れ、帯が長くなります。",
-            "How long a note takes to cross the picture. Less makes it faster and the "
-            "bars longer."));
     visualWidth = add(say("太さ", "Width"), Visual::widths, 5, "%", &Visual::width);
     visualWidth->setToolTip(say("鍵盤1つの幅を100%とした太さです。", "100% is as wide as a key."));
     visualRound = add(say("角の丸み", "Corners"), {0, 100}, 5, "%", &Visual::round);
@@ -517,12 +649,6 @@ void Editor::buildVisual() {
     visualTrace = add(say("粒", "Sparks"), {0, 100}, 5, "%", &Visual::trace);
     visualTrace->setToolTip(say("音が鳴ったときに舞う、細かい光の粒です。",
                                 "The fine grains of light that fly up when a note sounds."));
-    visualLines = add(say("補助線", "Guide lines"), {0, 100}, 5, "%", &Visual::lines);
-    visualLines->setToolTip(say("小節や音の高さの目安になる、後ろの細い線です。",
-                                "The thin lines behind, which show the measures and the pitches."));
-    visualNote->setObjectName("hint");
-    visualNote->setWordWrap(true);
-    form->addRow(visualNote);
 }
 
 void Editor::buildInfo() {
@@ -1060,13 +1186,26 @@ void Editor::refreshTransition() {
 void Editor::refreshBackdrop() {
     const auto &drop = look().backdrop;
     backdrops->select(!drop.picture.isEmpty() ? drop.picture
-                      : drop.blank()          ? "paper"
+                      : drop.bare()           ? "paper"
                                               : "mesh/" + QString::number(drop.mesh));
     blur->setValue(drop.blur);
     strength->setValue(drop.strength);
     noteColour->setCurrentIndex(drop.ink);
-    for (QWidget *w : std::initializer_list<QWidget *>{blur, strength, noteColour})
-        w->setEnabled(!drop.blank());
+    for (QWidget *w : {blur, strength})
+        w->setEnabled(!drop.bare());
+    noteColour->setEnabled(!drop.blank());
+    const auto &over = drop.over;
+    overlays->select(over.on() ? over.picture : "none");
+    overOpacity->setValue(over.opacity);
+    overBlend->setCurrentIndex(over.blend);
+    overFit->setCurrentIndex(over.fit);
+    overZoom->setValue(over.zoom);
+    overX->setValue(over.x);
+    overY->setValue(over.y);
+    overBlur->setValue(over.blur);
+    overRim->setValue(over.rim);
+    for (int row = 1; row < overlayForm->rowCount(); ++row)
+        overlayForm->setRowVisible(row, over.on());
     dynamicsBox->setChecked(drop.dynamics);
     keysBox->setChecked(drop.keys);
     sway->setValue(drop.sway);
@@ -1132,7 +1271,16 @@ void Editor::refreshVisual() {
     visualShare->setValue(visual.share);
     visualColour->setCurrentIndex(look().piano.colour);
     visualHands->setChecked(look().piano.hands);
-    visualLead->setValue(visual.lead);
+    visualSpeed->setValue(visual.speed());
+    visualStrike->setValue(visual.strike);
+    visualReach->setValue(visual.reach);
+    visualFade->setValue(visual.fade);
+    visualNow->setValue(visual.now);
+    visualRule->setValue(visual.rule);
+    visualNumbers->setCurrentIndex(visual.numbers);
+    visualNumberSize->setValue(visual.numberSize);
+    visualBars->setValue(visual.bars);
+    visualNames->setCurrentIndex(visual.names);
     visualWidth->setValue(visual.width);
     visualRound->setValue(visual.round);
     visualGlow->setValue(visual.glow);
@@ -1146,15 +1294,34 @@ void Editor::refreshVisual() {
     visualForm->setRowVisible(visualPlace, visual.on() && printed);
     visualForm->setRowVisible(visualShare, visual.on() && printed && visual.place == Visual::Below);
     visualFinish->setCurrentIndex(visual.finish);
-    const bool surface = kind.uses & VisualKind::Surface;
-    visualForm->setRowVisible(visualFinish, surface);
-    visualForm->setRowVisible(visualPattern, surface);
+    const bool surface = kind.uses & VisualKind::Surface, runs = kind.uses & VisualKind::Lead;
+    const auto show = [this](QWidget *field, bool on) {
+        for (const auto part : std::as_const(visualParts))
+            if (part->form->indexOf(field) >= 0)
+                part->form->setRowVisible(field, on);
+    };
+    show(visualFinish, surface);
+    show(visualPattern, surface);
     // What goes with the kind depends on the ground, which may not be known yet.
-    visualForm->setRowVisible(visualGloss, surface && finishes()[visual.finish].glossy);
-    visualForm->setRowVisible(visualClear, surface || kind.uses & VisualKind::Clear);
-    visualForm->setRowVisible(visualLead, kind.uses & VisualKind::Lead);
-    visualForm->setRowVisible(visualWidth, kind.uses & VisualKind::Width);
-    visualForm->setRowVisible(visualRound, kind.uses & VisualKind::Round);
+    show(visualGloss, surface && finishes()[visual.finish].glossy);
+    show(visualClear, surface || kind.uses & VisualKind::Clear);
+    show(visualWidth, kind.uses & VisualKind::Width);
+    show(visualRound, kind.uses & VisualKind::Round);
+    visualParts[0]->setVisible(runs);
+    visualParts[1]->setVisible(visual.on());
+    visualParts[2]->setVisible(visual.on());
+    if (auto label = qobject_cast<QLabel *>(visualParts[0]->form->labelForField(visualSpeed)))
+        label->setText(kind.uses & VisualKind::Strike ? say("落下スピード", "Falling speed")
+                                                      : say("スピード", "Speed"));
+    show(visualStrike, kind.uses & VisualKind::Strike);
+    show(visualReach, kind.uses & VisualKind::Reach);
+    show(visualFade, surface);
+    show(visualNow, kind.uses & VisualKind::Now);
+    show(visualRule, hasRule(visual));
+    show(visualNumbers, runs);
+    show(visualNumberSize, runs && visual.numbers);
+    show(visualBars, runs);
+    show(visualNames, surface);
     visualNote->setText(
         !visual.on() ? say("鳴っている音を、光や図形の動きで表示します。楽譜と並べることも、"
                            "楽譜の代わりに使うこともできます。",
